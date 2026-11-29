@@ -573,8 +573,12 @@ impl super::Database {
                 raw_tokens.push(trimmed.to_string());
             }
         }
-        // 对于单段较长无标点中文查询，再补充提取核心词以提升 FTS 召回
-        if or_mode && raw_tokens.len() <= 1 {
+        // 对于较长无标点中文查询（>4 字符），再补充提取核心词以提升 FTS 召回；
+        // 对 1~4 字纯短词（如 `"燃烧器"`）保持单短词前缀检索，避免拆成 2 字 OR 噪声引发十万级误匹配。
+        if or_mode
+            && (raw_tokens.is_empty()
+                || (raw_tokens.len() == 1 && raw_tokens[0].chars().count() > 4))
+        {
             for kw in crate::search::relevance::extract_query_words(query) {
                 let clean: String = kw
                     .chars()
@@ -609,6 +613,38 @@ impl super::Database {
         }
     }
 
+    fn map_fts_patent_summary_row(
+        r: &rusqlite::Row<'_>,
+        query: &str,
+        field_scope: Option<&str>,
+    ) -> rusqlite::Result<PatentSummary> {
+        let applicant = r.get::<_, String>(4).unwrap_or_default();
+        let inventor = r.get::<_, String>(5).unwrap_or_default();
+        let title = r.get::<_, String>(2).unwrap_or_default();
+        let rank: f64 = r.get::<_, f64>(8).unwrap_or(0.0);
+        let (score, src) = match field_scope {
+            Some("applicant") => calculate_field_relevance(query, &applicant, "applicant"),
+            Some("inventor") => calculate_field_relevance(query, &inventor, "inventor"),
+            _ => {
+                let s = ((-rank).min(20.0) / 20.0 * 70.0 + 30.0).min(100.0);
+                (s, "FTS5-BM25".to_string())
+            }
+        };
+        Ok(PatentSummary {
+            id: r.get(0)?,
+            patent_number: r.get(1)?,
+            title,
+            abstract_text: r.get::<_, String>(3).unwrap_or_default(),
+            applicant,
+            inventor,
+            filing_date: r.get::<_, String>(6).unwrap_or_default(),
+            country: r.get::<_, String>(7).unwrap_or_default(),
+            relevance_score: Some(score),
+            score_source: Some(src),
+            matched_fields: None,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn search_fts_with_filters_on_conn(
         c: &rusqlite::Connection,
@@ -621,6 +657,8 @@ impl super::Database {
         page_size: usize,
         or_mode: bool,
     ) -> Result<(Vec<PatentSummary>, usize)> {
+        const FILTERED_FTS_EXACT_THRESHOLD: usize = 5_000;
+
         let fts_q = Self::build_fts_token_query(query, field_scope, or_mode);
         if fts_q.is_empty() {
             return Ok((vec![], 0));
@@ -628,36 +666,47 @@ impl super::Database {
         let offset = page.saturating_sub(1) * page_size;
         let country_val = country.unwrap_or("");
         let has_filters = !country_val.is_empty() || !date_from.is_empty() || !date_to.is_empty();
-        let total: usize = if !has_filters {
-            c.prepare("SELECT COUNT(*) FROM patents_fts WHERE patents_fts MATCH ?1")?
-                .query_row(params![fts_q], |r| r.get(0))
-                .unwrap_or(0)
-        } else {
-            c.prepare(
-                "SELECT COUNT(*) FROM patents p INNER JOIN patents_fts f ON p.rowid = f.rowid
-                 WHERE patents_fts MATCH ?1
-                   AND (?2 = '' OR p.country = ?2)
-                   AND (?3 = '' OR p.filing_date >= ?3)
-                   AND (?4 = '' OR p.filing_date <= ?4)",
-            )?
-            .query_row(params![fts_q, country_val, date_from, date_to], |r| {
-                r.get(0)
-            })
-            .unwrap_or(0)
-        };
-        if total == 0 {
+        let fts_total: usize = c
+            .prepare("SELECT COUNT(*) FROM patents_fts WHERE patents_fts MATCH ?1")?
+            .query_row(params![fts_q], |r| r.get(0))
+            .unwrap_or(0);
+        if fts_total == 0 {
             return Ok((vec![], 0));
         }
-        let mut stmt = if !has_filters {
-            // 无额外过滤时先在 FTS5 内 LIMIT/OFFSET 再回表取至多 page_size 行，避免数万命中全回表扫盘
-            c.prepare(
+
+        if !has_filters {
+            let mut stmt = c.prepare(
                 "SELECT p.id,p.patent_number,p.title,p.abstract_text,p.applicant,p.inventor,p.filing_date,p.country,f.rank
                  FROM (SELECT rowid, rank FROM patents_fts WHERE patents_fts MATCH ?1 ORDER BY rank LIMIT ?2 OFFSET ?3) f
                  INNER JOIN patents p ON p.rowid = f.rowid
                  ORDER BY f.rank",
-            )?
-        } else {
-            c.prepare(
+            )?;
+            let rows = stmt
+                .query_map(params![fts_q, page_size as i64, offset as i64], |r| {
+                    Self::map_fts_patent_summary_row(r, query, field_scope)
+                })?
+                .filter_map(|r| r.ok())
+                .collect();
+            return Ok((rows, fts_total));
+        }
+
+        if fts_total <= FILTERED_FTS_EXACT_THRESHOLD {
+            let total: usize = c
+                .prepare(
+                    "SELECT COUNT(*) FROM patents p INNER JOIN patents_fts f ON p.rowid = f.rowid
+                     WHERE patents_fts MATCH ?1
+                       AND (?2 = '' OR p.country = ?2)
+                       AND (?3 = '' OR p.filing_date >= ?3)
+                       AND (?4 = '' OR p.filing_date <= ?4)",
+                )?
+                .query_row(params![fts_q, country_val, date_from, date_to], |r| {
+                    r.get(0)
+                })
+                .unwrap_or(0);
+            if total == 0 {
+                return Ok((vec![], 0));
+            }
+            let mut stmt = c.prepare(
                 "SELECT p.id,p.patent_number,p.title,p.abstract_text,p.applicant,p.inventor,p.filing_date,p.country,f.rank
                  FROM patents p INNER JOIN patents_fts f ON p.rowid = f.rowid
                  WHERE patents_fts MATCH ?1
@@ -665,81 +714,72 @@ impl super::Database {
                    AND (?3 = '' OR p.filing_date >= ?3)
                    AND (?4 = '' OR p.filing_date <= ?4)
                  ORDER BY f.rank LIMIT ?5 OFFSET ?6",
+            )?;
+            let rows = stmt
+                .query_map(
+                    params![
+                        fts_q,
+                        country_val,
+                        date_from,
+                        date_to,
+                        page_size as i64,
+                        offset as i64
+                    ],
+                    |r| Self::map_fts_patent_summary_row(r, query, field_scope),
+                )?
+                .filter_map(|r| r.ok())
+                .collect();
+            return Ok((rows, total));
+        }
+
+        // 高频词带过滤大库防卡死：先按相关性截取 FTS5 候选集，再回表过滤，避免数万次 9P 随机回表扫盘。
+        let candidate_cap = (offset.saturating_add(page_size))
+            .saturating_mul(20)
+            .clamp(4_000, 12_000) as i64;
+        let total: usize = c
+            .prepare(
+                "WITH top_fts AS (
+                   SELECT rowid FROM patents_fts WHERE patents_fts MATCH ?1 ORDER BY rank LIMIT ?5
+                 )
+                 SELECT COUNT(*) FROM top_fts f INNER JOIN patents p ON p.rowid = f.rowid
+                 WHERE (?2 = '' OR p.country = ?2)
+                   AND (?3 = '' OR p.filing_date >= ?3)
+                   AND (?4 = '' OR p.filing_date <= ?4)",
             )?
-        };
-        let rows = if !has_filters {
-            stmt.query_map(params![fts_q, page_size as i64, offset as i64], |r| {
-                let applicant = r.get::<_, String>(4).unwrap_or_default();
-                let inventor = r.get::<_, String>(5).unwrap_or_default();
-                let title = r.get::<_, String>(2).unwrap_or_default();
-                let rank: f64 = r.get::<_, f64>(8).unwrap_or(0.0);
-                let (score, src) = match field_scope {
-                    Some("applicant") => calculate_field_relevance(query, &applicant, "applicant"),
-                    Some("inventor") => calculate_field_relevance(query, &inventor, "inventor"),
-                    _ => {
-                        let s = ((-rank).min(20.0) / 20.0 * 70.0 + 30.0).min(100.0);
-                        (s, "FTS5-BM25".to_string())
-                    }
-                };
-                Ok(PatentSummary {
-                    id: r.get(0)?,
-                    patent_number: r.get(1)?,
-                    title,
-                    abstract_text: r.get::<_, String>(3).unwrap_or_default(),
-                    applicant,
-                    inventor,
-                    filing_date: r.get::<_, String>(6).unwrap_or_default(),
-                    country: r.get::<_, String>(7).unwrap_or_default(),
-                    relevance_score: Some(score),
-                    score_source: Some(src),
-                    matched_fields: None,
-                })
-            })?
-            .filter_map(|r| r.ok())
-            .collect()
-        } else {
-            stmt.query_map(
+            .query_row(
+                params![fts_q, country_val, date_from, date_to, candidate_cap],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if total == 0 {
+            return Ok((vec![], 0));
+        }
+        let mut stmt = c.prepare(
+            "WITH top_fts AS (
+               SELECT rowid, rank FROM patents_fts WHERE patents_fts MATCH ?1 ORDER BY rank LIMIT ?5
+             )
+             SELECT p.id,p.patent_number,p.title,p.abstract_text,p.applicant,p.inventor,p.filing_date,p.country,f.rank
+             FROM top_fts f INNER JOIN patents p ON p.rowid = f.rowid
+             WHERE (?2 = '' OR p.country = ?2)
+               AND (?3 = '' OR p.filing_date >= ?3)
+               AND (?4 = '' OR p.filing_date <= ?4)
+             ORDER BY f.rank LIMIT ?6 OFFSET ?7",
+        )?;
+        let rows = stmt
+            .query_map(
                 params![
                     fts_q,
                     country_val,
                     date_from,
                     date_to,
+                    candidate_cap,
                     page_size as i64,
                     offset as i64
                 ],
-                |r| {
-                    let applicant = r.get::<_, String>(4).unwrap_or_default();
-                    let inventor = r.get::<_, String>(5).unwrap_or_default();
-                    let title = r.get::<_, String>(2).unwrap_or_default();
-                    let rank: f64 = r.get::<_, f64>(8).unwrap_or(0.0);
-                    let (score, src) = match field_scope {
-                        Some("applicant") => {
-                            calculate_field_relevance(query, &applicant, "applicant")
-                        }
-                        Some("inventor") => calculate_field_relevance(query, &inventor, "inventor"),
-                        _ => {
-                            let s = ((-rank).min(20.0) / 20.0 * 70.0 + 30.0).min(100.0);
-                            (s, "FTS5-BM25".to_string())
-                        }
-                    };
-                    Ok(PatentSummary {
-                        id: r.get(0)?,
-                        patent_number: r.get(1)?,
-                        title,
-                        abstract_text: r.get::<_, String>(3).unwrap_or_default(),
-                        applicant,
-                        inventor,
-                        filing_date: r.get::<_, String>(6).unwrap_or_default(),
-                        country: r.get::<_, String>(7).unwrap_or_default(),
-                        relevance_score: Some(score),
-                        score_source: Some(src),
-                        matched_fields: None,
-                    })
-                },
+                |r| Self::map_fts_patent_summary_row(r, query, field_scope),
             )?
             .filter_map(|r| r.ok())
-            .collect()
-        };
+            .collect();
         Ok((rows, total))
     }
 
@@ -1130,7 +1170,17 @@ impl super::Database {
                 .unwrap_or(0);
             // BM25 权重：title(1) 最高, abstract(2) 次之, claims(3) 中等, applicant/inventor(4-5) 较低
             // 列顺序: patent_number(0), title(1), abstract_text(2), claims(3), applicant(4), inventor(5), ipc_codes(6)
-            let mut stmt = c.prepare("SELECT p.id,p.patent_number,p.title,p.abstract_text,p.applicant,p.inventor,p.filing_date,p.country,f.rank FROM patents p INNER JOIN patents_fts f ON p.rowid=f.rowid WHERE patents_fts MATCH ?1 ORDER BY bm25(patents_fts, 0.0, 5.0, 10.0, 5.0, 3.0, 2.0, 2.0, 1.0) LIMIT ?2 OFFSET ?3")?;
+            // 先在 FTS5 内排序并切片，再回表读取单页详情，避免海量命中回表扫盘。
+            let mut stmt = c.prepare(
+                "SELECT p.id,p.patent_number,p.title,p.abstract_text,p.applicant,p.inventor,p.filing_date,p.country,f.r
+                 FROM (
+                   SELECT rowid, bm25(patents_fts, 0.0, 5.0, 10.0, 5.0, 3.0, 2.0, 2.0, 1.0) AS r
+                   FROM patents_fts WHERE patents_fts MATCH ?1
+                   ORDER BY r LIMIT ?2 OFFSET ?3
+                 ) f
+                 INNER JOIN patents p ON p.rowid = f.rowid
+                 ORDER BY f.r",
+            )?;
             let rows = stmt
                 .query_map(params![safe_query, page_size as i64, offset as i64], |r| {
                     let rank: f64 = r.get::<_, f64>(8).unwrap_or(0.0);
@@ -1409,6 +1459,17 @@ impl super::Database {
     }
 
     /// 快速获取 `patents` 表行数与最大 `rowid` 水位（毫秒级，用于 IPC 分类树缓存失效校验）。
+    /// O(1) 读取 `patents` 表最大 `rowid`（<0.1ms），供大库 IPC 缓存失效判定避免全表 COUNT(*)。
+    pub fn get_patent_max_rowid(&self) -> Result<i64> {
+        self.with_read_conn(|c| {
+            let max_rowid: i64 =
+                c.query_row("SELECT COALESCE(MAX(rowid), 0) FROM patents", [], |r| {
+                    r.get(0)
+                })?;
+            Ok(max_rowid.max(0))
+        })
+    }
+
     pub fn get_patent_table_watermark(&self) -> Result<(usize, i64)> {
         self.with_read_conn(|c| {
             let (cnt, max_rowid): (i64, i64) = c.query_row(
@@ -1895,5 +1956,63 @@ mod insert_dedup_tests {
         // 2) search_by_ipc 传紧缩 `"A61G10"` 与带空格 `"A61G 10"` 均必须命中
         assert_eq!(db.search_by_ipc("A61G10").expect("compact").len(), 1);
         assert_eq!(db.search_by_ipc("A61G 10").expect("spaced").len(), 1);
+    }
+
+    #[test]
+    fn build_fts_token_query_keeps_short_cjk_term_focused_and_expands_long_sentences() {
+        let short_q = Database::build_fts_token_query("燃烧器", None, true);
+        assert_eq!(short_q, "\"燃烧器\"*");
+
+        let long_q = Database::build_fts_token_query("超临界二氧化碳无水染色工艺研究", None, true);
+        assert!(long_q.contains("\"超临界二氧化碳无水染色工艺研究\"*"));
+        assert!(long_q.contains(" OR "));
+    }
+
+    #[test]
+    fn search_fts_and_filtered_fts_return_matching_patents_in_order() {
+        let db = Database::init(":memory:").expect("init db");
+        db.insert_patent(&Patent {
+            id: "fts-1".into(),
+            patent_number: "CN990971A".into(),
+            title: "旋流煤粉 燃烧器 喷嘴结构".into(),
+            abstract_text: "降低氮氧化物排放的低阻 燃烧器".into(),
+            filing_date: "2025-04-10".into(),
+            country: "CN".into(),
+            ..Default::default()
+        })
+        .expect("insert fts-1");
+        db.insert_patent(&Patent {
+            id: "fts-2".into(),
+            patent_number: "CN990972A".into(),
+            title: "半导体外延反应腔".into(),
+            abstract_text: "晶圆加热控制装置".into(),
+            filing_date: "2026-01-15".into(),
+            country: "CN".into(),
+            ..Default::default()
+        })
+        .expect("insert fts-2");
+
+        let (hits, total) = db.search_fts("燃烧器", 1, 10).expect("search_fts");
+        assert_eq!(total, 1);
+        assert_eq!(hits[0].patent_number, "CN990971A");
+
+        let (filtered, f_total) = db
+            .with_read_conn(|c| {
+                Database::search_fts_with_filters_on_conn(
+                    c,
+                    "燃烧器",
+                    None,
+                    Some("CN"),
+                    "2025-01-01",
+                    "2025-12-31",
+                    1,
+                    10,
+                    true,
+                )
+            })
+            .expect("filtered fts");
+        assert_eq!(f_total, 1);
+        assert_eq!(filtered[0].patent_number, "CN990971A");
+        assert_eq!(db.get_patent_max_rowid().expect("max rowid"), 2);
     }
 }

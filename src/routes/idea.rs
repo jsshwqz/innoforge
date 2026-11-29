@@ -361,16 +361,39 @@ pub async fn api_idea_analyze(
     }
 }
 
+const IDEA_LIST_DESC_MAX_CHARS: usize = 600;
+
+fn trim_idea_summary_descriptions(ideas: &mut [crate::patent::IdeaSummary], max_chars: usize) {
+    for idea in ideas {
+        if idea.description.chars().count() > max_chars {
+            let keep = max_chars.saturating_sub(1);
+            let clipped: String = idea.description.chars().take(keep).collect();
+            idea.description = format!("{clipped}…");
+        }
+    }
+}
+
 pub async fn api_idea_get(
     State(s): State<AppState>,
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
-    match s.db.get_idea(&id) {
-        Ok(Some(idea)) => {
+    let db = s.db.clone();
+    let idea_id = id.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let idea = db.get_idea(&idea_id)?;
+        let has_snapshot = if idea.is_some() {
+            db.load_pipeline_snapshot(&idea_id).ok().flatten().is_some()
+        } else {
+            false
+        };
+        Ok::<_, anyhow::Error>((idea, has_snapshot))
+    })
+    .await;
+
+    match res {
+        Ok(Ok((Some(idea), has_snapshot))) => {
             // 判断是否可以重新运行：error 或 pending 状态的创意可以重跑
             let can_rerun = idea.status == "error" || idea.status == "pending";
-            // 检查是否有断点快照（可恢复续跑）
-            let has_snapshot = s.db.load_pipeline_snapshot(&id).ok().flatten().is_some();
             Json(json!({
                 "status": "ok",
                 "idea": {
@@ -394,9 +417,14 @@ pub async fn api_idea_get(
 }
 
 pub async fn api_idea_list(State(s): State<AppState>) -> Json<serde_json::Value> {
-    match s.db.list_ideas() {
-        Ok(ideas) => Json(json!({"status": "ok", "ideas": ideas})),
-        Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || db.list_ideas()).await {
+        Ok(Ok(mut ideas)) => {
+            trim_idea_summary_descriptions(&mut ideas, IDEA_LIST_DESC_MAX_CHARS);
+            Json(json!({"status": "ok", "ideas": ideas}))
+        }
+        Ok(Err(e)) => Json(json!({"status": "error", "message": e.to_string()})),
+        Err(e) => Json(json!({"status": "error", "message": format!("task join error: {e}")})),
     }
 }
 
@@ -410,9 +438,11 @@ pub async fn api_idea_delete(
     // 带重试的原子级联删除（处理短暂数据库锁）
     let mut last_err = String::new();
     for attempt in 0..3 {
-        match s.db.purge_idea(&idea_id) {
-            Ok(_) => return Json(json!({"status": "ok"})),
-            Err(e) => {
+        let db = s.db.clone();
+        let id = idea_id.clone();
+        match tokio::task::spawn_blocking(move || db.purge_idea(&id)).await {
+            Ok(Ok(_)) => return Json(json!({"status": "ok"})),
+            Ok(Err(e)) => {
                 let msg = e.to_string();
                 last_err = msg.clone();
                 if msg.to_lowercase().contains("database is locked") && attempt < 2 {
@@ -422,6 +452,10 @@ pub async fn api_idea_delete(
                     .await;
                     continue;
                 }
+                break;
+            }
+            Err(e) => {
+                last_err = format!("task join error: {e}");
                 break;
             }
         }
@@ -1567,5 +1601,36 @@ mod pipeline_resume_tests {
         assert_eq!(web_v.as_array().map(Vec::len), Some(1));
         assert_eq!(pat_v.as_array().map(Vec::len), Some(1));
         assert_eq!(pat_v[0]["patent_number"], "patent_local_CN990001001A");
+    }
+
+    #[test]
+    fn trim_idea_summary_descriptions_caps_long_unicode_strings() {
+        let mut items = vec![
+            crate::patent::IdeaSummary {
+                id: "short".into(),
+                title: "短创意".into(),
+                description: "简要说明".into(),
+                status: "done".into(),
+                novelty_score: None,
+                message_count: 0,
+                created_at: "2026-11-30T00:00:00Z".into(),
+            },
+            crate::patent::IdeaSummary {
+                id: "long".into(),
+                title: "长附件创意".into(),
+                description: "燃".repeat(1200),
+                status: "pending".into(),
+                novelty_score: None,
+                message_count: 0,
+                created_at: "2026-11-30T00:00:00Z".into(),
+            },
+        ];
+        trim_idea_summary_descriptions(&mut items, IDEA_LIST_DESC_MAX_CHARS);
+        assert_eq!(items[0].description, "简要说明");
+        assert!(items[1].description.ends_with('…'));
+        assert_eq!(
+            items[1].description.chars().count(),
+            IDEA_LIST_DESC_MAX_CHARS
+        );
     }
 }

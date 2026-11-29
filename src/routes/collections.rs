@@ -26,8 +26,9 @@ pub async fn api_create_collection(
 }
 
 pub async fn api_list_collections(State(s): State<AppState>) -> Json<serde_json::Value> {
-    match s.db.list_collections() {
-        Ok(cols) => {
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || db.list_collections()).await {
+        Ok(Ok(cols)) => {
             let list: Vec<serde_json::Value> = cols
                 .into_iter()
                 .map(|(id, name, desc, count, created_at)| {
@@ -42,7 +43,8 @@ pub async fn api_list_collections(State(s): State<AppState>) -> Json<serde_json:
                 .collect();
             Json(json!({ "collections": list }))
         }
-        Err(e) => Json(json!({ "error": format!("{}", e) })),
+        Ok(Err(e)) => Json(json!({ "error": format!("{}", e) })),
+        Err(e) => Json(json!({ "error": format!("task join error: {}", e) })),
     }
 }
 

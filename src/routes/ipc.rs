@@ -1,21 +1,139 @@
 use axum::{extract::Path, extract::State, Json};
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
+use std::time::{Duration, Instant};
 
 use super::AppState;
+
+const IPC_TREE_CACHE_JSON_KEY: &str = "ipc_tree_cache_json";
+const IPC_TREE_CACHE_META_KEY: &str = "ipc_tree_cache_meta";
+const IPC_TREE_LARGE_DB_ROWID: i64 = 20_000;
+const IPC_TREE_MIN_REFRESH_SECS: u64 = 120;
 
 struct IpcTreeCacheEntry {
     db_ptr: usize,
     db_path: Option<String>,
     patent_count: usize,
     max_rowid: i64,
+    built_at: Instant,
     payload: Value,
 }
 
 static IPC_TREE_CACHE: OnceLock<Mutex<Option<IpcTreeCacheEntry>>> = OnceLock::new();
+static IPC_TREE_REBUILDING: AtomicBool = AtomicBool::new(false);
+
+struct IpcRebuildResetGuard;
+
+impl Drop for IpcRebuildResetGuard {
+    fn drop(&mut self) {
+        IPC_TREE_REBUILDING.store(false, Ordering::SeqCst);
+    }
+}
 
 fn ipc_tree_cache() -> &'static Mutex<Option<IpcTreeCacheEntry>> {
     IPC_TREE_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn parse_saved_ipc_meta(raw: &str) -> Option<(usize, i64)> {
+    let (cnt_s, rowid_s) = raw.trim().split_once(':')?;
+    let cnt = cnt_s.trim().parse::<usize>().ok()?;
+    let rowid = rowid_s.trim().parse::<i64>().ok()?;
+    Some((cnt, rowid))
+}
+
+fn store_ipc_tree_ram_cache(
+    db_ptr: usize,
+    db_path: Option<String>,
+    patent_count: usize,
+    max_rowid: i64,
+    payload: &Value,
+) {
+    let mut guard = ipc_tree_cache().lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(IpcTreeCacheEntry {
+        db_ptr,
+        db_path,
+        patent_count,
+        max_rowid,
+        built_at: Instant::now(),
+        payload: payload.clone(),
+    });
+}
+
+fn ipc_tree_warming_payload() -> Value {
+    json!({
+        "status": "ok",
+        "warming": true,
+        "sections": [],
+        "total_codes": 0,
+        "message": "正在后台统计大库 IPC 分类树并写入缓存，请稍后刷新"
+    })
+}
+
+fn rebuild_and_persist_ipc_tree(
+    db: &Arc<crate::db::Database>,
+    db_ptr: usize,
+    db_path: Option<String>,
+    persist_snapshot: bool,
+    skip_exact_count: bool,
+) -> anyhow::Result<Value> {
+    let max_rowid = db.get_patent_max_rowid()?;
+    let counts = db.get_ipc_code_counts()?;
+    let payload = build_ipc_tree_payload(&counts);
+    let patent_count = if skip_exact_count {
+        payload["total_codes"].as_u64().unwrap_or(0) as usize
+    } else {
+        db.get_patent_table_watermark()?.0
+    };
+    store_ipc_tree_ram_cache(db_ptr, db_path, patent_count, max_rowid, &payload);
+    if persist_snapshot {
+        if let Ok(json_str) = serde_json::to_string(&payload) {
+            let meta = format!("{patent_count}:{max_rowid}");
+            let _ = db.set_setting(IPC_TREE_CACHE_JSON_KEY, &json_str);
+            let _ = db.set_setting(IPC_TREE_CACHE_META_KEY, &meta);
+        }
+    }
+    Ok(payload)
+}
+
+fn try_hydrate_ipc_tree_from_settings(
+    db: &Arc<crate::db::Database>,
+    db_ptr: usize,
+    db_path: Option<String>,
+) -> Option<(Value, i64)> {
+    let json_raw = db.get_setting(IPC_TREE_CACHE_JSON_KEY).ok().flatten()?;
+    let payload: Value = serde_json::from_str(&json_raw).ok()?;
+    if payload.get("status").and_then(|v| v.as_str()) != Some("ok") {
+        return None;
+    }
+    let (saved_count, saved_max_rowid) = db
+        .get_setting(IPC_TREE_CACHE_META_KEY)
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(parse_saved_ipc_meta)
+        .unwrap_or((0, 0));
+    store_ipc_tree_ram_cache(db_ptr, db_path, saved_count, saved_max_rowid, &payload);
+    Some((payload, saved_max_rowid))
+}
+
+fn spawn_ipc_tree_background_refresh(
+    db: Arc<crate::db::Database>,
+    db_ptr: usize,
+    db_path: Option<String>,
+) {
+    if IPC_TREE_REBUILDING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _guard = IpcRebuildResetGuard;
+        let _ = rebuild_and_persist_ipc_tree(&db, db_ptr, db_path, true, true);
+    });
 }
 
 fn load_or_build_ipc_tree(db: &Arc<crate::db::Database>) -> anyhow::Result<Value> {
@@ -23,34 +141,52 @@ fn load_or_build_ipc_tree(db: &Arc<crate::db::Database>) -> anyhow::Result<Value
     let db_path = db
         .main_db_file_path()
         .map(|p| p.to_string_lossy().to_string());
-    let (patent_count, max_rowid) = db.get_patent_table_watermark()?;
+    let max_rowid = db.get_patent_max_rowid()?;
+
+    // 小库保持逐次精确失效校验（兼顾单元测试确定性）；大库（>= 2 万行）走持久化快照 + stale-while-revalidate + 单飞预热
+    if max_rowid < IPC_TREE_LARGE_DB_ROWID {
+        let (patent_count, exact_rowid) = db.get_patent_table_watermark()?;
+        {
+            let guard = ipc_tree_cache().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.as_ref() {
+                if entry.db_ptr == db_ptr
+                    && entry.db_path == db_path
+                    && entry.patent_count == patent_count
+                    && entry.max_rowid == exact_rowid
+                {
+                    return Ok(entry.payload.clone());
+                }
+            }
+        }
+        return rebuild_and_persist_ipc_tree(db, db_ptr, db_path, false, false);
+    }
 
     {
         let guard = ipc_tree_cache().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = guard.as_ref() {
-            if entry.db_ptr == db_ptr
-                && entry.db_path == db_path
-                && entry.patent_count == patent_count
-                && entry.max_rowid == max_rowid
-            {
+            if entry.db_ptr == db_ptr && entry.db_path == db_path {
+                if entry.max_rowid != max_rowid
+                    && entry.built_at.elapsed() >= Duration::from_secs(IPC_TREE_MIN_REFRESH_SECS)
+                {
+                    spawn_ipc_tree_background_refresh(db.clone(), db_ptr, db_path.clone());
+                }
                 return Ok(entry.payload.clone());
             }
         }
     }
 
-    let counts = db.get_ipc_code_counts()?;
-    let payload = build_ipc_tree_payload(&counts);
+    if let Some((payload, saved_max_rowid)) =
+        try_hydrate_ipc_tree_from_settings(db, db_ptr, db_path.clone())
     {
-        let mut guard = ipc_tree_cache().lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(IpcTreeCacheEntry {
-            db_ptr,
-            db_path,
-            patent_count,
-            max_rowid,
-            payload: payload.clone(),
-        });
+        if saved_max_rowid != max_rowid {
+            spawn_ipc_tree_background_refresh(db.clone(), db_ptr, db_path);
+        }
+        return Ok(payload);
     }
-    Ok(payload)
+
+    // 冷启动且无任何持久化快照时，严禁在 HTTP 请求内阻塞扫描 2.8GB 全表；改为单飞后台建树并秒回 warming 响应。
+    spawn_ipc_tree_background_refresh(db.clone(), db_ptr, db_path);
+    Ok(ipc_tree_warming_payload())
 }
 
 /// IPC Section names (top level A-H)
@@ -320,5 +456,38 @@ mod tests {
             .filter_map(|s| s["code"].as_str())
             .collect();
         assert_eq!(secs, vec!["A", "F"]);
+    }
+
+    #[test]
+    fn ipc_tree_persists_snapshot_and_hydrates_on_cold_start() {
+        let db = Arc::new(Database::init(":memory:").expect("init db"));
+        db.insert_patent(&Patent {
+            id: "ipc-persist-1".into(),
+            patent_number: "CN990403A".into(),
+            title: "半导体晶圆退火腔".into(),
+            ipc_codes: r#"["H01L21/00"]"#.into(),
+            ..Default::default()
+        })
+        .expect("insert");
+
+        let db_ptr = Arc::as_ptr(&db) as usize;
+        let built = rebuild_and_persist_ipc_tree(&db, db_ptr, None, true, true).expect("persist");
+        assert_eq!(built["total_codes"], 1);
+
+        let warming = ipc_tree_warming_payload();
+        assert_eq!(warming["status"], "ok");
+        assert_eq!(warming["warming"], true);
+        assert_eq!(warming["total_codes"], 0);
+        assert_eq!(warming["sections"].as_array().map(Vec::len), Some(0));
+
+        // 清空内存缓存，模拟重启冷启动从 settings 秒级水合
+        {
+            let mut guard = ipc_tree_cache().lock().unwrap_or_else(|e| e.into_inner());
+            *guard = None;
+        }
+        let (hydrated, saved_rowid) =
+            try_hydrate_ipc_tree_from_settings(&db, db_ptr, None).expect("hydrate from settings");
+        assert_eq!(saved_rowid, 1);
+        assert_eq!(hydrated["total_codes"], 1);
     }
 }
