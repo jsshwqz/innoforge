@@ -366,7 +366,8 @@ const IDEA_LIST_DESC_MAX_CHARS: usize = 600;
 fn trim_idea_summary_descriptions(ideas: &mut [crate::patent::IdeaSummary], max_chars: usize) {
     for idea in ideas {
         if idea.description.chars().count() > max_chars {
-            let clipped = crate::ai::client::safe_truncate_chars(&idea.description, max_chars);
+            let keep = max_chars.saturating_sub(1);
+            let clipped: String = idea.description.chars().take(keep).collect();
             idea.description = format!("{clipped}…");
         }
     }
@@ -1629,7 +1630,7 @@ mod pipeline_resume_tests {
         assert!(items[1].description.ends_with('…'));
         assert_eq!(
             items[1].description.chars().count(),
-            IDEA_LIST_DESC_MAX_CHARS + 1
+            IDEA_LIST_DESC_MAX_CHARS
         );
     }
 }
