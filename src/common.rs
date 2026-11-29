@@ -412,6 +412,9 @@ pub fn build_router(state: crate::routes::AppState) -> Router {
     build_router_with_token(state, None)
 }
 
+/// 访问令牌会话 Cookie 有效期（30 天）：浏览器重启后仍保持解锁，避免 API 静默 401 被误认为数据丢失。
+const TOKEN_COOKIE_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
+
 async fn enforce_access_token(
     axum::extract::State(expected): axum::extract::State<std::sync::Arc<String>>,
     req: axum::http::Request<axum::body::Body>,
@@ -454,7 +457,7 @@ async fn enforce_access_token(
                         format!("{safe_path}?{}", remaining_pairs.join("&"))
                     };
                     let cookie_val =
-                        format!("innoforge_token={expected_str}; Path=/; HttpOnly; SameSite=Lax");
+                        format!("innoforge_token={expected_str}; Path=/; Max-Age={TOKEN_COOKIE_MAX_AGE_SECS}; HttpOnly; SameSite=Lax");
                     if let (Ok(loc_hdr), Ok(cookie_hdr)) = (
                         header::HeaderValue::from_str(&location),
                         header::HeaderValue::from_str(&cookie_val),
@@ -1371,6 +1374,9 @@ mod static_asset_cache_tests {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         assert!(set_cookie.contains("innoforge_token=tok-secret-123"));
+        // 持久化 30 天：浏览器重启后无需再次带 ?token= 解锁，避免 API 全部 401 看似「历史记录丢失」
+        assert!(set_cookie.contains("Max-Age=2592000"));
+        assert!(set_cookie.contains("HttpOnly"));
         assert!(set_cookie.contains("HttpOnly"));
 
         // 3) 携带该 Cookie 访问 /api/ping -> 200

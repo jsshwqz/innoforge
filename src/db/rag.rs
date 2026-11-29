@@ -49,6 +49,29 @@ fn is_sqlite_busy_or_locked(err: &rusqlite::Error) -> bool {
     lower.contains("database is locked") || lower.contains("database is busy")
 }
 
+/// 批量导入写连接页缓存下限 / 上限（KiB）。
+const BULK_CACHE_MIN_KIB: u64 = 16_000;
+const BULK_CACHE_MAX_KIB: u64 = 256 * 1024;
+/// 无法读取可用内存（非 Linux）时的保守默认值（64 MB）。
+const BULK_CACHE_FALLBACK_KIB: u64 = 64 * 1024;
+
+/// 读取 `/proc/meminfo` 的 `MemAvailable`（KiB），非 Linux 或读取失败返回 `None`。
+fn read_mem_available_kib() -> Option<u64> {
+    let raw = std::fs::read_to_string("/proc/meminfo").ok()?;
+    raw.lines()
+        .find_map(|line| line.strip_prefix("MemAvailable:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|n| n.parse::<u64>().ok())
+}
+
+/// 按可用内存自适应决定批量写连接缓存：取可用内存的 1/8，夹在 [16 MB, 256 MB]，防止挤占宿主机内存。
+fn bulk_writer_cache_kib(mem_available_kib: Option<u64>) -> u64 {
+    match mem_available_kib {
+        Some(avail) => (avail / 8).clamp(BULK_CACHE_MIN_KIB, BULK_CACHE_MAX_KIB),
+        None => BULK_CACHE_FALLBACK_KIB,
+    }
+}
+
 /// 单文件级长连接批量导入会话（复用同一独立 WAL 写连接与 `prepare_cached` 预编译语句）：
 /// - 全程持有 `BulkWriteGuard`（避免每 500 行释放/重申产生写锁争抢缝隙）；
 /// - 连接打开时不重复执行 `PRAGMA journal_mode=WAL`（避免每批抢占排他锁触发 `SQLITE_BUSY`）；
@@ -231,8 +254,14 @@ impl Database {
     ) -> Result<rusqlite::Connection, rusqlite::Error> {
         let conn = rusqlite::Connection::open(db_path)?;
         conn.execute_batch(
-            "PRAGMA busy_timeout=60000; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=33554432; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;",
+            "PRAGMA busy_timeout=60000; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=33554432; PRAGMA temp_store=MEMORY;",
         )?;
+        // 批量导入专用大页缓存：WSL2 9P (/mnt/d) 上每次缓存未命中都是一次跨系统往返（实测 ~6ms/页），
+        // 16MB 缓存下每插入一行需随机回读 ~24 个索引页，吞吐跌至个位数行/秒；放大缓存让索引热页常驻内存。
+        conn.execute_batch(&format!(
+            "PRAGMA cache_size=-{};",
+            bulk_writer_cache_kib(read_mem_available_kib())
+        ))?;
         Ok(conn)
     }
 
@@ -1553,6 +1582,18 @@ mod tests {
         assert!(
             wal_len <= 65_536,
             "会话 finish 后 WAL 应被截断回收，实际 wal_len={wal_len}"
+        );
+    }
+
+    #[test]
+    fn bulk_writer_cache_kib_clamps_and_falls_back() {
+        assert_eq!(bulk_writer_cache_kib(None), BULK_CACHE_FALLBACK_KIB);
+        assert_eq!(bulk_writer_cache_kib(Some(64 * 1024)), BULK_CACHE_MIN_KIB);
+        assert_eq!(bulk_writer_cache_kib(Some(1024 * 1024)), 128 * 1024);
+        assert_eq!(bulk_writer_cache_kib(Some(2 * 1024 * 1024)), 256 * 1024);
+        assert_eq!(
+            bulk_writer_cache_kib(Some(8 * 1024 * 1024)),
+            BULK_CACHE_MAX_KIB
         );
     }
 }

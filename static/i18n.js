@@ -932,6 +932,11 @@ const I18N_COMMON = {
     'idea.snowballSectionTitle': '🕸️ 二阶段引文 / 同族 / 同 IPC 语义雪球补漏 ({count})',
     'idea.stage1SectionTitle': '📋 一阶段词面与在线专利命中 ({count})',
     'idea.openPatentLink': '查看专利原文 ↗',
+    'idea.lastErrorReason': '中断原因：',
+    'auth.lockedTitle': '🔒 当前服务已开启访问令牌保护，数据接口被拒绝访问（你的历史记录仍完好保存在本机数据库中）。',
+    'auth.tokenPlaceholder': '粘贴访问令牌',
+    'auth.unlockBtn': '解锁并保持 30 天',
+    'auth.dismiss': '关闭',
     // Patent Detail extra EN/ZH parity
     'detail.loadFullBtn': '📄 加载全文',
     'detail.viewOriginalPdfBtn': '📑 查看原版 PDF',
@@ -1876,6 +1881,11 @@ const I18N_COMMON = {
     'idea.snowballSectionTitle': '🕸️ Stage-2 Citation / Family / Co-IPC Snowball ({count})',
     'idea.stage1SectionTitle': '📋 Stage-1 Lexical & Online Patent Hits ({count})',
     'idea.openPatentLink': 'Open Patent ↗',
+    'idea.lastErrorReason': 'Failure reason: ',
+    'auth.lockedTitle': '🔒 Access-token protection is enabled and data APIs were rejected (your history is still safely stored in the local database).',
+    'auth.tokenPlaceholder': 'Paste access token',
+    'auth.unlockBtn': 'Unlock for 30 days',
+    'auth.dismiss': 'Dismiss',
     // Patent Detail extra EN/ZH parity
     'detail.loadFullBtn': '📄 Load Full Text',
     'detail.viewOriginalPdfBtn': '📑 Original PDF',
@@ -2299,3 +2309,75 @@ function formatReadableLatex(raw) {
 if (typeof window !== 'undefined') {
     window.formatReadableLatex = formatReadableLatex;
 }
+
+// Global 401 unlock banner — when the server runs with access-token protection (non-loopback bind)
+// and the session cookie is missing/expired, every /api/ call returns 401 and pages look empty
+// ("history lost"). Detect it once and offer a one-click unlock that re-seeds the cookie via ?token=.
+(function() {
+    if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+    var nativeFetch = window.fetch.bind(window);
+    var shown = false;
+    function tr(key, fallback) {
+        try {
+            var v = typeof t === 'function' ? t(key) : '';
+            return v && v !== key ? v : fallback;
+        } catch { return fallback; }
+    }
+    function isSameOriginApi(input) {
+        try {
+            var raw = typeof input === 'string' ? input : (input && input.url) || '';
+            var u = new URL(raw, window.location.href);
+            return u.origin === window.location.origin && u.pathname.indexOf('/api/') === 0;
+        } catch { return false; }
+    }
+    function showUnlockBanner() {
+        if (shown || !document.body) return;
+        shown = true;
+        var bar = document.createElement('div');
+        bar.id = 'auth-unlock-banner';
+        bar.setAttribute('role', 'alert');
+        bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:100000;background:#9e6a03;color:#fff;padding:8px 16px;font-size:13px;font-family:sans-serif;display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;';
+        var msg = document.createElement('span');
+        msg.textContent = tr('auth.lockedTitle', '🔒 Access token required');
+        var form = document.createElement('form');
+        form.style.cssText = 'display:flex;gap:6px;align-items:center;margin:0;';
+        var inp = document.createElement('input');
+        inp.type = 'password';
+        inp.autocomplete = 'off';
+        inp.placeholder = tr('auth.tokenPlaceholder', 'Access token');
+        inp.style.cssText = 'padding:4px 8px;border-radius:4px;border:1px solid #d29922;background:#0d1117;color:#c9d1d9;min-width:220px;';
+        var btn = document.createElement('button');
+        btn.type = 'submit';
+        btn.textContent = tr('auth.unlockBtn', 'Unlock');
+        btn.style.cssText = 'padding:4px 12px;border-radius:4px;border:none;background:#238636;color:#fff;cursor:pointer;font-weight:600;';
+        var close = document.createElement('button');
+        close.type = 'button';
+        close.textContent = tr('auth.dismiss', 'Dismiss');
+        close.style.cssText = 'padding:4px 10px;border-radius:4px;border:1px solid #fff6;background:transparent;color:#fff;cursor:pointer;';
+        close.addEventListener('click', function() { bar.remove(); });
+        form.addEventListener('submit', function(ev) {
+            ev.preventDefault();
+            var tok = inp.value.trim();
+            if (!tok) return;
+            var params = new URLSearchParams(window.location.search);
+            params.set('token', tok);
+            // 服务端校验通过后种下 30 天 HttpOnly Cookie 并 302 剥离 URL 中的 token
+            window.location.href = window.location.pathname + '?' + params.toString();
+        });
+        form.appendChild(inp);
+        form.appendChild(btn);
+        bar.appendChild(msg);
+        bar.appendChild(form);
+        bar.appendChild(close);
+        document.body.appendChild(bar);
+    }
+    window.fetch = function(input, init) {
+        return nativeFetch(input, init).then(function(resp) {
+            if (resp && resp.status === 401 && isSameOriginApi(input)) {
+                if (document.body) showUnlockBanner();
+                else document.addEventListener('DOMContentLoaded', showUnlockBanner);
+            }
+            return resp;
+        });
+    };
+})();

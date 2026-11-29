@@ -838,16 +838,21 @@
             found.push({ num: clean, title: (title || '').trim(), source: sourceLabel || '推荐' });
         }
         try {
-            // 1. 优先拉取引文/同族图谱
+            // 1. 优先拉取引文图谱（后端节点字段为 role=center|cited|citing|family、id/label；
+            //    同族为同一发明的不同公开文本，不作为对比文件）
             var cgResp = await fetch('/api/patent/' + encodeURIComponent(key) + '/citation-graph');
             if (cgResp.ok) {
                 var cg = await cgResp.json();
                 var nodes = (cg && cg.nodes) || [];
-                for (let i = 0; i < nodes.length; i++) {
-                    if (nodes[i] && nodes[i].relation && nodes[i].relation !== 'root') {
-                        pushCandidate(nodes[i].patent_number || nodes[i].id, nodes[i].title, '引证');
+                var roleLabel = { cited: '引证', citing: '被引' };
+                ['cited', 'citing'].forEach(function(role) {
+                    for (let i = 0; i < nodes.length; i++) {
+                        var nd = nodes[i];
+                        if (nd && nd.role === role) {
+                            pushCandidate(nd.patent_number || nd.id || nd.label, nd.title, roleLabel[role]);
+                        }
                     }
-                }
+                });
             }
         } catch (e) {}
         try {
@@ -1413,8 +1418,9 @@
             }
 
             // 恢复对比文件行结构（保留精确 data-idx，确保 ref_<idx> 上传标签严格对齐）
+            // 从其它专利点入全新 ?patent=B 时不恢复旧对比文件，避免覆盖 autoFetchRefs 为 B 自动带入的引证文献
             var savedRows = Array.isArray(st.refRows) ? st.refRows : [];
-            if (savedRows.length > 0) {
+            if (savedRows.length > 0 && !isDifferentUrlPatent) {
                 var list = document.getElementById('ref-list');
                 if (list) {
                     list.innerHTML = '';
@@ -1441,7 +1447,7 @@
             // 恢复所有上传/粘贴的文献内容（my / ref_* / oa）
             if (st.uploadedData && typeof st.uploadedData === 'object') {
                 Object.keys(st.uploadedData).forEach(function(k) {
-                    if (k === 'my' && isDifferentUrlPatent) return;
+                    if ((k === 'my' || k.indexOf('ref_') === 0) && isDifferentUrlPatent) return;
                     var item = st.uploadedData[k];
                     if (item && typeof item.content === 'string') {
                         uploadedData[k] = { title: item.title || '对比文献', content: item.content };

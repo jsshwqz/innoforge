@@ -2936,7 +2936,8 @@
         var analysisArea = document.getElementById('analysis-area');
         var findingsArea = document.getElementById('findings-area');
         if (analysisArea) {
-            if (idea.analysis && idea.analysis.trim()) {
+            // 失败态即使 analysis 内写入了错误文本，也必须展示「断点续跑」卡片，否则用户无任何重试入口
+            if (idea.status !== 'error' && idea.analysis && idea.analysis.trim()) {
                 analysisArea.innerHTML = DOMPurify.sanitize('<div class="analysis-result">' + renderMarkdown(idea.analysis) + '</div>');
             } else {
                 analysisArea.textContent = '';
@@ -2965,6 +2966,13 @@
                 const rawDesc = idea.description || '暂无方案描述。';
                 descP.textContent = typeof formatReadableLatex === 'function' ? formatReadableLatex(rawDesc) : rawDesc;
                 card.appendChild(descP);
+
+                if (isErr && idea.analysis && idea.analysis.trim()) {
+                    var errBox = document.createElement('div');
+                    errBox.style.cssText = 'margin:0 0 14px;padding:10px 12px;background:#f8514914;border:1px solid #f8514966;border-radius:6px;color:#ffa198;font-size:13px;white-space:pre-wrap;overflow-wrap:break-word;';
+                    errBox.textContent = t('idea.lastErrorReason') + idea.analysis.trim();
+                    card.appendChild(errBox);
+                }
 
                 var btnRow = document.createElement('div');
                 btnRow.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;';
