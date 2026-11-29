@@ -40,7 +40,8 @@ const SETTING_REMOTE_LAST_SUMMARY: &str = "patent_remote_sync_last_summary";
 const SETTING_REMOTE_MANIFEST: &str = "patent_remote_sync_file_manifest";
 
 const MAX_REMOTE_DEPTH: usize = 4;
-const MAX_REMOTE_FILES: usize = 500;
+const MAX_REMOTE_FILES: usize = 4000;
+const MAX_REMOTE_RAW_FILES: usize = MAX_REMOTE_FILES * 4; // 同词干先收齐多变体再去重，避免 >500 成对文件被提前截断
 const MAX_REMOTE_FILE_BYTES: u64 = 200 * 1024 * 1024; // 单文件 200 MB 安全上限
 const MAX_REDIRECT_HOPS: usize = 5;
 
@@ -472,7 +473,7 @@ fn path_has_skipped_segment(rel_path: &str) -> bool {
     is_temp_download_filename(filename)
 }
 
-/// 递归枚举 WebDAV 目录中的可同步专利文件（最多 4 层、500 个文件，自动跳过 `work_*` 与临时文件并去重）。
+/// 递归枚举 WebDAV 目录中的可同步专利文件（最多 4 层、4000 个去重后文件，自动跳过 `work_*` 与临时文件并去重）。
 async fn discover_webdav_files(
     client: &reqwest::Client,
     root_url_str: &str,
@@ -499,7 +500,7 @@ async fn discover_webdav_files(
     let mut found: Vec<RemoteFileEntry> = Vec::new();
 
     while let Some((dir_url, depth)) = queue.pop() {
-        if found.len() >= MAX_REMOTE_FILES {
+        if found.len() >= MAX_REMOTE_RAW_FILES {
             break;
         }
         let dir_key = dir_url.path().trim_end_matches('/').to_string();
@@ -542,7 +543,7 @@ async fn discover_webdav_files(
         let cur_trimmed = cur_decoded.trim_end_matches('/');
 
         for item in dav_items {
-            if found.len() >= MAX_REMOTE_FILES {
+            if found.len() >= MAX_REMOTE_RAW_FILES {
                 break;
             }
             let Ok(item_url) = resolved_dir_url.join(&item.href) else {
@@ -631,7 +632,7 @@ fn parse_remote_manifest_json(
 
     let mut entries = Vec::new();
     for item in arr {
-        if entries.len() >= MAX_REMOTE_FILES {
+        if entries.len() >= MAX_REMOTE_RAW_FILES {
             break;
         }
         let raw_path = item
@@ -1940,5 +1941,26 @@ mod tests {
 
         dav_srv.abort();
         cdn_srv.abort();
+    }
+
+    #[test]
+    fn parse_remote_manifest_dedups_over_500_sibling_pairs_without_truncating() {
+        const { assert!(MAX_REMOTE_FILES >= 4000) };
+        const { assert!(MAX_REMOTE_RAW_FILES >= MAX_REMOTE_FILES * 4) };
+
+        let mut files = Vec::new();
+        for i in 0..300 {
+            let stem = format!("2026Q4/BIBS-10-A_{i:04}");
+            files.push(json!({ "path": format!("{stem}.csv"), "size": 100, "sha256": "aaa" }));
+            files.push(json!({ "path": format!("{stem}.jsonl"), "size": 200, "sha256": "bbb" }));
+        }
+        let manifest_url =
+            reqwest::Url::parse("https://feed.example.test/innoforge-feed.json").expect("url");
+        let (deduped, deduped_pairs) =
+            parse_remote_manifest_json(&manifest_url, &json!({ "files": files }))
+                .expect("parse manifest");
+        assert_eq!(deduped.len(), 300, "600 个成对条目不应在 500 处被提前截断");
+        assert_eq!(deduped_pairs, 300);
+        assert!(deduped.iter().all(|e| e.rel_path.ends_with(".jsonl")));
     }
 }
