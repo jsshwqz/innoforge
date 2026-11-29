@@ -127,8 +127,9 @@ pub fn compute_deadline(oa_type: &str, dispatch_date: NaiveDate) -> DeadlineResu
             let day = d.day();
             // 月末溢出：如 1/31 + 1 月 = 2/28（或 2/29）
             let last_day_of_month = NaiveDate::from_ymd_opt(year, month + 1, 1)
-                .unwrap_or_else(|| NaiveDate::from_ymd_opt(year + 1, 1, 1).unwrap())
-                - Duration::days(1);
+                .or_else(|| NaiveDate::from_ymd_opt(year + 1, 1, 1))
+                .map(|next_first| next_first - Duration::days(1))
+                .unwrap_or(dispatch_date);
             let actual_day = day.min(last_day_of_month.day());
             d = NaiveDate::from_ymd_opt(year, month, actual_day).unwrap_or(dispatch_date);
             d

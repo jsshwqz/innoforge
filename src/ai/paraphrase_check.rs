@@ -116,7 +116,10 @@ pub fn extract_paraphrase_segments(oa_text: &str) -> Vec<(String, String)> {
                 .get(1)
                 .and_then(|m| m.as_str().parse::<usize>().ok())
                 .unwrap_or(0);
-            let start = cap.get(0).unwrap().start();
+            let Some(m0) = cap.get(0) else {
+                continue;
+            };
+            let start = m0.start();
 
             // 找到段末：下一个"对比文件"或句号或300字符限制
             let remaining = &stripped[start..];

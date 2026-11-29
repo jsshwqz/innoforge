@@ -179,7 +179,10 @@ pub fn parse_dependent_claim_evaluations(oa_text: &str) -> Vec<DependentClaimEva
                 continue;
             }
 
-            let pos = cap.get(0).unwrap().start();
+            let Some(m0) = cap.get(0) else {
+                continue;
+            };
+            let pos = m0.start();
             // 取后续 200 字符作为评述
             let end = (pos + 200).min(stripped.len());
             let text = stripped[pos..end].to_string();

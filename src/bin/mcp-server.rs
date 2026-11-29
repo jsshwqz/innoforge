@@ -83,11 +83,9 @@ fn main() {
         };
 
         // For notifications (id is None), no response is expected
-        if id.is_none() {
+        let Some(id) = id else {
             continue;
-        }
-
-        let id = id.unwrap();
+        };
 
         let response = if let Some(err) = result.get("error") {
             json!({"jsonrpc": "2.0", "id": id, "error": err})

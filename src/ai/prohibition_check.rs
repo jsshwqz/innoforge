@@ -88,7 +88,10 @@ pub fn check_prohibitions(response_text: &str) -> ProhibitionCheckReport {
                 .get(1)
                 .and_then(|m| m.as_str().parse::<usize>().ok())
                 .unwrap_or(0);
-            let pos = cap.get(0).unwrap().end();
+            let Some(m0) = cap.get(0) else {
+                continue;
+            };
+            let pos = m0.end();
             let after = &stripped[pos..pos + 100.min(stripped.len() - pos)];
             // 检查后续是否有理由说明
             if !after.contains("因为") && !after.contains("由于") && !after.contains("理由") {
@@ -130,9 +133,8 @@ pub fn check_prohibitions(response_text: &str) -> ProhibitionCheckReport {
         "上述认定不能成立",
     ];
     for phrase in &naked_negations {
-        if stripped.contains(phrase) {
+        if let Some(pos) = stripped.find(phrase) {
             // 检查附近是否有技术论据
-            let pos = stripped.find(phrase).unwrap();
             let after = &stripped[pos..pos + 200.min(stripped.len() - pos)];
             let has_tech_arg = after.contains("因为")
                 || after.contains("由于")

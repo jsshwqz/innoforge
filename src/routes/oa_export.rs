@@ -400,12 +400,11 @@ pub async fn api_oa_export_get(
     headers.insert(
         header::CONTENT_DISPOSITION,
         HeaderValue::from_str(&disposition)
-            .unwrap_or_else(|_| HeaderValue::from_str("attachment").unwrap()),
+            .unwrap_or_else(|_| HeaderValue::from_static("attachment")),
     );
-    headers.insert(
-        header::CONTENT_LENGTH,
-        HeaderValue::from_str(&file_bytes.len().to_string()).unwrap(),
-    );
+    if let Ok(len_val) = HeaderValue::from_str(&file_bytes.len().to_string()) {
+        headers.insert(header::CONTENT_LENGTH, len_val);
+    }
 
     (StatusCode::OK, headers, file_bytes).into_response()
 }
