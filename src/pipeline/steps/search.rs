@@ -271,6 +271,23 @@ fn merge_unique_patent_hits(
     added
 }
 
+/// 仅对形如真实公开号/公告号（两位以上 ASCII 国家代码开头且含数字，如 `CN990701A` / `CN990702B2`）
+/// 的编号拼装 Google Patents 链接；空编号或内部 UUID 返回空串，避免前端渲染出无效死链。
+fn patent_google_link(patent_number: &str) -> String {
+    let trimmed = patent_number.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 4
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2..].iter().any(u8::is_ascii_digit)
+        && !trimmed.contains(char::is_whitespace)
+    {
+        format!("https://patents.google.com/patent/{trimmed}")
+    } else {
+        String::new()
+    }
+}
+
 /// 执行本地一阶段 FTS 检索（同步逻辑，供 `spawn_blocking` 与离线单测共用），返回命中列表及供二阶段雪球补漏的种子 ID/专利号。
 fn collect_local_stage1_hits_sync(
     db: &Database,
@@ -321,11 +338,16 @@ fn collect_local_stage1_hits_sync(
                     {
                         seed_numbers.push(p.patent_number.clone());
                     }
+                    let pn_or_id = if p.patent_number.trim().is_empty() {
+                        p.id.clone()
+                    } else {
+                        p.patent_number.clone()
+                    };
                     hits.push(PipelinePatentHit {
-                        id: format!("patent_local_{}", p.patent_number),
+                        id: format!("patent_local_{}", pn_or_id),
                         title: p.title,
                         snippet: p.abstract_text,
-                        link: format!("https://patents.google.com/patent/{}", p.patent_number),
+                        link: patent_google_link(&p.patent_number),
                         source: "local_db".into(),
                     });
                     hits_for_q += 1;
@@ -381,7 +403,7 @@ fn collect_stage2_snowball_hits_sync(
                 id: format!("patent_snowball_{}", pn),
                 title: hit.title.clone(),
                 snippet: format!("[{}] {}", hit.relation_label, hit.abstract_text),
-                link: format!("https://patents.google.com/patent/{}", pn),
+                link: patent_google_link(&hit.patent_number),
                 source: "local_snowball".into(),
             }
         })
@@ -677,6 +699,24 @@ mod tests {
                 .filter(|h| h.source == "local_snowball")
                 .all(|h| h.snippet.starts_with('[')),
             "二阶段补漏摘要应前置关系标签，供下游新颖性分析透明追溯"
+        );
+    }
+
+    #[test]
+    fn patent_google_link_rejects_empty_and_uuid_values() {
+        assert_eq!(
+            patent_google_link("CN990701A"),
+            "https://patents.google.com/patent/CN990701A"
+        );
+        assert_eq!(
+            patent_google_link(" CN990702B2 "),
+            "https://patents.google.com/patent/CN990702B2"
+        );
+        assert_eq!(patent_google_link(""), "");
+        assert_eq!(patent_google_link("   "), "");
+        assert_eq!(
+            patent_google_link("5ce149b3-6476-4e20-b570-554496171569"),
+            ""
         );
     }
 }

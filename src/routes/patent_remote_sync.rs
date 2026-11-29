@@ -1000,6 +1000,13 @@ async fn execute_remote_sync_worker(
             }
             Err(e) => {
                 errors.push(format!("{}: {e}", entry.rel_path));
+                if update_global_job {
+                    update_remote_sync_snapshot(|snap| {
+                        snap.files_done = idx + 1;
+                        snap.elapsed_secs = started_at.elapsed().as_secs();
+                        snap.errors = errors.clone();
+                    });
+                }
                 continue;
             }
         };

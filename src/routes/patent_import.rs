@@ -2358,6 +2358,7 @@ fn execute_folder_sync_worker(
     ]);
 
     let final_free_mb = free_disk_mb_for_db(&db);
+    invalidate_folder_scan_cache();
     let elapsed_secs = started_at.elapsed().as_secs();
     let rate = (total_imported + total_filtered) / elapsed_secs.max(1) as usize;
     if update_global_job {
@@ -2626,6 +2627,99 @@ pub fn spawn_folder_auto_sync_loop(db: Arc<crate::db::Database>) {
     });
 }
 
+const FOLDER_SCAN_CACHE_TTL_SECS: u64 = 30;
+
+#[derive(Clone)]
+struct FolderScanCacheEntry {
+    folder_key: String,
+    scanned_at: Instant,
+    exists: bool,
+    detected_files: usize,
+    deduped_pair_files: usize,
+    table_files: usize,
+    doc_files: usize,
+    archive_files: usize,
+    resolved_path: Option<String>,
+    collector_status: Option<Value>,
+}
+
+type FolderScanSummary = (
+    bool,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    Option<String>,
+    Option<Value>,
+);
+
+static FOLDER_SCAN_CACHE: OnceLock<Mutex<Option<FolderScanCacheEntry>>> = OnceLock::new();
+
+fn folder_scan_cache_slot() -> &'static Mutex<Option<FolderScanCacheEntry>> {
+    FOLDER_SCAN_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn invalidate_folder_scan_cache() {
+    if let Ok(mut guard) = folder_scan_cache_slot().lock() {
+        *guard = None;
+    }
+}
+
+/// 扫描本地同步目录并带 30 秒短期内存缓存，避免 `/api/patents/sync-folder` 每次轮询都在 WSL2 9P 上重走几百个文件。
+fn scan_folder_summary_cached(folder_for_scan: &str) -> FolderScanSummary {
+    let trimmed = folder_for_scan.trim();
+    if trimmed.is_empty() {
+        return (false, 0, 0, 0, 0, 0, None, None);
+    }
+    if let Ok(guard) = folder_scan_cache_slot().lock() {
+        if let Some(ref entry) = *guard {
+            if entry.folder_key == trimmed
+                && entry.scanned_at.elapsed().as_secs() < FOLDER_SCAN_CACHE_TTL_SECS
+            {
+                return (
+                    entry.exists,
+                    entry.detected_files,
+                    entry.deduped_pair_files,
+                    entry.table_files,
+                    entry.doc_files,
+                    entry.archive_files,
+                    entry.resolved_path.clone(),
+                    entry.collector_status.clone(),
+                );
+            }
+        }
+    }
+
+    let (p, mapped) = resolve_local_folder_path(trimmed);
+    let summary = if p.is_dir() {
+        let (list, deduped) = list_syncable_files_recursive_dedup(&p).unwrap_or_default();
+        let t = list.iter().filter(|f| f.3 == SyncFileKind::Table).count();
+        let d = list.iter().filter(|f| f.3 == SyncFileKind::Doc).count();
+        let a = list.iter().filter(|f| f.3 == SyncFileKind::Archive).count();
+        let collector = read_collector_status_summary(&p);
+        (true, list.len(), deduped, t, d, a, mapped, collector)
+    } else {
+        (false, 0, 0, 0, 0, 0, mapped, None)
+    };
+
+    if let Ok(mut guard) = folder_scan_cache_slot().lock() {
+        *guard = Some(FolderScanCacheEntry {
+            folder_key: trimmed.to_string(),
+            scanned_at: Instant::now(),
+            exists: summary.0,
+            detected_files: summary.1,
+            deduped_pair_files: summary.2,
+            table_files: summary.3,
+            doc_files: summary.4,
+            archive_files: summary.5,
+            resolved_path: summary.6.clone(),
+            collector_status: summary.7.clone(),
+        });
+    }
+    summary
+}
+
 /// GET `/api/patents/sync-folder` — 获取当前已配置的本地/网盘专利同步目录状态（含后台任务实时快照）
 pub async fn api_get_patent_sync_folder(State(s): State<AppState>) -> Json<Value> {
     let db_cfg = s.db.clone();
@@ -2665,32 +2759,11 @@ pub async fn api_get_patent_sync_folder(State(s): State<AppState>) -> Json<Value
         collector_status,
     ) = tokio::task::spawn_blocking(move || {
         let free_mb = db_path_for_disk.as_deref().and_then(free_disk_mb_for_path);
-        if folder_for_scan.trim().is_empty() {
-            return (
-                false, 0usize, 0usize, 0usize, 0usize, 0usize, None, free_mb, None,
-            );
-        }
-        let (p, mapped) = resolve_local_folder_path(&folder_for_scan);
-        if p.is_dir() {
-            let (list, deduped) = list_syncable_files_recursive_dedup(&p).unwrap_or_default();
-            let t = list.iter().filter(|f| f.3 == SyncFileKind::Table).count();
-            let d = list.iter().filter(|f| f.3 == SyncFileKind::Doc).count();
-            let a = list.iter().filter(|f| f.3 == SyncFileKind::Archive).count();
-            let collector = read_collector_status_summary(&p);
-            (
-                true,
-                list.len(),
-                deduped,
-                t,
-                d,
-                a,
-                mapped,
-                free_mb,
-                collector,
-            )
-        } else {
-            (false, 0, 0, 0, 0, 0, mapped, free_mb, None)
-        }
+        let (exists, detected, deduped, t, d, a, mapped, collector) =
+            scan_folder_summary_cached(&folder_for_scan);
+        (
+            exists, detected, deduped, t, d, a, mapped, free_mb, collector,
+        )
     })
     .await
     .unwrap_or((false, 0, 0, 0, 0, 0, None, None, None));
@@ -2755,6 +2828,7 @@ pub async fn api_sync_patent_folder(
     };
 
     if folder_trimmed.is_empty() {
+        invalidate_folder_scan_cache();
         let _ = s.db.set_settings_batch(&[
             (SETTING_SYNC_FOLDER, ""),
             (SETTING_SYNC_IPC_PREFIX, &validated_ipc),
@@ -2814,6 +2888,7 @@ pub async fn api_sync_patent_folder(
             "message": format!("保存同步目录配置失败: {e}")
         }));
     }
+    invalidate_folder_scan_cache();
 
     if req.save_only {
         let dir_for_scan = dir.clone();
@@ -3485,5 +3560,36 @@ CN118100002A,一种农业灌溉喷头,节水喷头结构,A01G25/02,某农机公�
         );
         assert!(files.iter().all(|(rel, _, _, _)| rel.ends_with(".jsonl")));
         assert_eq!(deduped, 6, "6 对同名 .csv 应全部先被去重");
+    }
+
+    #[test]
+    fn folder_scan_cache_hits_within_ttl_and_clears_on_invalidate() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir_str = tmp.path().to_string_lossy().to_string();
+        std::fs::write(
+            tmp.path().join("batch1.jsonl"),
+            "{\"patent_number\":\"CN990910A\",\"title\":\"t1\"}\n",
+        )
+        .expect("write batch1");
+
+        invalidate_folder_scan_cache();
+        let first = scan_folder_summary_cached(&dir_str);
+        assert!(first.0, "dir should exist");
+        assert_eq!(first.1, 1);
+
+        // 写入第 2 个文件：TTL 内应命中缓存仍返回 1（零扫盘开销）
+        std::fs::write(
+            tmp.path().join("batch2.jsonl"),
+            "{\"patent_number\":\"CN990911A\",\"title\":\"t2\"}\n",
+        )
+        .expect("write batch2");
+        let cached = scan_folder_summary_cached(&dir_str);
+        assert_eq!(cached.1, 1, "30 秒 TTL 内应命中缓存不重复扫盘");
+
+        // 主动失效后再扫应立刻看到 2 个文件
+        invalidate_folder_scan_cache();
+        let refreshed = scan_folder_summary_cached(&dir_str);
+        assert_eq!(refreshed.1, 2, "invalidate 后应重新扫出新增文件");
+        invalidate_folder_scan_cache();
     }
 }
