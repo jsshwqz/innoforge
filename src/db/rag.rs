@@ -35,6 +35,128 @@ pub const RRF_K: f32 = 60.0;
 /// FTS5 查询 token 数上限（防御病态超长查询拖垮 MATCH）。
 const FTS_MAX_TOKENS: usize = 64;
 
+/// 判断 SQLite 错误是否为瞬时锁竞争（`SQLITE_BUSY` / `SQLITE_LOCKED`），用于批量写重试判据。
+fn is_sqlite_busy_or_locked(err: &rusqlite::Error) -> bool {
+    if let rusqlite::Error::SqliteFailure(code, _) = err {
+        if matches!(
+            code.code,
+            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+        ) {
+            return true;
+        }
+    }
+    let lower = err.to_string().to_lowercase();
+    lower.contains("database is locked") || lower.contains("database is busy")
+}
+
+/// 单文件级长连接批量导入会话（复用同一独立 WAL 写连接与 `prepare_cached` 预编译语句）：
+/// - 全程持有 `BulkWriteGuard`（避免每 500 行释放/重申产生写锁争抢缝隙）；
+/// - 连接打开时不重复执行 `PRAGMA journal_mode=WAL`（避免每批抢占排他锁触发 `SQLITE_BUSY`）；
+/// - 禁用不可控的自动检查点（`wal_autocheckpoint=0`），改为每 4 批（2,000 行）显式执行非阻塞
+///   `PASSIVE` 检查点；若积压 WAL 帧超过 64 MB（16,384 帧）则自动升级一次短超时 `RESTART` 检查点，
+///   杜绝跨夜长同步将 `-wal` 滚雪球至数百 MB；
+/// - 文件结束时由 [`Self::finish`] 统一执行一次 `TRUNCATE` 检查点回收磁盘空间。
+pub(crate) struct BulkPatentWriter<'a> {
+    db: &'a Database,
+    _bulk_guard: super::BulkWriteGuard<'a>,
+    dedicated_conn: Option<rusqlite::Connection>,
+    lightweight: bool,
+    model_name: String,
+    batches_written: usize,
+    total_imported: usize,
+    total_chunks: usize,
+}
+
+impl<'a> BulkPatentWriter<'a> {
+    /// 写入一批专利记录（建议每批轻量 500 行 / 含分块 50 行），自动执行批间自适应 WAL 检查点。
+    pub(crate) fn write_batch(
+        &mut self,
+        batch: &[crate::patent::Patent],
+    ) -> Result<(usize, usize), rusqlite::Error> {
+        if batch.is_empty() {
+            return Ok((0, 0));
+        }
+        let (imp, chks) = if let Some(ref mut writer) = self.dedicated_conn {
+            Database::write_patent_batch_in_tx_with_retry(
+                writer,
+                batch,
+                self.lightweight,
+                &self.model_name,
+            )?
+        } else {
+            let mut c = self.db.conn();
+            Database::write_patent_batch_in_tx_with_retry(
+                &mut c,
+                batch,
+                self.lightweight,
+                &self.model_name,
+            )?
+        };
+        self.batches_written += 1;
+        self.total_imported += imp;
+        self.total_chunks += chks;
+
+        // 每 4 批（轻量模式 2,000 行）执行一次非阻塞 PASSIVE WAL 检查点；
+        // 若观测到积压 WAL 帧 > 16,384（~64 MB），升级一次短超时 RESTART 检查点重置写指针，严防 WAL 无限膨胀
+        if self.batches_written.is_multiple_of(4) {
+            if let Some(ref writer) = self.dedicated_conn {
+                if let Ok((_busy, log_frames, _ckpt)) =
+                    writer.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    })
+                {
+                    if log_frames > 16_384 {
+                        let _ = writer.execute_batch(
+                            "PRAGMA busy_timeout=5000; PRAGMA wal_checkpoint(RESTART); PRAGMA busy_timeout=60000;",
+                        );
+                    }
+                }
+            }
+        }
+        Ok((imp, chks))
+    }
+
+    /// 结束单文件批量写入会话：按需优化 `chunks_fts`，并执行一次文件级 `TRUNCATE` 检查点回收 WAL。
+    pub(crate) fn finish(self) -> (usize, usize) {
+        if !self.lightweight && self.total_chunks > 0 {
+            if let Some(ref writer) = self.dedicated_conn {
+                let _ = writer.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')", []);
+            } else {
+                let c = self.db.conn();
+                let _ = c.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')", []);
+            }
+        }
+        if self.total_imported > 0 {
+            if let Some(ref writer) = self.dedicated_conn {
+                let _ = writer.execute_batch("PRAGMA busy_timeout=5000;");
+                if let Ok((busy, log_frames, ckpt_frames)) =
+                    writer.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    })
+                {
+                    if busy != 0 && log_frames > 8_192 {
+                        tracing::info!(
+                            "Bulk import end-of-file TRUNCATE busy (log_frames={}, ckpt_frames={}), will retry next file",
+                            log_frames,
+                            ckpt_frames
+                        );
+                    }
+                }
+                let _ = writer.execute_batch("PRAGMA busy_timeout=60000;");
+            }
+        }
+        (self.total_imported, self.total_chunks)
+    }
+}
+
 impl Database {
     /// Save all chunks for a patent.
     ///
@@ -102,14 +224,54 @@ impl Database {
     ///
     /// 在 SQLite WAL 模式下，独立写连接与主连接 `self.conn` 的前台读请求 100% 并发零互斥，
     /// 彻底杜绝后台批量导入长时间占用主连接 `Mutex<Connection>` 导致 Tokio 工作线程全员阻塞、Web 页面打不开。
+    /// 注意：不再重复执行 `PRAGMA journal_mode=WAL`（主库初始化时已一次性开启 WAL），
+    /// 避免每次打开写连接时申请排他锁触发 `SQLITE_BUSY`。
     fn open_dedicated_wal_writer(
         db_path: &std::path::Path,
     ) -> Result<rusqlite::Connection, rusqlite::Error> {
         let conn = rusqlite::Connection::open(db_path)?;
         conn.execute_batch(
-            "PRAGMA busy_timeout=30000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=1000; PRAGMA journal_size_limit=33554432; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;",
+            "PRAGMA busy_timeout=60000; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=33554432; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;",
         )?;
         Ok(conn)
+    }
+
+    fn open_dedicated_wal_writer_with_retry(
+        db_path: &std::path::Path,
+    ) -> Result<rusqlite::Connection, rusqlite::Error> {
+        for attempt in 1..=5u32 {
+            match Self::open_dedicated_wal_writer(db_path) {
+                Ok(conn) => return Ok(conn),
+                Err(e) if is_sqlite_busy_or_locked(&e) && attempt < 5 => {
+                    std::thread::sleep(std::time::Duration::from_millis(200 * u64::from(attempt)));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Self::open_dedicated_wal_writer(db_path)
+    }
+
+    /// 开启单文件级批量写入会话（复用同一独立 WAL 写连接与预编译语句缓存，避免每 500 行反复建连/截断）。
+    pub(crate) fn begin_bulk_patent_writer(
+        &self,
+        lightweight: bool,
+        model_name: &str,
+    ) -> Result<BulkPatentWriter<'_>, rusqlite::Error> {
+        let bulk_guard = self.begin_bulk_write();
+        let dedicated_conn = match self.db_path.as_deref() {
+            Some(p) => Some(Self::open_dedicated_wal_writer_with_retry(p)?),
+            None => None,
+        };
+        Ok(BulkPatentWriter {
+            db: self,
+            _bulk_guard: bulk_guard,
+            dedicated_conn,
+            lightweight,
+            model_name: model_name.to_string(),
+            batches_written: 0,
+            total_imported: 0,
+            total_chunks: 0,
+        })
     }
 
     /// 增量防覆盖铁律：若同规范公开号记录已存在于本机库（例如之前已 Enrich 过完整权利要求/说明书/附图），
@@ -125,9 +287,9 @@ impl Database {
     }
 
     /// GB 级批量分片入库引擎（独立 WAL 写连接零阻断主站 + 微事务分段提交 + 批间让出 + 实时取消信号）：
-    /// - 文件库模式下自动打开独立 WAL 写连接，全程不占用 `self.conn` 互斥锁，前台页面/检索毫秒级响应；
+    /// - 文件库模式下自动复用同一独立 WAL 写连接，全程不占用 `self.conn` 互斥锁，前台页面/检索毫秒级响应；
     /// - `lightweight = true`：仅写 `patents` + `patents_fts`（跳过百万级 `patent_chunks` / `chunks_fts` / `patents_embedding`），
-    ///   按 100 行微事务提交并在批间让出 30ms 给前台写入，防止大库跨盘写入触发 `SQLITE_BUSY` 或 WAL 暴涨；
+    ///   按 500 行微事务提交并在批间让出 20ms 给前台写入，每 2,000 行执行自适应 WAL 检查点；
     /// - `lightweight = false`：同步写入 `patent_chunks` + `chunks_fts` + `patents_embedding` (`char-tfidf-v2`)，按 50 行分段提交。
     ///
     /// 返回 `(imported, chunks_written, cancelled)`。
@@ -140,16 +302,9 @@ impl Database {
     ) -> Result<(usize, usize, bool), rusqlite::Error> {
         use std::sync::atomic::Ordering;
 
-        let _bulk_guard = self.begin_bulk_write();
-        // 轻量著录导入采用 500 行分段提交（减少 5 倍 WAL fsync 次数且在线搜索在 bulk_write 期间自动避让写锁，兼顾吞吐与响应）
         let chunk_size = if lightweight { 500 } else { 50 };
         let total_batches = patents.len().div_ceil(chunk_size);
-        let mut dedicated_conn = self
-            .db_path
-            .as_deref()
-            .and_then(|p| Self::open_dedicated_wal_writer(p).ok());
-        let mut imported = 0usize;
-        let mut chunks_written = 0usize;
+        let mut writer = self.begin_bulk_patent_writer(lightweight, model_name)?;
         let mut cancelled = false;
 
         for (batch_idx, batch) in patents.chunks(chunk_size).enumerate() {
@@ -157,46 +312,17 @@ impl Database {
                 cancelled = true;
                 break;
             }
-            let (batch_imp, batch_chunks) = if let Some(ref mut writer) = dedicated_conn {
-                Self::write_patent_batch_in_tx_with_retry(writer, batch, lightweight, model_name)?
-            } else {
-                let mut c = self.conn();
-                Self::write_patent_batch_in_tx_with_retry(&mut c, batch, lightweight, model_name)?
-            };
-            imported += batch_imp;
-            chunks_written += batch_chunks;
-
-            // 每 8 批（轻量模式 4,000 条）执行一次非阻塞 PASSIVE WAL 检查点，防止单文件上万条记录在入库中途将 `-wal` 撑爆至数百 MB
-            if (batch_idx + 1).is_multiple_of(8) && batch_idx + 1 < total_batches {
-                if let Some(ref writer) = dedicated_conn {
-                    let _ = writer.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
-                }
-            }
+            writer.write_batch(batch)?;
 
             // 批间短暂停顿让出 SQLite WAL 写锁，保证前台聊天/提交/设置写入立即获锁不报 SQLITE_BUSY
             if batch_idx + 1 < total_batches
                 && !cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
             {
-                std::thread::sleep(std::time::Duration::from_millis(30));
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
 
-        if !lightweight && chunks_written > 0 {
-            if let Some(ref writer) = dedicated_conn {
-                let _ = writer.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')", []);
-            } else {
-                let c = self.conn();
-                let _ = c.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')", []);
-            }
-        }
-        // 单文件批次完成后主动执行短超时 WAL TRUNCATE 检查点，防止连续导入上百个文件时 `-wal` 长期膨胀到数百 MB
-        if imported > 0 {
-            if let Some(ref writer) = dedicated_conn {
-                let _ = writer.execute_batch(
-                    "PRAGMA busy_timeout=3000; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA busy_timeout=30000;",
-                );
-            }
-        }
+        let (imported, chunks_written) = writer.finish();
         Ok((imported, chunks_written, cancelled))
     }
 
@@ -206,11 +332,11 @@ impl Database {
         lightweight: bool,
         model_name: &str,
     ) -> Result<(usize, usize), rusqlite::Error> {
-        for attempt in 1..=6u32 {
+        for attempt in 1..=8u32 {
             match Self::write_patent_batch_in_tx(c, batch, lightweight, model_name) {
                 Ok(res) => return Ok(res),
-                Err(e) if format!("{e}").contains("database is locked") && attempt < 6 => {
-                    std::thread::sleep(std::time::Duration::from_millis(250 * u64::from(attempt)));
+                Err(e) if is_sqlite_busy_or_locked(&e) && attempt < 8 => {
+                    std::thread::sleep(std::time::Duration::from_millis(300 * u64::from(attempt)));
                 }
                 Err(e) => return Err(e),
             }
@@ -1365,6 +1491,68 @@ mod tests {
         assert!(
             wal_len <= 65_536,
             "bulk import 结束后 WAL 应被截断而非持续膨胀，实际 wal_len={wal_len}"
+        );
+    }
+
+    #[test]
+    fn bulk_patent_writer_reuses_connection_and_bounds_wal_across_multi_batch_stream() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("wal_stream_session.db");
+        let db = std::sync::Arc::new(
+            Database::init(db_path.to_str().expect("utf8")).expect("init file db"),
+        );
+
+        let make_batch = |offset: usize, count: usize| -> Vec<crate::patent::Patent> {
+            (offset..offset + count)
+                .map(|i| crate::patent::Patent {
+                    id: format!("stream-bulk-{i}"),
+                    patent_number: format!("CN202698{:05}A", i),
+                    title: format!("流式长连接批量导入测试专利 {i}"),
+                    abstract_text: "验证单文件长连接复用与中途自适应 WAL 检查点".to_string(),
+                    ipc_codes: r#"["A61G 10/02"]"#.to_string(),
+                    country: "CN".to_string(),
+                    source: "folder_sync_lightweight".to_string(),
+                    ..Default::default()
+                })
+                .collect()
+        };
+
+        let main_guard = db.conn();
+        let db_bg = db.clone();
+        let handle = std::thread::spawn(move || -> Result<(usize, usize), rusqlite::Error> {
+            let mut writer = db_bg.begin_bulk_patent_writer(true, "char-tfidf-v2")?;
+            assert!(
+                db_bg.is_bulk_write_active(),
+                "会话存活期间必须持续标记 bulk_write_active"
+            );
+            for b in 0..5 {
+                let batch = make_batch(b * 250, 250);
+                let (imp, _) = writer.write_batch(&batch)?;
+                assert_eq!(imp, 250);
+            }
+            Ok(writer.finish())
+        });
+        let (total_imp, total_chks) = handle
+            .join()
+            .expect("join")
+            .expect("multi-batch stream writer succeeds while main conn is held");
+        assert_eq!(total_imp, 1250);
+        assert_eq!(total_chks, 0);
+        assert!(
+            !db.is_bulk_write_active(),
+            "finish 后必须自动释放 bulk_write_active"
+        );
+
+        let count: i64 = main_guard
+            .query_row("SELECT COUNT(*) FROM patents", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(count, 1250);
+        let wal_len = std::fs::metadata(format!("{}-wal", db_path.display()))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        assert!(
+            wal_len <= 65_536,
+            "会话 finish 后 WAL 应被截断回收，实际 wal_len={wal_len}"
         );
     }
 }

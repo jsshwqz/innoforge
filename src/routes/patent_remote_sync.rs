@@ -1337,6 +1337,11 @@ pub fn spawn_remote_auto_sync_loop(db: Arc<crate::db::Database>) {
         let mut last_attempt: Option<Instant> = None;
 
         loop {
+            // 若远端同步或本地大批量导库正在占用 SQLite 写锁，跳过本轮巡检避免双源写冲突与冗余读连接
+            if current_remote_sync_snapshot().state == "running" || db.is_bulk_write_active() {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                continue;
+            }
             let db_cfg = db.clone();
             let cfg_res =
                 tokio::task::spawn_blocking(move || load_remote_config_from_db(&db_cfg)).await;

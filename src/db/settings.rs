@@ -46,17 +46,19 @@ impl super::Database {
         Ok(())
     }
 
-    /// 获取所有设置项
+    /// 获取所有设置项（文件库走无锁 WAL 并发只读连接，单次读全表替代多次开连接）
     pub fn get_all_settings(&self) -> Result<std::collections::HashMap<String, String>> {
-        let c = self.conn();
-        let mut stmt = c.prepare("SELECT key, value FROM app_settings")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        let mut map = std::collections::HashMap::new();
-        for row in rows {
-            let (k, v) = row?;
-            map.insert(k, v);
-        }
-        Ok(map)
+        self.with_read_conn(|c| {
+            let mut stmt = c.prepare("SELECT key, value FROM app_settings")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let mut map = std::collections::HashMap::new();
+            for row in rows {
+                let (k, v) = row?;
+                map.insert(k, v);
+            }
+            Ok(map)
+        })
     }
 
     // ── 搜索结果缓存 / Search Cache ──

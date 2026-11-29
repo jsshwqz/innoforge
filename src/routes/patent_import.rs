@@ -1798,6 +1798,8 @@ pub(crate) struct StreamFileSyncOutcome {
 }
 
 /// 通用逐行 JSONL 流式写入器（本地 `.jsonl` / `.jsonl.gz` 与远端 WebDAV / HTTP 流共享同一低内存引擎）。
+/// 单文件复用同一个 [`crate::db::rag::BulkPatentWriter`] 长连接（每 500 行提交一次微事务并刷新进度，
+/// 避免每 500 行反复建连/执行 `PRAGMA journal_mode=WAL`/频繁 `TRUNCATE` 导致的吞吐暴跌与锁竞争）。
 pub(crate) fn sync_stream_jsonl_reader<R: BufRead>(
     db: &crate::db::Database,
     reader: R,
@@ -1806,8 +1808,16 @@ pub(crate) fn sync_stream_jsonl_reader<R: BufRead>(
     mut on_batch: impl FnMut(usize, usize, usize, &[String]),
 ) -> Result<StreamFileSyncOutcome, String> {
     let prefixes = parse_ipc_prefixes(&options.ipc_prefix);
+    let batch_rows = if options.lightweight {
+        STREAM_BATCH_ROWS
+    } else {
+        50
+    };
 
-    let mut buf: Vec<Patent> = Vec::with_capacity(STREAM_BATCH_ROWS);
+    let mut writer = db
+        .begin_bulk_patent_writer(options.lightweight, "char-tfidf-v2")
+        .map_err(|e| format!("打开批量写入连接失败: {e}"))?;
+    let mut buf: Vec<Patent> = Vec::with_capacity(batch_rows);
     let mut total_imported = 0usize;
     let mut total_filtered = 0usize;
     let mut total_chunks = 0usize;
@@ -1817,6 +1827,7 @@ pub(crate) fn sync_stream_jsonl_reader<R: BufRead>(
 
     for line_res in reader.lines() {
         if cancel.load(Ordering::Relaxed) {
+            writer.finish();
             return Ok(StreamFileSyncOutcome {
                 imported: total_imported,
                 filtered_out: total_filtered + batch_filtered,
@@ -1859,12 +1870,13 @@ pub(crate) fn sync_stream_jsonl_reader<R: BufRead>(
         }
         buf.push(patent);
 
-        if buf.len() >= STREAM_BATCH_ROWS {
+        if buf.len() >= batch_rows {
             batches_since_disk_check += 1;
             if batches_since_disk_check >= 5 {
                 batches_since_disk_check = 0;
                 if let Some(free_mb) = free_disk_mb_for_db(db) {
                     if free_mb < MIN_FREE_DISK_MB {
+                        writer.finish();
                         return Ok(StreamFileSyncOutcome {
                             imported: total_imported,
                             filtered_out: total_filtered + batch_filtered,
@@ -1876,13 +1888,8 @@ pub(crate) fn sync_stream_jsonl_reader<R: BufRead>(
                     }
                 }
             }
-            let (imp, chks, was_cancelled) = db
-                .batch_import_patents_chunked(
-                    &buf,
-                    options.lightweight,
-                    "char-tfidf-v2",
-                    Some(cancel),
-                )
+            let (imp, chks) = writer
+                .write_batch(&buf)
                 .map_err(|e| format!("批量写入失败: {e}"))?;
             total_imported += imp;
             total_filtered += batch_filtered;
@@ -1890,7 +1897,8 @@ pub(crate) fn sync_stream_jsonl_reader<R: BufRead>(
             on_batch(imp, batch_filtered, chks, &samples);
             batch_filtered = 0;
             buf.clear();
-            if was_cancelled {
+            if cancel.load(Ordering::Relaxed) {
+                writer.finish();
                 return Ok(StreamFileSyncOutcome {
                     imported: total_imported,
                     filtered_out: total_filtered,
@@ -1900,31 +1908,23 @@ pub(crate) fn sync_stream_jsonl_reader<R: BufRead>(
                     disk_low_mb: None,
                 });
             }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 
     if !buf.is_empty() {
-        let (imp, chks, was_cancelled) = db
-            .batch_import_patents_chunked(&buf, options.lightweight, "char-tfidf-v2", Some(cancel))
+        let (imp, chks) = writer
+            .write_batch(&buf)
             .map_err(|e| format!("批量写入失败: {e}"))?;
         total_imported += imp;
         total_filtered += batch_filtered;
         total_chunks += chks;
         on_batch(imp, batch_filtered, chks, &samples);
-        if was_cancelled {
-            return Ok(StreamFileSyncOutcome {
-                imported: total_imported,
-                filtered_out: total_filtered,
-                chunks: total_chunks,
-                sample_numbers: samples,
-                cancelled: true,
-                disk_low_mb: None,
-            });
-        }
     } else if batch_filtered > 0 {
         total_filtered += batch_filtered;
         on_batch(0, batch_filtered, 0, &samples);
     }
+    writer.finish();
 
     Ok(StreamFileSyncOutcome {
         imported: total_imported,
@@ -2495,29 +2495,28 @@ pub fn spawn_folder_auto_sync_loop(db: Arc<crate::db::Database>) {
         let mut last_attempt: Option<Instant> = None;
 
         loop {
+            // 若当前已有批量导库在运行，直接跳过本轮轮询，避免每分钟重复打开只读连接或与正在执行的同步任务争抢锁
+            let already_running =
+                current_sync_snapshot().state == "running" || db.is_bulk_write_active();
+            if already_running {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                continue;
+            }
             let db_check = db.clone();
             let cfg_res = tokio::task::spawn_blocking(move || {
-                let interval_mins = db_check
-                    .get_setting(SETTING_SYNC_AUTO_INTERVAL_MINS)
-                    .ok()
-                    .flatten()
+                let all = db_check.get_all_settings().unwrap_or_default();
+                let interval_mins = all
+                    .get(SETTING_SYNC_AUTO_INTERVAL_MINS)
                     .and_then(|v| v.trim().parse::<u64>().ok())
                     .map(normalize_auto_interval_mins)
                     .unwrap_or(0);
-                let folder = db_check
-                    .get_setting(SETTING_SYNC_FOLDER)
-                    .ok()
-                    .flatten()
+                let folder = all.get(SETTING_SYNC_FOLDER).cloned().unwrap_or_default();
+                let ipc_prefix = all
+                    .get(SETTING_SYNC_IPC_PREFIX)
+                    .cloned()
                     .unwrap_or_default();
-                let ipc_prefix = db_check
-                    .get_setting(SETTING_SYNC_IPC_PREFIX)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                let lightweight = db_check
-                    .get_setting(SETTING_SYNC_LIGHTWEIGHT)
-                    .ok()
-                    .flatten()
+                let lightweight = all
+                    .get(SETTING_SYNC_LIGHTWEIGHT)
                     .is_some_and(|v| v == "1" || v == "true");
                 (interval_mins, folder, ipc_prefix, lightweight)
             })
@@ -2619,38 +2618,28 @@ pub fn spawn_folder_auto_sync_loop(db: Arc<crate::db::Database>) {
 
 /// GET `/api/patents/sync-folder` — 获取当前已配置的本地/网盘专利同步目录状态（含后台任务实时快照）
 pub async fn api_get_patent_sync_folder(State(s): State<AppState>) -> Json<Value> {
-    let folder_path =
-        s.db.get_setting(SETTING_SYNC_FOLDER)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-    let ipc_prefix =
-        s.db.get_setting(SETTING_SYNC_IPC_PREFIX)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-    let lightweight =
-        s.db.get_setting(SETTING_SYNC_LIGHTWEIGHT)
-            .ok()
-            .flatten()
-            .is_some_and(|v| v == "1" || v == "true");
-    let last_at =
-        s.db.get_setting(SETTING_SYNC_LAST_AT)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-    let last_summary =
-        s.db.get_setting(SETTING_SYNC_LAST_SUMMARY)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-    let auto_interval_mins =
-        s.db.get_setting(SETTING_SYNC_AUTO_INTERVAL_MINS)
-            .ok()
-            .flatten()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(normalize_auto_interval_mins)
-            .unwrap_or(0);
+    let db_cfg = s.db.clone();
+    let all = tokio::task::spawn_blocking(move || db_cfg.get_all_settings().unwrap_or_default())
+        .await
+        .unwrap_or_default();
+    let folder_path = all.get(SETTING_SYNC_FOLDER).cloned().unwrap_or_default();
+    let ipc_prefix = all
+        .get(SETTING_SYNC_IPC_PREFIX)
+        .cloned()
+        .unwrap_or_default();
+    let lightweight = all
+        .get(SETTING_SYNC_LIGHTWEIGHT)
+        .is_some_and(|v| v == "1" || v == "true");
+    let last_at = all.get(SETTING_SYNC_LAST_AT).cloned().unwrap_or_default();
+    let last_summary = all
+        .get(SETTING_SYNC_LAST_SUMMARY)
+        .cloned()
+        .unwrap_or_default();
+    let auto_interval_mins = all
+        .get(SETTING_SYNC_AUTO_INTERVAL_MINS)
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(normalize_auto_interval_mins)
+        .unwrap_or(0);
 
     let folder_for_scan = folder_path.clone();
     let db_path_for_disk = s.db.main_db_file_path();

@@ -182,12 +182,12 @@
 | 150 | GET | `/api/ipc/:code/patents` | `code` | — | — | JSON（§150） | `routes::api_ipc_patents` | `src/routes/ipc.rs:213` |
 | 151 | POST | `/api/patents/import` | — | `ImportRequest` | — | JSON（§151） | `routes::api_import_patents` | `src/routes/settings.rs:1065` |
 | 152 | POST | `/api/patents/import-table` | — | — | — | JSON（§152） | `routes::api_import_patent_table` | `src/routes/patent_import.rs:1417` |
-| 153 | GET / POST | `/api/patents/sync-folder` | — | `SyncFolderRequest` | — | JSON（§153） | `routes::api_get_patent_sync_folder`<br>`routes::api_sync_patent_folder` | `src/routes/patent_import.rs:2621`<br>`src/routes/patent_import.rs:2743` |
-| 154 | GET | `/api/patents/sync-folder/progress` | — | — | — | JSON（§154） | `routes::api_get_patent_sync_progress` | `src/routes/patent_import.rs:2721` |
-| 155 | POST | `/api/patents/sync-folder/cancel` | — | — | — | JSON（§155） | `routes::api_cancel_patent_sync` | `src/routes/patent_import.rs:2729` |
-| 156 | GET / POST | `/api/patents/remote-sync` | — | `RemoteSyncRequest` | — | JSON（§156） | `routes::api_get_patent_remote_sync`<br>`routes::api_patent_remote_sync` | `src/routes/patent_remote_sync.rs:1413`<br>`src/routes/patent_remote_sync.rs:1483` |
-| 157 | GET | `/api/patents/remote-sync/progress` | — | — | — | JSON（§157） | `routes::api_get_patent_remote_sync_progress` | `src/routes/patent_remote_sync.rs:1459` |
-| 158 | POST | `/api/patents/remote-sync/cancel` | — | — | — | JSON（§158） | `routes::api_cancel_patent_remote_sync` | `src/routes/patent_remote_sync.rs:1467` |
+| 153 | GET / POST | `/api/patents/sync-folder` | — | `SyncFolderRequest` | — | JSON（§153） | `routes::api_get_patent_sync_folder`<br>`routes::api_sync_patent_folder` | `src/routes/patent_import.rs:2620`<br>`src/routes/patent_import.rs:2732` |
+| 154 | GET | `/api/patents/sync-folder/progress` | — | — | — | JSON（§154） | `routes::api_get_patent_sync_progress` | `src/routes/patent_import.rs:2710` |
+| 155 | POST | `/api/patents/sync-folder/cancel` | — | — | — | JSON（§155） | `routes::api_cancel_patent_sync` | `src/routes/patent_import.rs:2718` |
+| 156 | GET / POST | `/api/patents/remote-sync` | — | `RemoteSyncRequest` | — | JSON（§156） | `routes::api_get_patent_remote_sync`<br>`routes::api_patent_remote_sync` | `src/routes/patent_remote_sync.rs:1418`<br>`src/routes/patent_remote_sync.rs:1488` |
+| 157 | GET | `/api/patents/remote-sync/progress` | — | — | — | JSON（§157） | `routes::api_get_patent_remote_sync_progress` | `src/routes/patent_remote_sync.rs:1464` |
+| 158 | POST | `/api/patents/remote-sync/cancel` | — | — | — | JSON（§158） | `routes::api_cancel_patent_remote_sync` | `src/routes/patent_remote_sync.rs:1472` |
 | 159 | POST | `/api/backup/export` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_backup_export` | `src/routes/settings.rs:1777` |
 | 160 | POST | `/api/backup/check` | — | 任意 JSON（§160） | — | JSON（§160） | `routes::api_backup_check` | `src/routes/settings.rs:1838` |
 | 161 | GET / POST | `/api/collections` | — | POST 任意 JSON（§161） | — | JSON（§161） | `routes::api_list_collections`<br>`routes::api_create_collection` | `src/routes/collections.rs:28`<br>`src/routes/collections.rs:8` |
@@ -1436,45 +1436,45 @@
 
 ### §153 GET / POST `/api/patents/sync-folder`
 
-- **GET** `routes::api_get_patent_sync_folder`（`src/routes/patent_import.rs:2621`）
+- **GET** `routes::api_get_patent_sync_folder`（`src/routes/patent_import.rs:2620`）
   - 响应顶层键：`archive_files`、`auto_interval_mins`、`collector_status`、`deduped_pair_files`、`detected_files`、`doc_files`、`exists`、`folder_path`、`free_disk_mb`、`ipc_prefix`、`job`、`last_at`、`last_summary`、`lightweight`、`resolved_path`、`status`、`table_files`
   - `status` 取值：ok
-- **POST** `routes::api_sync_patent_folder`（`src/routes/patent_import.rs:2743`）
+- **POST** `routes::api_sync_patent_folder`（`src/routes/patent_import.rs:2732`）
   - 请求体：`SyncFolderRequest`（字段见上文类型表）
   - 响应顶层键：`already_running`、`auto_interval_mins`、`collector_status`、`deduped_pair_files`、`detected_files`、`folder_path`、`free_disk_mb`、`job`、`message`、`resolved_path`、`saved_only`、`started`、`status`
   - `status` 取值：error / ok
 
 ### §154 GET `/api/patents/sync-folder/progress`
 
-- 源码：`src/routes/patent_import.rs:2721`
+- 源码：`src/routes/patent_import.rs:2710`
 - 响应顶层键：`job`、`status`
 - `status` 取值：ok
 
 ### §155 POST `/api/patents/sync-folder/cancel`
 
-- 源码：`src/routes/patent_import.rs:2729`
+- 源码：`src/routes/patent_import.rs:2718`
 - 响应顶层键：`cancelling`、`job`、`status`
 - `status` 取值：ok
 
 ### §156 GET / POST `/api/patents/remote-sync`
 
-- **GET** `routes::api_get_patent_remote_sync`（`src/routes/patent_remote_sync.rs:1413`）
+- **GET** `routes::api_get_patent_remote_sync`（`src/routes/patent_remote_sync.rs:1418`）
   - 响应顶层键：`auto_interval_mins`、`free_disk_mb`、`ipc_prefix`、`job`、`last_at`、`last_summary`、`lightweight`、`mode`、`password_configured`、`status`、`token_configured`、`url`、`username`
   - `status` 取值：ok
-- **POST** `routes::api_patent_remote_sync`（`src/routes/patent_remote_sync.rs:1483`）
+- **POST** `routes::api_patent_remote_sync`（`src/routes/patent_remote_sync.rs:1488`）
   - 请求体：`RemoteSyncRequest`（字段见上文类型表）
   - 响应顶层键：`already_running`、`auto_interval_mins`、`deduped_pair_files`、`detected_files`、`job`、`message`、`mode`、`password_configured`、`pending_files`、`reachable`、`sample_files`、`saved`、`started`、`status`、`token_configured`、`total_size_mb`、`url`
   - `status` 取值：error / ok
 
 ### §157 GET `/api/patents/remote-sync/progress`
 
-- 源码：`src/routes/patent_remote_sync.rs:1459`
+- 源码：`src/routes/patent_remote_sync.rs:1464`
 - 响应顶层键：`job`、`status`
 - `status` 取值：ok
 
 ### §158 POST `/api/patents/remote-sync/cancel`
 
-- 源码：`src/routes/patent_remote_sync.rs:1467`
+- 源码：`src/routes/patent_remote_sync.rs:1472`
 - 响应顶层键：`cancelling`、`job`、`status`
 - `status` 取值：ok
 
