@@ -178,8 +178,8 @@
 | 146 | GET | `/api/idea/:id/findings` | `id` | — | — | JSON（§146） | `routes::api_idea_findings` | `src/routes/idea_ops.rs:758` |
 | 147 | GET / POST | `/api/idea/:id/memory` | `id` | POST 任意 JSON（§147） | — | JSON（§147） | `routes::api_idea_memory`<br>`routes::api_idea_memory_add` | `src/routes/idea_ops.rs:769`<br>`src/routes/idea_ops.rs:790` |
 | 148 | DELETE | `/api/idea/:id/memory/:entry_id` | `id`, `entry_id` | — | — | JSON（§148） | `routes::api_idea_memory_delete` | `src/routes/idea_ops.rs:848` |
-| 149 | GET | `/api/ipc/tree` | — | — | — | JSON（§149） | `routes::api_ipc_tree` | `src/routes/ipc.rs:329` |
-| 150 | GET | `/api/ipc/:code/patents` | `code` | — | — | JSON（§150） | `routes::api_ipc_patents` | `src/routes/ipc.rs:339` |
+| 149 | GET | `/api/ipc/tree` | — | — | — | JSON（§149） | `routes::api_ipc_tree` | `src/routes/ipc.rs:339` |
+| 150 | GET | `/api/ipc/:code/patents` | `code` | — | — | JSON（§150） | `routes::api_ipc_patents` | `src/routes/ipc.rs:349` |
 | 151 | POST | `/api/patents/import` | — | `ImportRequest` | — | JSON（§151） | `routes::api_import_patents` | `src/routes/settings.rs:1069` |
 | 152 | POST | `/api/patents/import-table` | — | — | — | JSON（§152） | `routes::api_import_patent_table` | `src/routes/patent_import.rs:1418` |
 | 153 | GET / POST | `/api/patents/sync-folder` | — | `SyncFolderRequest` | — | JSON（§153） | `routes::api_get_patent_sync_folder`<br>`routes::api_sync_patent_folder` | `src/routes/patent_import.rs:2724`<br>`src/routes/patent_import.rs:2815` |
@@ -1411,13 +1411,13 @@
 
 ### §149 GET `/api/ipc/tree`
 
-- 源码：`src/routes/ipc.rs:329`
+- 源码：`src/routes/ipc.rs:339`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error
 
 ### §150 GET `/api/ipc/:code/patents`
 
-- 源码：`src/routes/ipc.rs:339`
+- 源码：`src/routes/ipc.rs:349`
 - 响应顶层键：`code`、`count`、`message`、`patents`、`status`
 - `status` 取值：error / ok
 

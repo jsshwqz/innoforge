@@ -62,15 +62,31 @@ fn store_ipc_tree_ram_cache(
     });
 }
 
+fn ipc_tree_warming_payload() -> Value {
+    json!({
+        "status": "ok",
+        "warming": true,
+        "sections": [],
+        "total_codes": 0,
+        "message": "正在后台统计大库 IPC 分类树并写入缓存，请稍后刷新"
+    })
+}
+
 fn rebuild_and_persist_ipc_tree(
     db: &Arc<crate::db::Database>,
     db_ptr: usize,
     db_path: Option<String>,
     persist_snapshot: bool,
+    skip_exact_count: bool,
 ) -> anyhow::Result<Value> {
-    let (patent_count, max_rowid) = db.get_patent_table_watermark()?;
+    let max_rowid = db.get_patent_max_rowid()?;
     let counts = db.get_ipc_code_counts()?;
     let payload = build_ipc_tree_payload(&counts);
+    let patent_count = if skip_exact_count {
+        payload["total_codes"].as_u64().unwrap_or(0) as usize
+    } else {
+        db.get_patent_table_watermark()?.0
+    };
     store_ipc_tree_ram_cache(db_ptr, db_path, patent_count, max_rowid, &payload);
     if persist_snapshot {
         if let Ok(json_str) = serde_json::to_string(&payload) {
@@ -116,7 +132,7 @@ fn spawn_ipc_tree_background_refresh(
     }
     std::thread::spawn(move || {
         let _guard = IpcRebuildResetGuard;
-        let _ = rebuild_and_persist_ipc_tree(&db, db_ptr, db_path, true);
+        let _ = rebuild_and_persist_ipc_tree(&db, db_ptr, db_path, true, true);
     });
 }
 
@@ -127,7 +143,7 @@ fn load_or_build_ipc_tree(db: &Arc<crate::db::Database>) -> anyhow::Result<Value
         .map(|p| p.to_string_lossy().to_string());
     let max_rowid = db.get_patent_max_rowid()?;
 
-    // 小库保持逐次精确失效校验（兼顾单元测试确定性）；大库（>= 2 万行）走持久化快照 + stale-while-revalidate + singleflight
+    // 小库保持逐次精确失效校验（兼顾单元测试确定性）；大库（>= 2 万行）走持久化快照 + stale-while-revalidate + 单飞预热
     if max_rowid < IPC_TREE_LARGE_DB_ROWID {
         let (patent_count, exact_rowid) = db.get_patent_table_watermark()?;
         {
@@ -142,7 +158,7 @@ fn load_or_build_ipc_tree(db: &Arc<crate::db::Database>) -> anyhow::Result<Value
                 }
             }
         }
-        return rebuild_and_persist_ipc_tree(db, db_ptr, db_path, false);
+        return rebuild_and_persist_ipc_tree(db, db_ptr, db_path, false, false);
     }
 
     {
@@ -168,15 +184,9 @@ fn load_or_build_ipc_tree(db: &Arc<crate::db::Database>) -> anyhow::Result<Value
         return Ok(payload);
     }
 
-    let _reset = if IPC_TREE_REBUILDING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
-    {
-        Some(IpcRebuildResetGuard)
-    } else {
-        None
-    };
-    rebuild_and_persist_ipc_tree(db, db_ptr, db_path, true)
+    // 冷启动且无任何持久化快照时，严禁在 HTTP 请求内阻塞扫描 2.8GB 全表；改为单飞后台建树并秒回 warming 响应。
+    spawn_ipc_tree_background_refresh(db.clone(), db_ptr, db_path);
+    Ok(ipc_tree_warming_payload())
 }
 
 /// IPC Section names (top level A-H)
@@ -461,8 +471,14 @@ mod tests {
         .expect("insert");
 
         let db_ptr = Arc::as_ptr(&db) as usize;
-        let built = rebuild_and_persist_ipc_tree(&db, db_ptr, None, true).expect("persist");
+        let built = rebuild_and_persist_ipc_tree(&db, db_ptr, None, true, true).expect("persist");
         assert_eq!(built["total_codes"], 1);
+
+        let warming = ipc_tree_warming_payload();
+        assert_eq!(warming["status"], "ok");
+        assert_eq!(warming["warming"], true);
+        assert_eq!(warming["total_codes"], 0);
+        assert_eq!(warming["sections"].as_array().map(Vec::len), Some(0));
 
         // 清空内存缓存，模拟重启冷启动从 settings 秒级水合
         {
