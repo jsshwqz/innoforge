@@ -1611,7 +1611,7 @@
         { key: 'parse_input', zh: '解析输入，提取关键词', en: 'Parse input & extract keywords', type: 'code' },
         { key: 'expand_query', zh: 'AI 扩展搜索词', en: 'AI query expansion', type: 'llm' },
         { key: 'search_web', zh: '网络搜索', en: 'Web search', type: 'code' },
-        { key: 'search_patents', zh: '专利搜索', en: 'Patent search', type: 'code' },
+        { key: 'search_patents', zh: '专利搜索（含二阶段雪球补漏）', en: 'Patent search (+ Stage-2 snowball)', type: 'code' },
         { key: 'diversity_gate', zh: '多样性检查', en: 'Diversity gate', type: 'code' },
         { key: 'compute_similarity', zh: '相似度计算', en: 'Compute similarity', type: 'code' },
         { key: 'rank_and_filter', zh: '排序过滤', en: 'Rank & filter', type: 'code' },
@@ -2989,34 +2989,198 @@
             }
         }
         if (findingsArea) {
-            var webResults = idea.web_results || [];
-            var patentResults = idea.patent_results || [];
-            var html = '';
-            if (webResults.length || patentResults.length) {
-                html += '<div class="panel-box" style="margin-top:12px;"><h3>🔎 检索结果</h3>';
-                if (webResults.length) {
-                    html += '<h4 style="color:#58a6ff;margin:8px 0 4px;">网络结果 (' + webResults.length + ')</h4>';
-                    html += webResults.slice(0, 10).map(function(r) {
-                        return '<div style="padding:6px 0;border-bottom:1px solid #21262d;font-size:0.9em;">' +
-                            '<div style="color:#f0f6fc;">' + esc(r.title || '') + '</div>' +
-                            (r.snippet ? '<div style="color:#8b949e;font-size:0.85em;">' + esc(r.snippet) + '</div>' : '') +
-                            (r.link ? '<a href="' + esc(r.link) + '" target="_blank" style="color:#58a6ff;font-size:0.8em;">' + esc(r.link) + '</a>' : '') +
-                            '</div>';
-                    }).join('');
-                }
-                if (patentResults.length) {
-                    html += '<h4 style="color:#58a6ff;margin:8px 0 4px;">专利结果 (' + patentResults.length + ')</h4>';
-                    html += patentResults.slice(0, 10).map(function(p) {
-                        return '<div style="padding:6px 0;border-bottom:1px solid #21262d;font-size:0.9em;">' +
-                            '<div style="color:#f0f6fc;">' + esc(p.patent_number || p.id || '') + ' - ' + esc(p.title || '') + '</div>' +
-                            (p.abstract ? '<div style="color:#8b949e;font-size:0.85em;">' + esc(p.abstract) + '</div>' : '') +
-                            '</div>';
-                    }).join('');
-                }
-                html += '</div>';
-            }
-            findingsArea.innerHTML = DOMPurify.sanitize(html);
+            renderIdeaSearchFindings(findingsArea, idea.web_results || [], idea.patent_results || []);
         }
+    }
+
+    function extractIdeaPatentDisplayId(p) {
+        const raw = String((p && (p.patent_number || p.id)) || '').trim();
+        if (!raw) return '';
+        return raw.replace(/^patent_(snowball|local)_/, '').replace(/^online_\d+$/, '');
+    }
+
+    function parseSnowballSnippetTag(rawSnippet) {
+        const text = String(rawSnippet || '').trim();
+        const match = text.match(/^\[([^\]]{1,64})\]\s*(.*)$/);
+        if (match) {
+            return { relationTag: match[1].trim(), body: match[2].trim() };
+        }
+        return { relationTag: '', body: text };
+    }
+
+    function isSafeExternalUrl(url) {
+        const s = String(url || '').trim();
+        return s.startsWith('https://') || s.startsWith('http://');
+    }
+
+    function buildIdeaPatentRow(p, isSnowball) {
+        const row = document.createElement('div');
+        row.className = isSnowball ? 'idea-patent-row idea-patent-snowball' : 'idea-patent-row';
+        row.style.cssText = isSnowball
+            ? 'padding:8px 10px;margin:6px 0;border-left:3px solid #a371f7;background:rgba(163,113,247,0.08);border-radius:6px;font-size:0.9em;'
+            : 'padding:7px 0;border-bottom:1px solid #21262d;font-size:0.9em;';
+
+        const topLine = document.createElement('div');
+        topLine.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;';
+
+        const srcBadge = document.createElement('span');
+        const srcRaw = String((p && p.source) || '').trim();
+        let srcLabel = t('idea.sourceOnline');
+        let srcStyle = 'background:rgba(88,166,255,0.16);color:#79c0ff;border:1px solid rgba(88,166,255,0.35);';
+        if (isSnowball) {
+            srcLabel = t('idea.sourceSnowball');
+            srcStyle = 'background:rgba(163,113,247,0.2);color:#d2a8ff;border:1px solid rgba(163,113,247,0.45);';
+        } else if (srcRaw === 'local_db') {
+            srcLabel = t('idea.sourceLocalDb');
+            srcStyle = 'background:rgba(63,185,80,0.16);color:#7ee787;border:1px solid rgba(63,185,80,0.35);';
+        }
+        srcBadge.style.cssText = 'display:inline-block;padding:1px 7px;border-radius:999px;font-size:0.76em;font-weight:600;' + srcStyle;
+        srcBadge.textContent = srcLabel;
+        topLine.appendChild(srcBadge);
+
+        const rawSnippet = (p && (p.snippet || p.abstract || p.abstract_text)) || '';
+        const parsed = isSnowball ? parseSnowballSnippetTag(rawSnippet) : { relationTag: '', body: String(rawSnippet).trim() };
+        if (parsed.relationTag) {
+            const relBadge = document.createElement('span');
+            relBadge.style.cssText = 'display:inline-block;padding:1px 7px;border-radius:999px;font-size:0.75em;background:rgba(210,153,34,0.18);color:#f2cc60;border:1px solid rgba(210,153,34,0.38);';
+            relBadge.textContent = parsed.relationTag;
+            topLine.appendChild(relBadge);
+        }
+
+        const displayId = extractIdeaPatentDisplayId(p);
+        if (displayId) {
+            const numSpan = document.createElement('span');
+            numSpan.style.cssText = 'font-family:monospace;font-size:0.82em;color:#8b949e;';
+            numSpan.textContent = displayId;
+            topLine.appendChild(numSpan);
+        }
+
+        const titleEl = document.createElement('span');
+        titleEl.style.cssText = 'color:#f0f6fc;font-weight:500;';
+        titleEl.textContent = String((p && p.title) || '');
+        topLine.appendChild(titleEl);
+        row.appendChild(topLine);
+
+        if (parsed.body) {
+            const bodyEl = document.createElement('div');
+            bodyEl.style.cssText = 'color:#8b949e;font-size:0.85em;line-height:1.45;margin-top:2px;';
+            bodyEl.textContent = parsed.body.length > 260 ? parsed.body.slice(0, 260) + '…' : parsed.body;
+            row.appendChild(bodyEl);
+        }
+
+        if (p && isSafeExternalUrl(p.link)) {
+            const linkEl = document.createElement('a');
+            linkEl.href = p.link;
+            linkEl.target = '_blank';
+            linkEl.rel = 'noopener noreferrer';
+            linkEl.style.cssText = 'display:inline-block;margin-top:4px;color:#58a6ff;font-size:0.8em;text-decoration:none;';
+            linkEl.textContent = t('idea.openPatentLink');
+            row.appendChild(linkEl);
+        }
+        return row;
+    }
+
+    function renderIdeaSearchFindings(findingsArea, webResults, patentResults) {
+        findingsArea.textContent = '';
+        if (!webResults.length && !patentResults.length) {
+            return;
+        }
+        const box = document.createElement('div');
+        box.className = 'panel-box';
+        box.style.marginTop = '12px';
+
+        const heading = document.createElement('h3');
+        heading.textContent = t('idea.searchResultsTitle');
+        box.appendChild(heading);
+
+        if (webResults.length) {
+            const webH4 = document.createElement('h4');
+            webH4.style.cssText = 'color:#58a6ff;margin:8px 0 4px;';
+            webH4.textContent = t('idea.webResultsCount', { count: webResults.length });
+            box.appendChild(webH4);
+
+            webResults.slice(0, 10).forEach(function(r) {
+                const row = document.createElement('div');
+                row.style.cssText = 'padding:6px 0;border-bottom:1px solid #21262d;font-size:0.9em;';
+                const titleDiv = document.createElement('div');
+                titleDiv.style.color = '#f0f6fc';
+                titleDiv.textContent = String((r && r.title) || '');
+                row.appendChild(titleDiv);
+                if (r && r.snippet) {
+                    const snipDiv = document.createElement('div');
+                    snipDiv.style.cssText = 'color:#8b949e;font-size:0.85em;';
+                    snipDiv.textContent = String(r.snippet);
+                    row.appendChild(snipDiv);
+                }
+                if (r && isSafeExternalUrl(r.link)) {
+                    const a = document.createElement('a');
+                    a.href = r.link;
+                    a.target = '_blank';
+                    a.rel = 'noopener noreferrer';
+                    a.style.cssText = 'color:#58a6ff;font-size:0.8em;';
+                    a.textContent = String(r.link);
+                    row.appendChild(a);
+                }
+                box.appendChild(row);
+            });
+        }
+
+        if (patentResults.length) {
+            const snowballHits = [];
+            const stage1Hits = [];
+            patentResults.forEach(function(p) {
+                const isSnow = Boolean(
+                    p && (p.source === 'local_snowball' || String(p.id || '').startsWith('patent_snowball_'))
+                );
+                if (isSnow) {
+                    snowballHits.push(p);
+                } else {
+                    stage1Hits.push(p);
+                }
+            });
+
+            const patHeader = document.createElement('div');
+            patHeader.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:10px 0 4px;';
+            const patH4 = document.createElement('h4');
+            patH4.style.cssText = 'color:#58a6ff;margin:0;';
+            patH4.textContent = t('idea.patentResultsCount', { count: patentResults.length });
+            patHeader.appendChild(patH4);
+
+            if (snowballHits.length > 0) {
+                const breakdown = document.createElement('span');
+                breakdown.style.cssText = 'font-size:0.8em;color:#d2a8ff;background:rgba(163,113,247,0.14);padding:2px 9px;border-radius:999px;border:1px solid rgba(163,113,247,0.35);';
+                breakdown.textContent = t('idea.stageBreakdown', {
+                    stage1: stage1Hits.length,
+                    snowball: snowballHits.length
+                });
+                patHeader.appendChild(breakdown);
+            }
+            box.appendChild(patHeader);
+
+            if (snowballHits.length > 0) {
+                const snowH5 = document.createElement('div');
+                snowH5.style.cssText = 'color:#d2a8ff;font-size:0.86em;font-weight:600;margin:8px 0 4px;';
+                snowH5.textContent = t('idea.snowballSectionTitle', { count: snowballHits.length });
+                box.appendChild(snowH5);
+                snowballHits.slice(0, 12).forEach(function(p) {
+                    box.appendChild(buildIdeaPatentRow(p, true));
+                });
+            }
+
+            if (stage1Hits.length > 0) {
+                if (snowballHits.length > 0) {
+                    const s1H5 = document.createElement('div');
+                    s1H5.style.cssText = 'color:#8b949e;font-size:0.86em;font-weight:600;margin:10px 0 4px;';
+                    s1H5.textContent = t('idea.stage1SectionTitle', { count: stage1Hits.length });
+                    box.appendChild(s1H5);
+                }
+                stage1Hits.slice(0, 12).forEach(function(p) {
+                    box.appendChild(buildIdeaPatentRow(p, false));
+                });
+            }
+        }
+
+        findingsArea.appendChild(box);
     }
 
     async function restoreIdeaWorkspaceState() {

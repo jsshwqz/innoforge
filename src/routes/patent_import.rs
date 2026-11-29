@@ -28,7 +28,8 @@ const SETTING_SYNC_AUTO_INTERVAL_MINS: &str = "patent_sync_auto_interval_mins";
 
 const MAX_TABLE_BYTES: usize = 30 * 1024 * 1024; // 30 MB（用于单文件内存解析：XLSX/DOC/ZIP 等）
 const MAX_STREAM_TABLE_BYTES: u64 = 250 * 1024 * 1024; // 250 MB（用于流式读取 JSONL/CSV/TSV）
-const MAX_SYNC_FILES: usize = 500;
+const MAX_SYNC_FILES: usize = 4000;
+const MAX_WALK_RAW_FILES: usize = MAX_SYNC_FILES * 4; // 同词干最多存在 .csv/.csv.gz/.jsonl/.jsonl.gz 四变体，先收齐再去重防截断
 const MAX_WALK_DEPTH: usize = 6;
 const MAX_ZIP_ENTRIES: usize = 100;
 const MAX_ZIP_TOTAL_UNCOMPRESSED: u64 = 100 * 1024 * 1024; // 100 MB 防压缩炸弹
@@ -1661,19 +1662,20 @@ fn max_sync_file_bytes_for_filename(filename: &str) -> u64 {
     }
 }
 
-fn walk_syncable_files(
+fn walk_syncable_files_with_cap(
     root: &Path,
     dir: &Path,
     depth: usize,
+    max_raw_files: usize,
     out: &mut Vec<SyncFileEntry>,
 ) -> Result<(), String> {
-    if depth > MAX_WALK_DEPTH || out.len() >= MAX_SYNC_FILES {
+    if depth > MAX_WALK_DEPTH || out.len() >= max_raw_files {
         return Ok(());
     }
     let entries = std::fs::read_dir(dir).map_err(|e| format!("无法读取目录: {e}"))?;
     let mut subdirs: Vec<PathBuf> = Vec::new();
     for entry in entries.flatten() {
-        if out.len() >= MAX_SYNC_FILES {
+        if out.len() >= max_raw_files {
             break;
         }
         let path = entry.path();
@@ -1719,10 +1721,10 @@ fn walk_syncable_files(
     }
     subdirs.sort();
     for sub in subdirs {
-        if out.len() >= MAX_SYNC_FILES {
+        if out.len() >= max_raw_files {
             break;
         }
-        let _ = walk_syncable_files(root, &sub, depth + 1, out);
+        let _ = walk_syncable_files_with_cap(root, &sub, depth + 1, max_raw_files, out);
     }
     Ok(())
 }
@@ -1774,13 +1776,21 @@ fn dedup_sibling_table_pairs(files: Vec<SyncFileEntry>) -> (Vec<SyncFileEntry>, 
     (kept, deduped)
 }
 
-fn list_syncable_files_recursive_dedup(dir: &Path) -> Result<(Vec<SyncFileEntry>, usize), String> {
+fn list_syncable_files_recursive_dedup_with_cap(
+    dir: &Path,
+    max_files: usize,
+    max_raw_files: usize,
+) -> Result<(Vec<SyncFileEntry>, usize), String> {
     let mut files = Vec::new();
-    walk_syncable_files(dir, dir, 0, &mut files)?;
+    walk_syncable_files_with_cap(dir, dir, 0, max_raw_files.max(max_files), &mut files)?;
     files.sort_by(|a, b| a.0.cmp(&b.0));
     let (mut deduped_files, deduped_pairs) = dedup_sibling_table_pairs(files);
-    deduped_files.truncate(MAX_SYNC_FILES);
+    deduped_files.truncate(max_files);
     Ok((deduped_files, deduped_pairs))
+}
+
+fn list_syncable_files_recursive_dedup(dir: &Path) -> Result<(Vec<SyncFileEntry>, usize), String> {
+    list_syncable_files_recursive_dedup_with_cap(dir, MAX_SYNC_FILES, MAX_WALK_RAW_FILES)
 }
 
 #[cfg(test)]
@@ -3444,5 +3454,36 @@ CN118100002A,一种农业灌溉喷头,节水喷头结构,A01G25/02,某农机公�
             0,
             "已入库且未变更文件不应重复触发自动同步"
         );
+    }
+
+    #[test]
+    fn list_syncable_files_dedups_sibling_pairs_before_truncating_to_cap() {
+        const { assert!(MAX_SYNC_FILES >= 4000) };
+        const { assert!(MAX_WALK_RAW_FILES >= MAX_SYNC_FILES * 4) };
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let q4 = tmp.path().join("headers_v2").join("2026Q4");
+        std::fs::create_dir_all(&q4).expect("mkdir q4");
+        // 写入 6 对同名 .csv + .jsonl（共 12 个原始文件）；若在去重前按 max_files=4 截断，会误掉后半部分
+        for i in 1..=6 {
+            let stem = format!("BIBS-10-A_202611{i:02}");
+            std::fs::write(q4.join(format!("{stem}.csv")), b"patent_number,title\n")
+                .expect("write csv");
+            std::fs::write(
+                q4.join(format!("{stem}.jsonl")),
+                b"{\"patent_number\":\"CN990901A\",\"title\":\"t\"}\n",
+            )
+            .expect("write jsonl");
+        }
+
+        let (files, deduped) =
+            list_syncable_files_recursive_dedup_with_cap(tmp.path(), 4, 16).expect("list cap 4");
+        assert_eq!(
+            files.len(),
+            4,
+            "去重后再截断应保留完整 4 个 .jsonl: {files:?}"
+        );
+        assert!(files.iter().all(|(rel, _, _, _)| rel.ends_with(".jsonl")));
+        assert_eq!(deduped, 6, "6 对同名 .csv 应全部先被去重");
     }
 }
