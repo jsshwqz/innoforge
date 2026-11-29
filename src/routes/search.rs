@@ -2837,7 +2837,7 @@ pub async fn api_search_stats(
             date_from.as_deref(),
             date_to.as_deref(),
             1,
-            10000,
+            1000,
         ) {
             Ok((p, _, _)) => p,
             Err(_) => vec![],

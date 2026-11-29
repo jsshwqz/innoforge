@@ -40,14 +40,14 @@
 | 8 | GET | `/api/oa/deadline-table` | — | — | — | JSON（§8） | `crate::oa_deadline::deadline_table` | `src/oa_deadline.rs:158` |
 | 9 | GET | `/api/oa/compute-deadline` | — | — | — | JSON（§9） | `crate::oa_deadline::compute_deadline_api` | `src/oa_deadline.rs:176` |
 | 10 | GET | `/api/settings` | — | — | — | JSON（§10） | `routes::api_get_settings` | `src/routes/settings.rs:78` |
-| 11 | POST | `/api/settings/cad` | — | `CadSettingsRequest` | — | JSON（§11） | `routes::api_save_cad_settings` | `src/routes/settings.rs:200` |
-| 12 | POST | `/api/settings/search-agent` | — | 任意 JSON（§12） | — | JSON（§12） | `routes::api_save_search_agent_settings` | `src/routes/settings.rs:171` |
-| 13 | POST | `/api/settings/serpapi` | — | 任意 JSON（§13） | — | JSON（§13） | `routes::api_save_serpapi` | `src/routes/settings.rs:654` |
-| 14 | POST | `/api/settings/ai` | — | 任意 JSON（§14） | — | JSON（§14） | `routes::api_save_ai` | `src/routes/settings.rs:730` |
-| 15 | GET / POST | `/api/settings/ai-budget` | — | POST 任意 JSON（§15） | — | JSON（§15） | `routes::api_get_ai_budget`<br>`routes::api_save_ai_budget` | `src/routes/settings.rs:952`<br>`src/routes/settings.rs:960` |
-| 16 | GET | `/api/settings/model-router` | — | — | — | JSON（§16） | `routes::api_get_model_router` | `src/routes/settings.rs:940` |
-| 17 | GET | `/api/settings/serpapi/balance` | — | — | — | JSON（§17） | `routes::api_serpapi_balance` | `src/routes/settings.rs:1002` |
-| 18 | POST | `/api/settings/epo/test` | — | 任意 JSON（§18） | — | JSON（§18） | `routes::api_test_epo_credentials` | `src/routes/settings.rs:503` |
+| 11 | POST | `/api/settings/cad` | — | `CadSettingsRequest` | — | JSON（§11） | `routes::api_save_cad_settings` | `src/routes/settings.rs:204` |
+| 12 | POST | `/api/settings/search-agent` | — | 任意 JSON（§12） | — | JSON（§12） | `routes::api_save_search_agent_settings` | `src/routes/settings.rs:175` |
+| 13 | POST | `/api/settings/serpapi` | — | 任意 JSON（§13） | — | JSON（§13） | `routes::api_save_serpapi` | `src/routes/settings.rs:658` |
+| 14 | POST | `/api/settings/ai` | — | 任意 JSON（§14） | — | JSON（§14） | `routes::api_save_ai` | `src/routes/settings.rs:734` |
+| 15 | GET / POST | `/api/settings/ai-budget` | — | POST 任意 JSON（§15） | — | JSON（§15） | `routes::api_get_ai_budget`<br>`routes::api_save_ai_budget` | `src/routes/settings.rs:956`<br>`src/routes/settings.rs:964` |
+| 16 | GET | `/api/settings/model-router` | — | — | — | JSON（§16） | `routes::api_get_model_router` | `src/routes/settings.rs:944` |
+| 17 | GET | `/api/settings/serpapi/balance` | — | — | — | JSON（§17） | `routes::api_serpapi_balance` | `src/routes/settings.rs:1006` |
+| 18 | POST | `/api/settings/epo/test` | — | 任意 JSON（§18） | — | JSON（§18） | `routes::api_test_epo_credentials` | `src/routes/settings.rs:507` |
 | 19 | GET | `/api/chat/:session_key` | `session_key` | — | `ChatPagination` | JSON（§19） | `routes::api_chat_get_messages` | `src/routes/chat.rs:21` |
 | 20 | POST | `/api/chat/:session_key/save` | `session_key` | 任意 JSON（§20） | — | JSON（§20） | `routes::api_chat_save_message` | `src/routes/chat.rs:53` |
 | 21 | POST | `/api/chat/:session_key/delete` | `session_key` | — | — | JSON（§21） | `routes::api_chat_delete_messages` | `src/routes/chat.rs:90` |
@@ -137,23 +137,23 @@
 | 105 | POST | `/api/idea/submit` | — | `IdeaSubmitRequest` | — | JSON（§105） | `routes::api_idea_submit` | `src/routes/idea.rs:176` |
 | 106 | POST | `/api/idea/decompose` | — | 任意 JSON（§106） | — | JSON（§106） | `routes::api_idea_decompose` | `src/routes/idea_reports.rs:1088` |
 | 107 | POST | `/api/idea/analyze` | — | 任意 JSON（§107） | — | JSON（§107） | `routes::api_idea_analyze` | `src/routes/idea.rs:224` |
-| 108 | POST | `/api/idea/pipeline` | — | 任意 JSON（§108） | — | JSON（§108） | `routes::api_idea_pipeline` | `src/routes/idea.rs:1086` |
+| 108 | POST | `/api/idea/pipeline` | — | 任意 JSON（§108） | — | JSON（§108） | `routes::api_idea_pipeline` | `src/routes/idea.rs:1119` |
 | 109 | POST | `/api/ideas/batch-compare` | — | 任意 JSON（§109） | — | JSON（§109） | `routes::api_ideas_batch_compare` | `src/routes/idea_reports.rs:654` |
-| 110 | GET | `/api/idea/list` | — | — | — | JSON（§110） | `routes::api_idea_list` | `src/routes/idea.rs:396` |
-| 111 | GET | `/api/idea/:id` | `id` | — | — | JSON（§111） | `routes::api_idea_get` | `src/routes/idea.rs:364` |
-| 112 | POST | `/api/idea/:id/delete` | `id` | — | — | JSON（§112） | `routes::api_idea_delete` | `src/routes/idea.rs:406` |
-| 113 | GET | `/api/idea/:id/progress` | `id` | — | — | SSE 事件流（text/event-stream） | `routes::api_idea_progress` | `src/routes/idea.rs:1382` |
-| 114 | POST | `/api/idea/:id/resume` | `id` | — | — | JSON（§114） | `routes::api_idea_resume` | `src/routes/idea.rs:1270` |
+| 110 | GET | `/api/idea/list` | — | — | — | JSON（§110） | `routes::api_idea_list` | `src/routes/idea.rs:418` |
+| 111 | GET | `/api/idea/:id` | `id` | — | — | JSON（§111） | `routes::api_idea_get` | `src/routes/idea.rs:375` |
+| 112 | POST | `/api/idea/:id/delete` | `id` | — | — | JSON（§112） | `routes::api_idea_delete` | `src/routes/idea.rs:433` |
+| 113 | GET | `/api/idea/:id/progress` | `id` | — | — | SSE 事件流（text/event-stream） | `routes::api_idea_progress` | `src/routes/idea.rs:1415` |
+| 114 | POST | `/api/idea/:id/resume` | `id` | — | — | JSON（§114） | `routes::api_idea_resume` | `src/routes/idea.rs:1303` |
 | 115 | GET / POST | `/api/idea/:id/research-state` | `id` | `ResearchStateUpdateRequest` | — | JSON（§115） | `routes::api_idea_research_state`<br>`routes::api_idea_research_state_update` | `src/routes/idea_ops.rs:11`<br>`src/routes/idea_ops.rs:30` |
 | 116 | POST | `/api/idea/:id/redirect` | `id` | `RedirectRequest` | — | JSON（§116） | `routes::api_idea_redirect` | `src/routes/idea_ops.rs:51` |
 | 117 | GET | `/api/idea/:id/report` | `id` | — | 任意键值对（§117） | JSON（§117） | `routes::api_idea_report` | `src/routes/idea_reports.rs:8` |
 | 118 | GET | `/api/idea/:id/report.html` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_report_html` | `src/routes/idea_reports.rs:218` |
 | 119 | GET | `/api/ai/models` | — | — | 任意键值对（§119） | JSON（§119） | `routes::list_ai_models` | `src/routes/idea_ops.rs:906` |
-| 120 | POST | `/api/idea/:id/chat` | `id` | `IdeaChatRequest` | — | JSON（§120） | `routes::api_idea_chat` | `src/routes/idea.rs:543` |
-| 121 | GET | `/api/idea/:id/evidence` | `id` | — | — | JSON（§121） | `routes::api_idea_evidence` | `src/routes/idea.rs:435` |
-| 122 | GET | `/api/idea/:id/kernel-report` | `id` | — | — | JSON（§122） | `routes::api_idea_kernel_report` | `src/routes/idea.rs:452` |
-| 123 | GET | `/api/idea/:id/messages` | `id` | — | — | JSON（§123） | `routes::api_idea_messages` | `src/routes/idea.rs:979` |
-| 124 | GET | `/api/idea/:id/token-usage` | `id` | — | — | JSON（§124） | `routes::api_idea_token_usage` | `src/routes/idea.rs:968` |
+| 120 | POST | `/api/idea/:id/chat` | `id` | `IdeaChatRequest` | — | JSON（§120） | `routes::api_idea_chat` | `src/routes/idea.rs:576` |
+| 121 | GET | `/api/idea/:id/evidence` | `id` | — | — | JSON（§121） | `routes::api_idea_evidence` | `src/routes/idea.rs:468` |
+| 122 | GET | `/api/idea/:id/kernel-report` | `id` | — | — | JSON（§122） | `routes::api_idea_kernel_report` | `src/routes/idea.rs:485` |
+| 123 | GET | `/api/idea/:id/messages` | `id` | — | — | JSON（§123） | `routes::api_idea_messages` | `src/routes/idea.rs:1012` |
+| 124 | GET | `/api/idea/:id/token-usage` | `id` | — | — | JSON（§124） | `routes::api_idea_token_usage` | `src/routes/idea.rs:1001` |
 | 125 | GET | `/api/idea/:id/chat/conclusions` | `id` | — | — | JSON（§125） | `routes::api_idea_chat_conclusions` | `src/routes/idea_reports.rs:529` |
 | 126 | GET | `/api/idea/:id/chat/conversation` | `id` | — | — | JSON（§126） | `routes::api_idea_chat_conversation` | `src/routes/idea_reports.rs:508` |
 | 127 | POST | `/api/idea/:id/summarize` | `id` | — | — | JSON（§127） | `routes::api_idea_summarize_discussion` | `src/routes/idea_reports.rs:597` |
@@ -178,9 +178,9 @@
 | 146 | GET | `/api/idea/:id/findings` | `id` | — | — | JSON（§146） | `routes::api_idea_findings` | `src/routes/idea_ops.rs:758` |
 | 147 | GET / POST | `/api/idea/:id/memory` | `id` | POST 任意 JSON（§147） | — | JSON（§147） | `routes::api_idea_memory`<br>`routes::api_idea_memory_add` | `src/routes/idea_ops.rs:769`<br>`src/routes/idea_ops.rs:790` |
 | 148 | DELETE | `/api/idea/:id/memory/:entry_id` | `id`, `entry_id` | — | — | JSON（§148） | `routes::api_idea_memory_delete` | `src/routes/idea_ops.rs:848` |
-| 149 | GET | `/api/ipc/tree` | — | — | — | JSON（§149） | `routes::api_ipc_tree` | `src/routes/ipc.rs:203` |
-| 150 | GET | `/api/ipc/:code/patents` | `code` | — | — | JSON（§150） | `routes::api_ipc_patents` | `src/routes/ipc.rs:213` |
-| 151 | POST | `/api/patents/import` | — | `ImportRequest` | — | JSON（§151） | `routes::api_import_patents` | `src/routes/settings.rs:1065` |
+| 149 | GET | `/api/ipc/tree` | — | — | — | JSON（§149） | `routes::api_ipc_tree` | `src/routes/ipc.rs:329` |
+| 150 | GET | `/api/ipc/:code/patents` | `code` | — | — | JSON（§150） | `routes::api_ipc_patents` | `src/routes/ipc.rs:339` |
+| 151 | POST | `/api/patents/import` | — | `ImportRequest` | — | JSON（§151） | `routes::api_import_patents` | `src/routes/settings.rs:1069` |
 | 152 | POST | `/api/patents/import-table` | — | — | — | JSON（§152） | `routes::api_import_patent_table` | `src/routes/patent_import.rs:1418` |
 | 153 | GET / POST | `/api/patents/sync-folder` | — | `SyncFolderRequest` | — | JSON（§153） | `routes::api_get_patent_sync_folder`<br>`routes::api_sync_patent_folder` | `src/routes/patent_import.rs:2724`<br>`src/routes/patent_import.rs:2815` |
 | 154 | GET | `/api/patents/sync-folder/progress` | — | — | — | JSON（§154） | `routes::api_get_patent_sync_progress` | `src/routes/patent_import.rs:2793` |
@@ -188,17 +188,17 @@
 | 156 | GET / POST | `/api/patents/remote-sync` | — | `RemoteSyncRequest` | — | JSON（§156） | `routes::api_get_patent_remote_sync`<br>`routes::api_patent_remote_sync` | `src/routes/patent_remote_sync.rs:1426`<br>`src/routes/patent_remote_sync.rs:1496` |
 | 157 | GET | `/api/patents/remote-sync/progress` | — | — | — | JSON（§157） | `routes::api_get_patent_remote_sync_progress` | `src/routes/patent_remote_sync.rs:1472` |
 | 158 | POST | `/api/patents/remote-sync/cancel` | — | — | — | JSON（§158） | `routes::api_cancel_patent_remote_sync` | `src/routes/patent_remote_sync.rs:1480` |
-| 159 | POST | `/api/backup/export` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_backup_export` | `src/routes/settings.rs:1777` |
-| 160 | POST | `/api/backup/check` | — | 任意 JSON（§160） | — | JSON（§160） | `routes::api_backup_check` | `src/routes/settings.rs:1838` |
+| 159 | POST | `/api/backup/export` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_backup_export` | `src/routes/settings.rs:1781` |
+| 160 | POST | `/api/backup/check` | — | 任意 JSON（§160） | — | JSON（§160） | `routes::api_backup_check` | `src/routes/settings.rs:1842` |
 | 161 | GET / POST | `/api/collections` | — | POST 任意 JSON（§161） | — | JSON（§161） | `routes::api_list_collections`<br>`routes::api_create_collection` | `src/routes/collections.rs:28`<br>`src/routes/collections.rs:8` |
-| 162 | DELETE | `/api/collections/:id` | `id` | — | — | JSON（§162） | `routes::api_delete_collection` | `src/routes/collections.rs:49` |
-| 163 | GET | `/api/collections/:id/patents` | `id` | — | — | JSON（§163） | `routes::api_get_collection_patents` | `src/routes/collections.rs:92` |
-| 164 | POST | `/api/collections/:id/add` | `id` | 任意 JSON（§164） | — | JSON（§164） | `routes::api_add_to_collection` | `src/routes/collections.rs:59` |
-| 165 | DELETE | `/api/collections/:id/remove/:patent_id` | `id`, `patent_id` | — | — | JSON（§165） | `routes::api_remove_from_collection` | `src/routes/collections.rs:82` |
-| 166 | GET / POST | `/api/patents/:id/tags` | `id` | POST 任意 JSON（§166） | — | JSON（§166） | `routes::api_get_patent_tags`<br>`routes::api_add_tag` | `src/routes/collections.rs:128`<br>`src/routes/collections.rs:102` |
-| 167 | DELETE | `/api/patents/:id/tags/:tag` | `id`, `tag` | — | — | JSON（§167） | `routes::api_remove_tag` | `src/routes/collections.rs:118` |
-| 168 | GET | `/api/patents/:id/collections` | `id` | — | — | JSON（§168） | `routes::api_get_patent_collections` | `src/routes/collections.rs:151` |
-| 169 | GET | `/api/tags` | — | — | — | JSON（§169） | `routes::api_list_all_tags` | `src/routes/collections.rs:138` |
+| 162 | DELETE | `/api/collections/:id` | `id` | — | — | JSON（§162） | `routes::api_delete_collection` | `src/routes/collections.rs:51` |
+| 163 | GET | `/api/collections/:id/patents` | `id` | — | — | JSON（§163） | `routes::api_get_collection_patents` | `src/routes/collections.rs:94` |
+| 164 | POST | `/api/collections/:id/add` | `id` | 任意 JSON（§164） | — | JSON（§164） | `routes::api_add_to_collection` | `src/routes/collections.rs:61` |
+| 165 | DELETE | `/api/collections/:id/remove/:patent_id` | `id`, `patent_id` | — | — | JSON（§165） | `routes::api_remove_from_collection` | `src/routes/collections.rs:84` |
+| 166 | GET / POST | `/api/patents/:id/tags` | `id` | POST 任意 JSON（§166） | — | JSON（§166） | `routes::api_get_patent_tags`<br>`routes::api_add_tag` | `src/routes/collections.rs:130`<br>`src/routes/collections.rs:104` |
+| 167 | DELETE | `/api/patents/:id/tags/:tag` | `id`, `tag` | — | — | JSON（§167） | `routes::api_remove_tag` | `src/routes/collections.rs:120` |
+| 168 | GET | `/api/patents/:id/collections` | `id` | — | — | JSON（§168） | `routes::api_get_patent_collections` | `src/routes/collections.rs:153` |
+| 169 | GET | `/api/tags` | — | — | — | JSON（§169） | `routes::api_list_all_tags` | `src/routes/collections.rs:140` |
 | 170 | POST | `/api/upload/compare` | — | — | — | JSON（§170） | `routes::api_upload_compare` | `src/routes/upload.rs:340` |
 | 171 | POST | `/api/upload/ingest-local` | — | 任意 JSON（§171） | — | JSON（§171） | `routes::api_upload_ingest_local` | `src/routes/upload.rs:802` |
 | 172 | POST | `/api/upload/extract` | — | — | — | JSON（§172） | `routes::api_upload_extract` | `src/routes/upload.rs:1105` |
@@ -608,57 +608,57 @@
 
 ### §11 POST `/api/settings/cad`
 
-- 源码：`src/routes/settings.rs:200`
+- 源码：`src/routes/settings.rs:204`
 - 请求体：`CadSettingsRequest`（字段见上文类型表）
 - 响应顶层键：`code`、`status`
 - `status` 取值：error / ok
 
 ### §12 POST `/api/settings/search-agent`
 
-- 源码：`src/routes/settings.rs:171`
+- 源码：`src/routes/settings.rs:175`
 - 读取的请求键：`daily_budget`、`rerank_enabled`
 - 响应顶层键：`code`、`daily_budget`、`rerank_enabled`、`status`
 - `status` 取值：error / ok
 
 ### §13 POST `/api/settings/serpapi`
 
-- 源码：`src/routes/settings.rs:654`
+- 源码：`src/routes/settings.rs:658`
 - 读取的请求键：`api_keys`、`bocha_key`、`epo_key`、`epo_secret`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error / ok
 
 ### §14 POST `/api/settings/ai`
 
-- 源码：`src/routes/settings.rs:730`
+- 源码：`src/routes/settings.rs:734`
 - 读取的请求键：`ai_model_expert`、`api_key`、`base_url`、`gemini_cli_enabled`、`google_client_id`、`google_client_secret`、`model`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error / ok
 
 ### §15 GET / POST `/api/settings/ai-budget`
 
-- **GET** `routes::api_get_ai_budget`（`src/routes/settings.rs:952`）
+- **GET** `routes::api_get_ai_budget`（`src/routes/settings.rs:956`）
   - 响应顶层键：`message`、`status`
   - `status` 取值：error
-- **POST** `routes::api_save_ai_budget`（`src/routes/settings.rs:960`）
+- **POST** `routes::api_save_ai_budget`（`src/routes/settings.rs:964`）
   - 读取的请求键：`daily_max_calls`、`daily_max_tokens`、`idea_max_tokens`
   - 响应顶层键：`message`、`status`
   - `status` 取值：error / ok
 
 ### §16 GET `/api/settings/model-router`
 
-- 源码：`src/routes/settings.rs:940`
+- 源码：`src/routes/settings.rs:944`
 - 响应顶层键：`roles`、`status`
 - `status` 取值：ok
 
 ### §17 GET `/api/settings/serpapi/balance`
 
-- 源码：`src/routes/settings.rs:1002`
+- 源码：`src/routes/settings.rs:1006`
 - 响应顶层键：`key_count`、`message`、`plan_name`、`remaining`、`searches_per_month`、`status`、`this_month_usage`、`total_usage`
 - `status` 取值：error / ok
 
 ### §18 POST `/api/settings/epo/test`
 
-- 源码：`src/routes/settings.rs:503`
+- 源码：`src/routes/settings.rs:507`
 - 读取的请求键：`epo_key`、`epo_secret`
 - 响应顶层键：`expires_in`、`http_status`、`latency_ms`、`message`、`search_ok`、`status`、`token_ok`
 - `status` 取值：error / ok
@@ -1178,7 +1178,7 @@
 
 ### §108 POST `/api/idea/pipeline`
 
-- 源码：`src/routes/idea.rs:1086`
+- 源码：`src/routes/idea.rs:1119`
 - 读取的请求键：`id`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error / ok
@@ -1192,25 +1192,25 @@
 
 ### §110 GET `/api/idea/list`
 
-- 源码：`src/routes/idea.rs:396`
+- 源码：`src/routes/idea.rs:418`
 - 响应顶层键：`ideas`、`message`、`status`
 - `status` 取值：error / ok
 
 ### §111 GET `/api/idea/:id`
 
-- 源码：`src/routes/idea.rs:364`
+- 源码：`src/routes/idea.rs:375`
 - 响应顶层键：`idea`、`message`、`status`
 - `status` 取值：error / ok
 
 ### §112 POST `/api/idea/:id/delete`
 
-- 源码：`src/routes/idea.rs:406`
+- 源码：`src/routes/idea.rs:433`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error / ok
 
 ### §114 POST `/api/idea/:id/resume`
 
-- 源码：`src/routes/idea.rs:1270`
+- 源码：`src/routes/idea.rs:1303`
 - 响应顶层键：`id`、`message`、`status`
 - `status` 取值：error / ok
 
@@ -1247,31 +1247,31 @@
 
 ### §120 POST `/api/idea/:id/chat`
 
-- 源码：`src/routes/idea.rs:543`
+- 源码：`src/routes/idea.rs:576`
 - 请求体：`IdeaChatRequest`（字段见上文类型表）
 - 响应顶层键：`content`、`error`、`image_url`、`message`、`messages`、`model`、`role`、`status`、`temperature`、`text`、`type`
 - `status` 取值：ok
 
 ### §121 GET `/api/idea/:id/evidence`
 
-- 源码：`src/routes/idea.rs:435`
+- 源码：`src/routes/idea.rs:468`
 - 响应顶层键：`count`、`evidence`、`message`、`status`
 - `status` 取值：error / ok
 
 ### §122 GET `/api/idea/:id/kernel-report`
 
-- 源码：`src/routes/idea.rs:452`
+- 源码：`src/routes/idea.rs:485`
 - 响应顶层键：`current_step`、`kernel_report`、`message`、`status`
 - `status` 取值：error / no_kernel_report / no_snapshot / ok
 
 ### §123 GET `/api/idea/:id/messages`
 
-- 源码：`src/routes/idea.rs:979`
+- 源码：`src/routes/idea.rs:1012`
 - 响应顶层键：`content`、`created_at`、`error`、`id`、`messages`、`role`
 
 ### §124 GET `/api/idea/:id/token-usage`
 
-- 源码：`src/routes/idea.rs:968`
+- 源码：`src/routes/idea.rs:1001`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error
 
@@ -1411,19 +1411,19 @@
 
 ### §149 GET `/api/ipc/tree`
 
-- 源码：`src/routes/ipc.rs:203`
+- 源码：`src/routes/ipc.rs:329`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error
 
 ### §150 GET `/api/ipc/:code/patents`
 
-- 源码：`src/routes/ipc.rs:213`
+- 源码：`src/routes/ipc.rs:339`
 - 响应顶层键：`code`、`count`、`message`、`patents`、`status`
 - `status` 取值：error / ok
 
 ### §151 POST `/api/patents/import`
 
-- 源码：`src/routes/settings.rs:1065`
+- 源码：`src/routes/settings.rs:1069`
 - 请求体：`ImportRequest`（字段见上文类型表）
 - 响应顶层键：`chunks`、`imported`、`message`、`status`
 - `status` 取值：error / ok
@@ -1480,7 +1480,7 @@
 
 ### §160 POST `/api/backup/check`
 
-- 源码：`src/routes/settings.rs:1838`
+- 源码：`src/routes/settings.rs:1842`
 - 读取的请求键：`path`
 - 响应顶层键：`message`、`schema_version`、`size_bytes`、`status`、`valid_sqlite`
 - `status` 取值：error / ok
@@ -1496,51 +1496,51 @@
 
 ### §162 DELETE `/api/collections/:id`
 
-- 源码：`src/routes/collections.rs:49`
+- 源码：`src/routes/collections.rs:51`
 - 响应顶层键：`error`、`status`
 - `status` 取值：ok
 
 ### §163 GET `/api/collections/:id/patents`
 
-- 源码：`src/routes/collections.rs:92`
+- 源码：`src/routes/collections.rs:94`
 - 响应顶层键：`error`、`patents`
 
 ### §164 POST `/api/collections/:id/add`
 
-- 源码：`src/routes/collections.rs:59`
+- 源码：`src/routes/collections.rs:61`
 - 读取的请求键：`patent_id`
 - 响应顶层键：`error`、`status`
 - `status` 取值：ok
 
 ### §165 DELETE `/api/collections/:id/remove/:patent_id`
 
-- 源码：`src/routes/collections.rs:82`
+- 源码：`src/routes/collections.rs:84`
 - 响应顶层键：`error`、`status`
 - `status` 取值：ok
 
 ### §166 GET / POST `/api/patents/:id/tags`
 
-- **GET** `routes::api_get_patent_tags`（`src/routes/collections.rs:128`）
+- **GET** `routes::api_get_patent_tags`（`src/routes/collections.rs:130`）
   - 响应顶层键：`error`、`tags`
-- **POST** `routes::api_add_tag`（`src/routes/collections.rs:102`）
+- **POST** `routes::api_add_tag`（`src/routes/collections.rs:104`）
   - 读取的请求键：`tag`
   - 响应顶层键：`error`、`status`
   - `status` 取值：ok
 
 ### §167 DELETE `/api/patents/:id/tags/:tag`
 
-- 源码：`src/routes/collections.rs:118`
+- 源码：`src/routes/collections.rs:120`
 - 响应顶层键：`error`、`status`
 - `status` 取值：ok
 
 ### §168 GET `/api/patents/:id/collections`
 
-- 源码：`src/routes/collections.rs:151`
+- 源码：`src/routes/collections.rs:153`
 - 响应顶层键：`collection_ids`、`error`
 
 ### §169 GET `/api/tags`
 
-- 源码：`src/routes/collections.rs:138`
+- 源码：`src/routes/collections.rs:140`
 - 响应顶层键：`count`、`error`、`tag`、`tags`
 
 ### §170 POST `/api/upload/compare`

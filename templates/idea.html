@@ -544,6 +544,7 @@
                 var badge = '<span style="display:inline-block;padding:2px 8px;border-radius:10px;font-size:0.8em;font-weight:600;margin-left:4px;';
                 if (status === 'done') badge += 'background:#0f5132;color:#3fb950;">' + (i18nLang === 'en' ? '✓ Done' : '✓ 完成');
                 else if (status === 'running') badge += 'background:#1c3a5f;color:#58a6ff;">⟳ ' + (i18nLang === 'en' ? 'Running' : '进行中');
+                else if (status === 'error') badge += 'background:#3d1a1a;color:#f85149;">✕ ' + (i18nLang === 'en' ? 'Failed' : '失败');
                 else badge += 'background:#21262d;color:#8b949e;">' + (i18nLang === 'en' ? 'Pending' : '待推演');
                 badge += '</span>';
                 // Score

@@ -76,6 +76,13 @@ pub async fn api_get_version(State(s): State<AppState>) -> Json<serde_json::Valu
 }
 
 pub async fn api_get_settings(State(s): State<AppState>) -> Json<serde_json::Value> {
+    // 先在阻塞线程池读取 SQLite 设置，避免持 RwLock 跨 .await 或阻塞 Tokio worker
+    let db = s.db.clone();
+    let db_settings =
+        tokio::task::spawn_blocking(move || db.get_all_settings().ok().unwrap_or_default())
+            .await
+            .unwrap_or_default();
+
     let config = s.config.read().unwrap_or_else(|e| e.into_inner());
 
     let serpapi_keys: Vec<String> = config
@@ -90,9 +97,6 @@ pub async fn api_get_settings(State(s): State<AppState>) -> Json<serde_json::Val
     // 所有服务商的独立 Key（掩码），供前端切换时使用
     let mask = |k: &str| mask_api_key(k);
 
-    // 从 DB 读取原始存储值（不经过 config 的回退逻辑），
-    // 让前端能区分"已配置"和"未配置"，避免回退值误导
-    let db_settings = s.db.get_all_settings().ok().unwrap_or_default();
     let raw_key = |db_key: &str| -> String { db_settings.get(db_key).cloned().unwrap_or_default() };
     let aioncad_workspace = raw_key("aioncad_workspace");
     let freecad_auto_start = raw_key("freecad_auto_start") != "false";
