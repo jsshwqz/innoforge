@@ -947,10 +947,7 @@ pub async fn api_idea_chat(
         }
     };
 
-    // Save user message first so it appears in chronological order
-    let user_msg_id = uuid::Uuid::new_v4().to_string();
-    let _ =
-        s.db.add_idea_message(&user_msg_id, &idea_id, "user", user_msg);
+    // 用户消息已在调用 AI 前持久化（含附件名），此处只保存 AI 回复，避免重复落库导致历史出现双份用户气泡并污染后续上下文
 
     // Save AI response to DB
     let ai_msg_id = uuid::Uuid::new_v4().to_string();

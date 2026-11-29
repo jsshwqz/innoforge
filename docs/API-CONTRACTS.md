@@ -137,13 +137,13 @@
 | 105 | POST | `/api/idea/submit` | — | `IdeaSubmitRequest` | — | JSON（§105） | `routes::api_idea_submit` | `src/routes/idea.rs:176` |
 | 106 | POST | `/api/idea/decompose` | — | 任意 JSON（§106） | — | JSON（§106） | `routes::api_idea_decompose` | `src/routes/idea_reports.rs:1088` |
 | 107 | POST | `/api/idea/analyze` | — | 任意 JSON（§107） | — | JSON（§107） | `routes::api_idea_analyze` | `src/routes/idea.rs:224` |
-| 108 | POST | `/api/idea/pipeline` | — | 任意 JSON（§108） | — | JSON（§108） | `routes::api_idea_pipeline` | `src/routes/idea.rs:1089` |
+| 108 | POST | `/api/idea/pipeline` | — | 任意 JSON（§108） | — | JSON（§108） | `routes::api_idea_pipeline` | `src/routes/idea.rs:1086` |
 | 109 | POST | `/api/ideas/batch-compare` | — | 任意 JSON（§109） | — | JSON（§109） | `routes::api_ideas_batch_compare` | `src/routes/idea_reports.rs:654` |
 | 110 | GET | `/api/idea/list` | — | — | — | JSON（§110） | `routes::api_idea_list` | `src/routes/idea.rs:396` |
 | 111 | GET | `/api/idea/:id` | `id` | — | — | JSON（§111） | `routes::api_idea_get` | `src/routes/idea.rs:364` |
 | 112 | POST | `/api/idea/:id/delete` | `id` | — | — | JSON（§112） | `routes::api_idea_delete` | `src/routes/idea.rs:406` |
-| 113 | GET | `/api/idea/:id/progress` | `id` | — | — | SSE 事件流（text/event-stream） | `routes::api_idea_progress` | `src/routes/idea.rs:1385` |
-| 114 | POST | `/api/idea/:id/resume` | `id` | — | — | JSON（§114） | `routes::api_idea_resume` | `src/routes/idea.rs:1273` |
+| 113 | GET | `/api/idea/:id/progress` | `id` | — | — | SSE 事件流（text/event-stream） | `routes::api_idea_progress` | `src/routes/idea.rs:1382` |
+| 114 | POST | `/api/idea/:id/resume` | `id` | — | — | JSON（§114） | `routes::api_idea_resume` | `src/routes/idea.rs:1270` |
 | 115 | GET / POST | `/api/idea/:id/research-state` | `id` | `ResearchStateUpdateRequest` | — | JSON（§115） | `routes::api_idea_research_state`<br>`routes::api_idea_research_state_update` | `src/routes/idea_ops.rs:11`<br>`src/routes/idea_ops.rs:30` |
 | 116 | POST | `/api/idea/:id/redirect` | `id` | `RedirectRequest` | — | JSON（§116） | `routes::api_idea_redirect` | `src/routes/idea_ops.rs:51` |
 | 117 | GET | `/api/idea/:id/report` | `id` | — | 任意键值对（§117） | JSON（§117） | `routes::api_idea_report` | `src/routes/idea_reports.rs:8` |
@@ -152,8 +152,8 @@
 | 120 | POST | `/api/idea/:id/chat` | `id` | `IdeaChatRequest` | — | JSON（§120） | `routes::api_idea_chat` | `src/routes/idea.rs:543` |
 | 121 | GET | `/api/idea/:id/evidence` | `id` | — | — | JSON（§121） | `routes::api_idea_evidence` | `src/routes/idea.rs:435` |
 | 122 | GET | `/api/idea/:id/kernel-report` | `id` | — | — | JSON（§122） | `routes::api_idea_kernel_report` | `src/routes/idea.rs:452` |
-| 123 | GET | `/api/idea/:id/messages` | `id` | — | — | JSON（§123） | `routes::api_idea_messages` | `src/routes/idea.rs:982` |
-| 124 | GET | `/api/idea/:id/token-usage` | `id` | — | — | JSON（§124） | `routes::api_idea_token_usage` | `src/routes/idea.rs:971` |
+| 123 | GET | `/api/idea/:id/messages` | `id` | — | — | JSON（§123） | `routes::api_idea_messages` | `src/routes/idea.rs:979` |
+| 124 | GET | `/api/idea/:id/token-usage` | `id` | — | — | JSON（§124） | `routes::api_idea_token_usage` | `src/routes/idea.rs:968` |
 | 125 | GET | `/api/idea/:id/chat/conclusions` | `id` | — | — | JSON（§125） | `routes::api_idea_chat_conclusions` | `src/routes/idea_reports.rs:529` |
 | 126 | GET | `/api/idea/:id/chat/conversation` | `id` | — | — | JSON（§126） | `routes::api_idea_chat_conversation` | `src/routes/idea_reports.rs:508` |
 | 127 | POST | `/api/idea/:id/summarize` | `id` | — | — | JSON（§127） | `routes::api_idea_summarize_discussion` | `src/routes/idea_reports.rs:597` |
@@ -1178,7 +1178,7 @@
 
 ### §108 POST `/api/idea/pipeline`
 
-- 源码：`src/routes/idea.rs:1089`
+- 源码：`src/routes/idea.rs:1086`
 - 读取的请求键：`id`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error / ok
@@ -1210,7 +1210,7 @@
 
 ### §114 POST `/api/idea/:id/resume`
 
-- 源码：`src/routes/idea.rs:1273`
+- 源码：`src/routes/idea.rs:1270`
 - 响应顶层键：`id`、`message`、`status`
 - `status` 取值：error / ok
 
@@ -1266,12 +1266,12 @@
 
 ### §123 GET `/api/idea/:id/messages`
 
-- 源码：`src/routes/idea.rs:982`
+- 源码：`src/routes/idea.rs:979`
 - 响应顶层键：`content`、`created_at`、`error`、`id`、`messages`、`role`
 
 ### §124 GET `/api/idea/:id/token-usage`
 
-- 源码：`src/routes/idea.rs:971`
+- 源码：`src/routes/idea.rs:968`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error
 
