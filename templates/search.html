@@ -2825,7 +2825,7 @@ function clearImportFilterChips() {
 }
 
 const BULK_SUPPORTED_EXTS = new Set([
-    'xlsx', 'csv', 'tsv', 'json', 'jsonl',
+    'xlsx', 'csv', 'tsv', 'json', 'jsonl', 'gz',
     'pdf', 'ofd', 'docx', 'txt', 'md', 'xml', 'html', 'htm', 'rtf', 'tex', 'zip'
 ]);
 
@@ -2861,7 +2861,11 @@ async function handlePatentTableUpload(event) {
         }
         const dotIdx = fname.lastIndexOf('.');
         const ext = dotIdx >= 0 ? fname.slice(dotIdx + 1).toLowerCase() : '';
-        if (!BULK_SUPPORTED_EXTS.has(ext) || f.size === 0 || f.size > maxSingleBytes) {
+        const lowerName = fname.toLowerCase();
+        const isSupportedGz = ext === 'gz' && (
+            lowerName.endsWith('.jsonl.gz') || lowerName.endsWith('.csv.gz') || lowerName.endsWith('.tsv.gz')
+        );
+        if (!BULK_SUPPORTED_EXTS.has(ext) || (ext === 'gz' && !isSupportedGz) || f.size === 0 || f.size > maxSingleBytes) {
             skippedCount += 1;
             continue;
         }
@@ -3549,6 +3553,9 @@ async function loadPatentRemoteSyncStatus() {
     const userEl = document.getElementById('remote-sync-user');
     const secretEl = document.getElementById('remote-sync-secret');
     const autoEl = document.getElementById('remote-auto-interval');
+    const ipcEl = document.getElementById('table-ipc-filter');
+    const lwEl = document.getElementById('table-lightweight-cb');
+    const folderEl = document.getElementById('sync-folder-path');
     const statusEl = document.getElementById('remote-sync-status');
     if (!urlEl || !statusEl) return;
     try {
@@ -3564,10 +3571,21 @@ async function loadPatentRemoteSyncStatus() {
         if (autoEl && typeof data.auto_interval_mins === 'number') {
             autoEl.value = String(data.auto_interval_mins);
         }
+        if (data.ipc_prefix && !looksLikeFilePathForIpc(data.ipc_prefix) && ipcEl && !ipcEl.value) {
+            ipcEl.value = data.ipc_prefix;
+            syncImportFilterChipHighlights();
+        }
+        if (typeof data.lightweight === 'boolean' && lwEl && data.url && (!folderEl || !folderEl.value.trim())) {
+            lwEl.checked = data.lightweight;
+        }
         onRemoteSyncModeChange();
         if (data.job && data.job.state === 'running') {
             renderRemoteSyncJob(data.job);
             startRemoteSyncPolling();
+            return;
+        }
+        if (data.job && (data.job.state === 'error' || data.job.state === 'cancelled' || data.job.state === 'paused_disk_low')) {
+            renderRemoteSyncJob(data.job);
             return;
         }
         if (data.url && data.last_at) {
