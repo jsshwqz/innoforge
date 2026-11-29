@@ -30,7 +30,9 @@ use tower_http::set_header::SetResponseHeaderLayer;
 pub struct StaticAssets;
 
 /// 启动后台定时增量同步巡检循环（本地同步目录 + 远端 WebDAV / R2 / OSS 订阅源）
+/// 并异步回收超限残余 WAL（绝不在端口绑定前同步阻塞启动）
 pub fn spawn_folder_auto_sync_loop(db: Arc<crate::db::Database>) {
+    db.spawn_background_wal_cleanup_if_needed();
     crate::routes::spawn_folder_auto_sync_loop(db.clone());
     crate::routes::spawn_remote_auto_sync_loop(db);
 }

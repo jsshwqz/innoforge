@@ -110,25 +110,74 @@ impl Database {
             }
         };
 
-        // 启动自愈：若上次异常退出或大规模导入留下 >32MB 未截断 WAL，启动时自动 TRUNCATE 回收磁盘并避免后续每读一次都扫数万 WAL 帧
-        if let Some(ref p) = db_path {
-            let wal_path = std::path::PathBuf::from(format!("{}-wal", p.display()));
-            if let Ok(meta) = std::fs::metadata(&wal_path) {
-                if meta.len() > 32 * 1024 * 1024 {
-                    tracing::info!(
-                        "Detected large leftover WAL ({:.1} MB), running startup TRUNCATE checkpoint...",
-                        meta.len() as f64 / (1024.0 * 1024.0)
-                    );
-                    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-                }
-            }
-        }
-
+        // 注意：严禁在 `Database::init` 内同步执行 `PRAGMA wal_checkpoint(TRUNCATE)`！
+        // 若异常退出留下数百 MB 历史 WAL（如跨盘/WSL2 9P 机械盘场景），同步 TRUNCATE 会阻塞 HTTP 端口绑定数十分钟。
+        // 改为启动后由 `spawn_background_wal_cleanup_if_needed` 在独立后台线程以 PASSIVE/TRUNCATE 异步回收。
         Ok(Self {
             conn: Mutex::new(conn),
             db_path,
             bulk_write_depth: AtomicUsize::new(0),
         })
+    }
+
+    /// 异步后台回收超限残余 WAL（>32 MB）：在服务已绑定 HTTP 端口后于独立后台线程运行，
+    /// 持有 `BulkWriteGuard` 让定时导库排队避让，同时前台页面与无锁 WAL 只读检索 100% 毫秒级响应。
+    pub fn spawn_background_wal_cleanup_if_needed(self: &std::sync::Arc<Self>) {
+        let Some(db_path) = self.db_path.clone() else {
+            return;
+        };
+        let wal_path = std::path::PathBuf::from(format!("{}-wal", db_path.display()));
+        let wal_bytes = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        if wal_bytes <= 32 * 1024 * 1024 {
+            return;
+        }
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _bulk_guard = db.begin_bulk_write();
+            tracing::info!(
+                "Detected large leftover WAL ({:.1} MB), starting non-blocking background WAL checkpoint...",
+                wal_bytes as f64 / (1024.0 * 1024.0)
+            );
+            match Connection::open(&db_path) {
+                Ok(conn) => {
+                    let _ = conn.execute_batch(
+                        "PRAGMA busy_timeout=10000; PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=33554432;",
+                    );
+                    match conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    }) {
+                        Ok((busy, log_frames, ckpt_frames)) => {
+                            if busy == 0 && ckpt_frames >= log_frames {
+                                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+                            }
+                            let after_mb = std::fs::metadata(&wal_path)
+                                .map(|m| m.len() as f64 / (1024.0 * 1024.0))
+                                .unwrap_or(0.0);
+                            tracing::info!(
+                                "Background startup WAL checkpoint finished: busy={}, frames={}/{}, remaining_wal={:.1} MB",
+                                busy,
+                                ckpt_frames,
+                                log_frames,
+                                after_mb
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!("Background startup WAL checkpoint failed: {}", e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "Failed to open dedicated connection for background WAL cleanup: {}",
+                        e
+                    );
+                }
+            }
+        });
     }
 
     /// Try to open a database and verify it is a valid SQLite file.
