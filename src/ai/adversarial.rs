@@ -508,18 +508,20 @@ pub async fn run_adversarial_deliberation(
         .collect();
 
     // 如果未达标，在 weak_points 中标注具体差距
-    if !goal_achieved && !transcript.is_empty() {
-        let last_examiner = &transcript.last().unwrap().examiner;
-        let gap = goal_threshold - last_examiner.assessment;
-        weak_points.insert(
-            0,
-            format!(
-                "目标未达成：审查员评估 {:.0}% < 阈值 {:.0}%，差距 {:.0}%",
-                last_examiner.assessment * 100.0,
-                goal_threshold * 100.0,
-                gap * 100.0
-            ),
-        );
+    if !goal_achieved {
+        if let Some(last_turn) = transcript.last() {
+            let last_examiner = &last_turn.examiner;
+            let gap = goal_threshold - last_examiner.assessment;
+            weak_points.insert(
+                0,
+                format!(
+                    "目标未达成：审查员评估 {:.0}% < 阈值 {:.0}%，差距 {:.0}%",
+                    last_examiner.assessment * 100.0,
+                    goal_threshold * 100.0,
+                    gap * 100.0
+                ),
+            );
+        }
     }
 
     AdversarialResult {

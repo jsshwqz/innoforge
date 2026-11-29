@@ -146,7 +146,10 @@ fn extract_citations(stripped: &str) -> Vec<(String, String)> {
                 .get(1)
                 .and_then(|m| m.as_str().parse::<usize>().ok())
                 .unwrap_or(0);
-            let start = cap.get(0).unwrap().end();
+            let Some(m0) = cap.get(0) else {
+                continue;
+            };
+            let start = m0.end();
             let remaining = &stripped[start..];
             let end = remaining.find('。').unwrap_or(200).min(200);
             let quote = safe_slice(remaining, 0, end).to_string();

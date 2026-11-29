@@ -308,8 +308,8 @@ fn strip_non_authorial_for_c_checks(text: &str) -> String {
     let closers = ['」', '”', '"'];
     let mut i = 0;
     while i < chars.len() {
-        if openers.contains(&chars[i]) {
-            let close = closers[openers.iter().position(|&o| o == chars[i]).unwrap()];
+        if let Some(open_idx) = openers.iter().position(|&o| o == chars[i]) {
+            let close = closers[open_idx];
             let mut j = i + 1;
             while j < chars.len() && chars[j] != close && j - i <= 300 {
                 j += 1;

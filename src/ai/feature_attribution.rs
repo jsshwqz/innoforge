@@ -124,7 +124,10 @@ fn find_claimed_source(stripped: &str, feature: &str) -> String {
     );
     if let Some(re) = re1 {
         for cap in re.captures_iter(stripped) {
-            let match_end = cap.get(0).unwrap().end();
+            let Some(m0) = cap.get(0) else {
+                continue;
+            };
+            let match_end = m0.end();
             let after = safe_slice(stripped, match_end, match_end + 200);
             if after.contains(&feature_stripped) {
                 let n = cap
