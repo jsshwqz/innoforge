@@ -7,7 +7,7 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      width: 360px;
+      width: 375px;
       padding: 12px;
       background: #0d1117;
       color: #e6edf3;
@@ -34,8 +34,26 @@
     }
     .section-title { font-size: 12.5px; font-weight: 600; margin-bottom: 6px; color: #c9d1d9; }
     .muted { color: #8b949e; font-size: 12px; line-height: 1.5; }
+    .sel-toolbar {
+      display: none;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 6px;
+    }
+    .sel-toolbar.show { display: flex; }
+    .btn-mini {
+      background: #21262d;
+      color: #c9d1d9;
+      border: 1px solid #30363d;
+      border-radius: 5px;
+      padding: 3px 7px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-mini:hover { background: #30363d; }
     .preview-list {
-      max-height: 150px;
+      max-height: 185px;
       overflow-y: auto;
       margin: 8px 0;
       display: flex;
@@ -48,7 +66,18 @@
       border-radius: 6px;
       padding: 6px 8px;
       font-size: 12px;
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      cursor: pointer;
     }
+    .preview-item input[type="checkbox"] {
+      width: auto;
+      margin: 2px 0 0 0;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .preview-body { min-width: 0; flex: 1; }
     .preview-top { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
     .pn { color: #58a6ff; font-weight: 600; }
     .badge { background: #21262d; color: #3fb950; padding: 1px 6px; border-radius: 999px; font-size: 11px; }
@@ -67,8 +96,8 @@
     .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
     .btn-secondary { background: #21262d; color: #c9d1d9; flex: 1; }
     .btn-secondary:hover { background: #30363d; }
-    label { display: block; font-size: 11.5px; color: #8b949e; margin-top: 6px; margin-bottom: 3px; }
-    input {
+    label.cfg-label { display: block; font-size: 11.5px; color: #8b949e; margin-top: 6px; margin-bottom: 3px; }
+    input[type="text"], input[type="password"] {
       width: 100%;
       padding: 6px 8px;
       background: #0d1117;
@@ -91,8 +120,14 @@
   </div>
 
   <div class="card">
-    <div class="section-title">当前页面检测</div>
+    <div class="section-title">当前页面检测（可逐条勾选 / 取消）</div>
     <div id="detect-summary" class="muted">正在扫描当前标签页...</div>
+    <div id="sel-toolbar" class="sel-toolbar">
+      <button id="btn-select-all" class="btn-mini" type="button">全选</button>
+      <button id="btn-select-none" class="btn-mini" type="button">取消全选</button>
+      <button id="btn-rescan" class="btn-mini" type="button">🔄 重新扫描</button>
+      <button id="btn-clear-page" class="btn-mini" type="button">🧹 取消网页勾选</button>
+    </div>
     <div id="preview-list" class="preview-list"></div>
     <button id="btn-clip" class="btn-primary" type="button" disabled>📥 一键收录到本机创研台</button>
     <div id="clip-status" class="status"></div>
@@ -101,11 +136,11 @@
 
   <div class="card">
     <div class="section-title">本机创研台连接配置</div>
-    <label for="cfg-server-url">服务地址</label>
+    <label class="cfg-label" for="cfg-server-url">服务地址</label>
     <input id="cfg-server-url" type="text" placeholder="http://127.0.0.1:3001">
-    <label for="cfg-token">访问令牌 Token（绑定非回环端口时必填，平时可留空）</label>
+    <label class="cfg-label" for="cfg-token">访问令牌 Token（绑定非回环端口时必填，平时可留空）</label>
     <input id="cfg-token" type="password" placeholder="对应 INNOFORGE_ACCESS_TOKEN">
-    <label for="cfg-tag">收录自动标签</label>
+    <label class="cfg-label" for="cfg-tag">收录自动标签</label>
     <input id="cfg-tag" type="text" placeholder="国知局收录">
     <div class="row">
       <button id="btn-test-conn" class="btn-secondary" type="button">🔌 测试连接</button>

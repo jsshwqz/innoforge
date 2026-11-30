@@ -7,6 +7,7 @@
   const ROOT_ID = "innoforge-cnipa-clipper-root";
   let lastRefreshAt = 0;
   let refreshTimer = null;
+  let clickTimer = null;
   let hideTimer = null;
 
   function detectNow() {
@@ -177,18 +178,68 @@
     return { updateBadge };
   }
 
+  function clearPageSelections() {
+    const ext = window.InnoForgeExtractor;
+    if (!ext || typeof ext.isCheckboxChecked !== "function" || typeof ext.countDistinctPatentKeys !== "function") {
+      return 0;
+    }
+    const rawWidgets = Array.from(
+      document.querySelectorAll('input[type="checkbox"], [role="checkbox"], .el-checkbox, .ant-checkbox')
+    );
+    const widgets = rawWidgets.filter(
+      (el) => !rawWidgets.some((other) => other !== el && typeof other.contains === "function" && other.contains(el) && other.tagName !== "BODY")
+    );
+
+    let cleared = 0;
+    for (const w of widgets) {
+      if (!ext.isCheckboxChecked(w)) continue;
+      // 检查是否位于包含单一专利卡片的容器内，避免误点左侧筛选栏复选框
+      let cur = w;
+      let isPatentRow = false;
+      for (let hop = 0; hop < 8 && cur && cur.parentElement; hop += 1) {
+        const p = cur.parentElement;
+        if (p.tagName === "BODY" || p.tagName === "HTML") break;
+        const txt = p.innerText || p.textContent || "";
+        const keys = ext.countDistinctPatentKeys(txt);
+        if (keys >= 2) break;
+        if (keys === 1 && txt.length >= 25) {
+          isPatentRow = true;
+          break;
+        }
+        cur = p;
+      }
+      if (!isPatentRow) continue;
+      const target = w.querySelector ? (w.querySelector('input[type="checkbox"]') || w) : w;
+      if (typeof target.click === "function") {
+        target.click();
+        cleared += 1;
+      }
+    }
+    return cleared;
+  }
+
   const ui = createShadowUi();
   if (ui) {
     setTimeout(() => ui.updateBadge(), 900);
+    const scheduleClickRefresh = () => {
+      if (clickTimer) clearTimeout(clickTimer);
+      clickTimer = setTimeout(() => {
+        clickTimer = null;
+        ui.updateBadge();
+      }, 250);
+    };
+    document.addEventListener("click", scheduleClickRefresh, true);
+    document.addEventListener("change", scheduleClickRefresh, true);
+
     const observer = new MutationObserver(() => {
       const now = Date.now();
-      if (now - lastRefreshAt < 1500) {
+      if (now - lastRefreshAt < 1200) {
         if (!refreshTimer) {
           refreshTimer = setTimeout(() => {
             refreshTimer = null;
             lastRefreshAt = Date.now();
             ui.updateBadge();
-          }, 1500);
+          }, 1200);
         }
         return;
       }
@@ -201,8 +252,17 @@
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (msg && msg.type === "EXTRACT_CURRENT_PAGE") {
+    if (!msg || typeof msg !== "object") return false;
+    if (msg.type === "EXTRACT_CURRENT_PAGE") {
       sendResponse(detectNow());
+      return true;
+    }
+    if (msg.type === "CLEAR_PAGE_SELECTION") {
+      const cleared = clearPageSelections();
+      setTimeout(() => {
+        if (ui) ui.updateBadge();
+        sendResponse({ ok: true, cleared });
+      }, 150);
       return true;
     }
     return false;
