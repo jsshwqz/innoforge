@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "创研台 InnoForge 国知局收录助手",
+  "version": "0.9.94",
+  "description": "在国知局专利检索与公布公告页（用户自行登录浏览）一键收录当前页专利著录、摘要、权利要求与法律状态至本机创研台。",
+  "permissions": [
+    "storage",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "icons": {
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "创研台国知局收录助手",
+    "default_icon": {
+      "48": "icons/icon48.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://pss-system.cponline.cnipa.gov.cn/*",
+        "https://epub.cnipa.gov.cn/*",
+        "https://cponline.cnipa.gov.cn/*",
+        "https://patents.google.com/patent/*"
+      ],
+      "js": [
+        "extractor.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

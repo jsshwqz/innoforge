@@ -5,7 +5,7 @@
 > `node scripts/gen_route_inventory.js`
 > 逐条「收什么、回什么」的契约（路径参数 / 请求体字段 / 响应键）见 `docs/API-CONTRACTS.md`，同样自动生成。
 
-共 **185** 条路由：页面/静态 9 条，`/api` 接口 176 条。
+共 **188** 条路由：页面/静态 9 条，`/api` 接口 179 条。
 
 ## 说明：清单只回答「有哪些端点」
 
@@ -180,22 +180,25 @@
 | 164 | GET / POST | `/api/patents/remote-sync` | `routes::api_get_patent_remote_sync` | src/common.rs:971 |
 | 165 | GET | `/api/patents/remote-sync/progress` | `routes::api_get_patent_remote_sync_progress` | src/common.rs:975 |
 | 166 | POST | `/api/patents/remote-sync/cancel` | `routes::api_cancel_patent_remote_sync` | src/common.rs:979 |
-| 167 | POST | `/api/backup/export` | `routes::api_backup_export` | src/common.rs:983 |
-| 168 | POST | `/api/backup/check` | `routes::api_backup_check` | src/common.rs:984 |
-| 169 | GET / POST | `/api/collections` | `routes::api_list_collections` | src/common.rs:986 |
-| 170 | DELETE | `/api/collections/:id` | `routes::api_delete_collection` | src/common.rs:990 |
-| 171 | GET | `/api/collections/:id/patents` | `routes::api_get_collection_patents` | src/common.rs:994 |
-| 172 | POST | `/api/collections/:id/add` | `routes::api_add_to_collection` | src/common.rs:998 |
-| 173 | DELETE | `/api/collections/:id/remove/:patent_id` | `routes::api_remove_from_collection` | src/common.rs:1002 |
-| 174 | GET / POST | `/api/patents/:id/tags` | `routes::api_get_patent_tags` | src/common.rs:1007 |
-| 175 | DELETE | `/api/patents/:id/tags/:tag` | `routes::api_remove_tag` | src/common.rs:1011 |
-| 176 | GET | `/api/patents/:id/collections` | `routes::api_get_patent_collections` | src/common.rs:1015 |
-| 177 | GET | `/api/tags` | `routes::api_list_all_tags` | src/common.rs:1019 |
-| 178 | POST | `/api/upload/compare` | `routes::api_upload_compare` | src/common.rs:1021 |
-| 179 | POST | `/api/upload/ingest-local` | `routes::api_upload_ingest_local` | src/common.rs:1022 |
-| 180 | POST | `/api/upload/extract` | `routes::api_upload_extract` | src/common.rs:1026 |
-| 181 | POST | `/api/upload/extract/stream` | `routes::api_upload_extract_stream` | src/common.rs:1027 |
-| 182 | POST | `/api/upload/pdf-store` | `routes::api_upload_pdf_store` | src/common.rs:1031 |
-| 183 | GET | `/api/patent/:id/numeral-check` | `routes::api_patent_numeral_check` | src/common.rs:1033 |
-| 184 | POST | `/api/ai/numeral-consistency-check` | `routes::api_ai_numeral_consistency_check` | src/common.rs:1037 |
-| 185 | GET | `/static/*path` | `serve_static_embedded` | src/common.rs:1044 |
+| 167 | POST | `/api/patents/cnipa-query` | `routes::api_build_cnipa_query` | src/common.rs:983 |
+| 168 | POST | `/api/patents/clip` | `routes::api_clip_patents` | src/common.rs:987 |
+| 169 | GET | `/api/patents/cnipa-clipper.zip` | `routes::api_download_cnipa_clipper_zip` | src/common.rs:988 |
+| 170 | POST | `/api/backup/export` | `routes::api_backup_export` | src/common.rs:992 |
+| 171 | POST | `/api/backup/check` | `routes::api_backup_check` | src/common.rs:993 |
+| 172 | GET / POST | `/api/collections` | `routes::api_list_collections` | src/common.rs:995 |
+| 173 | DELETE | `/api/collections/:id` | `routes::api_delete_collection` | src/common.rs:999 |
+| 174 | GET | `/api/collections/:id/patents` | `routes::api_get_collection_patents` | src/common.rs:1003 |
+| 175 | POST | `/api/collections/:id/add` | `routes::api_add_to_collection` | src/common.rs:1007 |
+| 176 | DELETE | `/api/collections/:id/remove/:patent_id` | `routes::api_remove_from_collection` | src/common.rs:1011 |
+| 177 | GET / POST | `/api/patents/:id/tags` | `routes::api_get_patent_tags` | src/common.rs:1016 |
+| 178 | DELETE | `/api/patents/:id/tags/:tag` | `routes::api_remove_tag` | src/common.rs:1020 |
+| 179 | GET | `/api/patents/:id/collections` | `routes::api_get_patent_collections` | src/common.rs:1024 |
+| 180 | GET | `/api/tags` | `routes::api_list_all_tags` | src/common.rs:1028 |
+| 181 | POST | `/api/upload/compare` | `routes::api_upload_compare` | src/common.rs:1030 |
+| 182 | POST | `/api/upload/ingest-local` | `routes::api_upload_ingest_local` | src/common.rs:1031 |
+| 183 | POST | `/api/upload/extract` | `routes::api_upload_extract` | src/common.rs:1035 |
+| 184 | POST | `/api/upload/extract/stream` | `routes::api_upload_extract_stream` | src/common.rs:1036 |
+| 185 | POST | `/api/upload/pdf-store` | `routes::api_upload_pdf_store` | src/common.rs:1040 |
+| 186 | GET | `/api/patent/:id/numeral-check` | `routes::api_patent_numeral_check` | src/common.rs:1042 |
+| 187 | POST | `/api/ai/numeral-consistency-check` | `routes::api_ai_numeral_consistency_check` | src/common.rs:1046 |
+| 188 | GET | `/static/*path` | `serve_static_embedded` | src/common.rs:1053 |

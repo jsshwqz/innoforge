@@ -4,7 +4,7 @@
 > `tests/api_contracts_up_to_date.rs` 会用同一脚本的 `--check` 模式比对，代码改了没重跑就红。
 > 叙述性说明、示例与业务语义仍写在 [`docs/API.md`](API.md)。
 
-共 **176** 条 `/api` 路由（另有 9 条页面/静态路由，见 [API-ROUTES.md](API-ROUTES.md)）。
+共 **179** 条 `/api` 路由（另有 9 条页面/静态路由，见 [API-ROUTES.md](API-ROUTES.md)）。
 
 ## 怎么读
 
@@ -18,12 +18,12 @@
 
 | 维度 | 数量 |
 | --- | --- |
-| `/api` 路由 | 176 |
-| 请求体是具体结构体 | 23 |
+| `/api` 路由 | 179 |
+| 请求体是具体结构体 | 25 |
 | 请求体是任意 JSON | 59 |
 | 其中能从函数体抽到请求键 | 58 |
-| 响应含可识别 JSON 顶层键 | 148 |
-| 引用的请求/查询类型已解析到 struct | 24/24 |
+| 响应含可识别 JSON 顶层键 | 150 |
+| 引用的请求/查询类型已解析到 struct | 27/27 |
 | 处理函数未找到 | 0 |
 
 ## 路由契约总表
@@ -188,24 +188,27 @@
 | 156 | GET / POST | `/api/patents/remote-sync` | — | `RemoteSyncRequest` | — | JSON（§156） | `routes::api_get_patent_remote_sync`<br>`routes::api_patent_remote_sync` | `src/routes/patent_remote_sync.rs:1426`<br>`src/routes/patent_remote_sync.rs:1496` |
 | 157 | GET | `/api/patents/remote-sync/progress` | — | — | — | JSON（§157） | `routes::api_get_patent_remote_sync_progress` | `src/routes/patent_remote_sync.rs:1472` |
 | 158 | POST | `/api/patents/remote-sync/cancel` | — | — | — | JSON（§158） | `routes::api_cancel_patent_remote_sync` | `src/routes/patent_remote_sync.rs:1480` |
-| 159 | POST | `/api/backup/export` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_backup_export` | `src/routes/settings.rs:1781` |
-| 160 | POST | `/api/backup/check` | — | 任意 JSON（§160） | — | JSON（§160） | `routes::api_backup_check` | `src/routes/settings.rs:1842` |
-| 161 | GET / POST | `/api/collections` | — | POST 任意 JSON（§161） | — | JSON（§161） | `routes::api_list_collections`<br>`routes::api_create_collection` | `src/routes/collections.rs:28`<br>`src/routes/collections.rs:8` |
-| 162 | DELETE | `/api/collections/:id` | `id` | — | — | JSON（§162） | `routes::api_delete_collection` | `src/routes/collections.rs:51` |
-| 163 | GET | `/api/collections/:id/patents` | `id` | — | — | JSON（§163） | `routes::api_get_collection_patents` | `src/routes/collections.rs:94` |
-| 164 | POST | `/api/collections/:id/add` | `id` | 任意 JSON（§164） | — | JSON（§164） | `routes::api_add_to_collection` | `src/routes/collections.rs:61` |
-| 165 | DELETE | `/api/collections/:id/remove/:patent_id` | `id`, `patent_id` | — | — | JSON（§165） | `routes::api_remove_from_collection` | `src/routes/collections.rs:84` |
-| 166 | GET / POST | `/api/patents/:id/tags` | `id` | POST 任意 JSON（§166） | — | JSON（§166） | `routes::api_get_patent_tags`<br>`routes::api_add_tag` | `src/routes/collections.rs:130`<br>`src/routes/collections.rs:104` |
-| 167 | DELETE | `/api/patents/:id/tags/:tag` | `id`, `tag` | — | — | JSON（§167） | `routes::api_remove_tag` | `src/routes/collections.rs:120` |
-| 168 | GET | `/api/patents/:id/collections` | `id` | — | — | JSON（§168） | `routes::api_get_patent_collections` | `src/routes/collections.rs:153` |
-| 169 | GET | `/api/tags` | — | — | — | JSON（§169） | `routes::api_list_all_tags` | `src/routes/collections.rs:140` |
-| 170 | POST | `/api/upload/compare` | — | — | — | JSON（§170） | `routes::api_upload_compare` | `src/routes/upload.rs:340` |
-| 171 | POST | `/api/upload/ingest-local` | — | 任意 JSON（§171） | — | JSON（§171） | `routes::api_upload_ingest_local` | `src/routes/upload.rs:802` |
-| 172 | POST | `/api/upload/extract` | — | — | — | JSON（§172） | `routes::api_upload_extract` | `src/routes/upload.rs:1105` |
-| 173 | POST | `/api/upload/extract/stream` | — | — | — | SSE 事件流（text/event-stream） | `routes::api_upload_extract_stream` | `src/routes/upload.rs:1333` |
-| 174 | POST | `/api/upload/pdf-store` | — | — | — | JSON（§174） | `routes::api_upload_pdf_store` | `src/routes/upload.rs:275` |
-| 175 | GET | `/api/patent/:id/numeral-check` | `id` | — | — | JSON（§175） | `routes::api_patent_numeral_check` | `src/routes/patent.rs:420` |
-| 176 | POST | `/api/ai/numeral-consistency-check` | — | 任意 JSON（§176） | — | JSON（§176） | `routes::api_ai_numeral_consistency_check` | `src/routes/patent.rs:465` |
+| 159 | POST | `/api/patents/cnipa-query` | — | `CnipaQueryRequest` | — | JSON CnipaQueryResponse | `routes::api_build_cnipa_query` | `src/routes/cnipa_companion.rs:482` |
+| 160 | POST | `/api/patents/clip` | — | `ClipPatentsRequest` | — | JSON（§160） | `routes::api_clip_patents` | `src/routes/cnipa_companion.rs:579` |
+| 161 | GET | `/api/patents/cnipa-clipper.zip` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_download_cnipa_clipper_zip` | `src/routes/cnipa_companion.rs:781` |
+| 162 | POST | `/api/backup/export` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_backup_export` | `src/routes/settings.rs:1781` |
+| 163 | POST | `/api/backup/check` | — | 任意 JSON（§163） | — | JSON（§163） | `routes::api_backup_check` | `src/routes/settings.rs:1842` |
+| 164 | GET / POST | `/api/collections` | — | POST 任意 JSON（§164） | — | JSON（§164） | `routes::api_list_collections`<br>`routes::api_create_collection` | `src/routes/collections.rs:28`<br>`src/routes/collections.rs:8` |
+| 165 | DELETE | `/api/collections/:id` | `id` | — | — | JSON（§165） | `routes::api_delete_collection` | `src/routes/collections.rs:51` |
+| 166 | GET | `/api/collections/:id/patents` | `id` | — | — | JSON（§166） | `routes::api_get_collection_patents` | `src/routes/collections.rs:94` |
+| 167 | POST | `/api/collections/:id/add` | `id` | 任意 JSON（§167） | — | JSON（§167） | `routes::api_add_to_collection` | `src/routes/collections.rs:61` |
+| 168 | DELETE | `/api/collections/:id/remove/:patent_id` | `id`, `patent_id` | — | — | JSON（§168） | `routes::api_remove_from_collection` | `src/routes/collections.rs:84` |
+| 169 | GET / POST | `/api/patents/:id/tags` | `id` | POST 任意 JSON（§169） | — | JSON（§169） | `routes::api_get_patent_tags`<br>`routes::api_add_tag` | `src/routes/collections.rs:130`<br>`src/routes/collections.rs:104` |
+| 170 | DELETE | `/api/patents/:id/tags/:tag` | `id`, `tag` | — | — | JSON（§170） | `routes::api_remove_tag` | `src/routes/collections.rs:120` |
+| 171 | GET | `/api/patents/:id/collections` | `id` | — | — | JSON（§171） | `routes::api_get_patent_collections` | `src/routes/collections.rs:153` |
+| 172 | GET | `/api/tags` | — | — | — | JSON（§172） | `routes::api_list_all_tags` | `src/routes/collections.rs:140` |
+| 173 | POST | `/api/upload/compare` | — | — | — | JSON（§173） | `routes::api_upload_compare` | `src/routes/upload.rs:340` |
+| 174 | POST | `/api/upload/ingest-local` | — | 任意 JSON（§174） | — | JSON（§174） | `routes::api_upload_ingest_local` | `src/routes/upload.rs:802` |
+| 175 | POST | `/api/upload/extract` | — | — | — | JSON（§175） | `routes::api_upload_extract` | `src/routes/upload.rs:1105` |
+| 176 | POST | `/api/upload/extract/stream` | — | — | — | SSE 事件流（text/event-stream） | `routes::api_upload_extract_stream` | `src/routes/upload.rs:1333` |
+| 177 | POST | `/api/upload/pdf-store` | — | — | — | JSON（§177） | `routes::api_upload_pdf_store` | `src/routes/upload.rs:275` |
+| 178 | GET | `/api/patent/:id/numeral-check` | `id` | — | — | JSON（§178） | `routes::api_patent_numeral_check` | `src/routes/patent.rs:420` |
+| 179 | POST | `/api/ai/numeral-consistency-check` | — | 任意 JSON（§179） | — | JSON（§179） | `routes::api_ai_numeral_consistency_check` | `src/routes/patent.rs:465` |
 
 ## 请求 / 查询类型字段
 
@@ -278,6 +281,46 @@
 | `offset` | `Option<usize>` | 是 |
 
 使用该类型的端点：`/api/chat/:session_key`
+
+### `ClipPatentsRequest`（请求体；定义于 `src/routes/cnipa_companion.rs:112`）
+
+| 字段（JSON 名） | 类型 | 可省略 |
+| --- | --- | --- |
+| `patents` | `Vec<ClippedPatentInput>` | 是 |
+| `collection_id` | `Option<String>` | 是 |
+| `tags` | `Option<Vec<String>>` | 是 |
+
+使用该类型的端点：`/api/patents/clip`
+
+### `CnipaQueryRequest`（请求体；定义于 `src/routes/cnipa_companion.rs:33`）
+
+| 字段（JSON 名） | 类型 | 可省略 |
+| --- | --- | --- |
+| `query` | `String` | 是 |
+| `search_type` | `Option<String>` | 是 |
+| `ipc` | `Option<String>` | 是 |
+| `applicant` | `Option<String>` | 是 |
+| `inventor` | `Option<String>` | 是 |
+| `date_from` | `Option<String>` | 是 |
+| `date_to` | `Option<String>` | 是 |
+| `country` | `Option<String>` | 是 |
+
+使用该类型的端点：`/api/patents/cnipa-query`
+
+### `CnipaQueryResponse`（响应；定义于 `src/routes/cnipa_companion.rs:60`）
+
+| 字段（JSON 名） | 类型 | 可省略 |
+| --- | --- | --- |
+| `status` | `String` | 否 |
+| `pss_expression` | `String` | 否 |
+| `cnipa_cn_expression` | `String` | 否 |
+| `epub_keyword` | `String` | 否 |
+| `terms` | `Vec<String>` | 否 |
+| `ipc_codes` | `Vec<String>` | 否 |
+| `urls` | `CnipaUrls` | 否 |
+| `tips` | `Vec<String>` | 否 |
+
+使用该类型的端点：`/api/patents/cnipa-query`
 
 ### `CreateFeatureCardRequest`（请求体；定义于 `src/types/idea.rs:135`）
 
@@ -507,6 +550,37 @@
 | --- | --- | --- |
 | `label` | `String` | 否 |
 | `count` | `usize` | 否 |
+
+### `ClippedPatentInput`（struct；被 `ClipPatentsRequest` 引用；定义于 `src/routes/cnipa_companion.rs:72`）
+
+| 字段（JSON 名） | 类型 | 可省略 |
+| --- | --- | --- |
+| `patent_number` | `String` | 是 |
+| `application_number` | `String` | 是 |
+| `title` | `String` | 是 |
+| `abstract_text` | `String` | 是 |
+| `claims` | `String` | 是 |
+| `description` | `String` | 是 |
+| `applicant` | `String` | 是 |
+| `inventor` | `String` | 是 |
+| `filing_date` | `String` | 是 |
+| `publication_date` | `String` | 是 |
+| `grant_date` | `Option<String>` | 是 |
+| `ipc_codes` | `Option<Value>` | 是 |
+| `country` | `String` | 是 |
+| `kind_code` | `String` | 是 |
+| `legal_status` | `String` | 是 |
+| `source_url` | `String` | 是 |
+| `pdf_url` | `String` | 是 |
+| `source` | `String` | 是 |
+
+### `CnipaUrls`（struct；被 `CnipaQueryResponse` 引用；定义于 `src/routes/cnipa_companion.rs:53`）
+
+| 字段（JSON 名） | 类型 | 可省略 |
+| --- | --- | --- |
+| `pss_advanced` | `String` | 否 |
+| `pss_command` | `String` | 否 |
+| `epub_search` | `String` | 否 |
 
 ### `Patent`（struct；被 `ImportRequest` 引用；定义于 `src/types/patent.rs:10`）
 
@@ -1478,14 +1552,27 @@
 - 响应顶层键：`cancelling`、`job`、`status`
 - `status` 取值：ok
 
-### §160 POST `/api/backup/check`
+### §160 POST `/api/patents/clip`
+
+- 源码：`src/routes/cnipa_companion.rs:579`
+- 请求体：`ClipPatentsRequest`（字段见上文类型表）
+- 响应顶层键：`application_number`、`chunks`、`clipped_at`、`clipped_from`、`imported`、`message`、`saved`、`skipped`、`status`
+- `status` 取值：error / ok
+
+### §161 GET `/api/patents/cnipa-clipper.zip`
+
+- 源码：`src/routes/cnipa_companion.rs:781`
+- 响应顶层键：`message`、`status`
+- `status` 取值：error
+
+### §163 POST `/api/backup/check`
 
 - 源码：`src/routes/settings.rs:1842`
 - 读取的请求键：`path`
 - 响应顶层键：`message`、`schema_version`、`size_bytes`、`status`、`valid_sqlite`
 - `status` 取值：error / ok
 
-### §161 GET / POST `/api/collections`
+### §164 GET / POST `/api/collections`
 
 - **GET** `routes::api_list_collections`（`src/routes/collections.rs:28`）
   - 响应顶层键：`collections`、`created_at`、`description`、`error`、`id`、`name`、`patent_count`
@@ -1494,31 +1581,31 @@
   - 响应顶层键：`error`、`id`、`name`、`status`
   - `status` 取值：ok
 
-### §162 DELETE `/api/collections/:id`
+### §165 DELETE `/api/collections/:id`
 
 - 源码：`src/routes/collections.rs:51`
 - 响应顶层键：`error`、`status`
 - `status` 取值：ok
 
-### §163 GET `/api/collections/:id/patents`
+### §166 GET `/api/collections/:id/patents`
 
 - 源码：`src/routes/collections.rs:94`
 - 响应顶层键：`error`、`patents`
 
-### §164 POST `/api/collections/:id/add`
+### §167 POST `/api/collections/:id/add`
 
 - 源码：`src/routes/collections.rs:61`
 - 读取的请求键：`patent_id`
 - 响应顶层键：`error`、`status`
 - `status` 取值：ok
 
-### §165 DELETE `/api/collections/:id/remove/:patent_id`
+### §168 DELETE `/api/collections/:id/remove/:patent_id`
 
 - 源码：`src/routes/collections.rs:84`
 - 响应顶层键：`error`、`status`
 - `status` 取值：ok
 
-### §166 GET / POST `/api/patents/:id/tags`
+### §169 GET / POST `/api/patents/:id/tags`
 
 - **GET** `routes::api_get_patent_tags`（`src/routes/collections.rs:130`）
   - 响应顶层键：`error`、`tags`
@@ -1527,57 +1614,57 @@
   - 响应顶层键：`error`、`status`
   - `status` 取值：ok
 
-### §167 DELETE `/api/patents/:id/tags/:tag`
+### §170 DELETE `/api/patents/:id/tags/:tag`
 
 - 源码：`src/routes/collections.rs:120`
 - 响应顶层键：`error`、`status`
 - `status` 取值：ok
 
-### §168 GET `/api/patents/:id/collections`
+### §171 GET `/api/patents/:id/collections`
 
 - 源码：`src/routes/collections.rs:153`
 - 响应顶层键：`collection_ids`、`error`
 
-### §169 GET `/api/tags`
+### §172 GET `/api/tags`
 
 - 源码：`src/routes/collections.rs:140`
 - 响应顶层键：`count`、`error`、`tag`、`tags`
 
-### §170 POST `/api/upload/compare`
+### §173 POST `/api/upload/compare`
 
 - 源码：`src/routes/upload.rs:340`
 - 响应顶层键：`analysis`、`content_length`、`doc_kind`、`error`、`file_count`、`file_name`、`file_type`、`files`、`success`
 
-### §171 POST `/api/upload/ingest-local`
+### §174 POST `/api/upload/ingest-local`
 
 - 源码：`src/routes/upload.rs:802`
 - 读取的请求键：`content`、`filename`
 - 响应顶层键：`detail_url`、`doc_kind`、`error`、`id`、`keywords`、`patent_number`、`source`、`status`、`title`
 - `status` 取值：error / ok
 
-### §172 POST `/api/upload/extract`
+### §175 POST `/api/upload/extract`
 
 - 源码：`src/routes/upload.rs:1105`
 - 响应顶层键：`char_length`、`file_type`、`length`、`text`、`truncated`
 
-### §173 POST `/api/upload/extract/stream`
+### §176 POST `/api/upload/extract/stream`
 
 - 源码：`src/routes/upload.rs:1333`
 - 响应顶层键：`char_length`、`file_type`、`length`、`method`、`text`、`total_pages`、`truncated`
 
-### §174 POST `/api/upload/pdf-store`
+### §177 POST `/api/upload/pdf-store`
 
 - 源码：`src/routes/upload.rs:275`
 - 响应顶层键：`filename`、`message`、`size`、`status`、`url`
 - `status` 取值：error / ok
 
-### §175 GET `/api/patent/:id/numeral-check`
+### §178 GET `/api/patent/:id/numeral-check`
 
 - 源码：`src/routes/patent.rs:420`
 - 响应顶层键：`issue_count`、`issues`、`message`、`parts`、`passed`、`patent_id`、`patent_number`、`status`、`summary`、`total_numerals`
 - `status` 取值：error / ok
 
-### §176 POST `/api/ai/numeral-consistency-check`
+### §179 POST `/api/ai/numeral-consistency-check`
 
 - 源码：`src/routes/patent.rs:465`
 - 读取的请求键：`claims_text`、`description_text`、`drawing_parts`

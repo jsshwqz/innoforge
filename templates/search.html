@@ -75,6 +75,45 @@
 <button class="btn-primary" onclick="doSearch(1)" data-i18n="btn.search"></button>
 <button class="btn-secondary" onclick="showStats()" data-i18n="btn.stats"></button>
 <button class="btn-secondary" onclick="exportCsv()" data-i18n="btn.export"></button>
+<button type="button" class="btn-secondary" id="btn-cnipa-companion" onclick="toggleCnipaCompanionPanel()" data-i18n="cnipa.toolbarBtn">🏛️ 国知局直达/收录</button>
+</div>
+<div id="cnipa-companion-panel" style="display:none;margin-top:10px;padding:12px 14px;background:#0d1117;border:1px solid #30363d;border-left:3px solid #58a6ff;border-radius:8px;">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+    <strong style="color:#79c0ff;font-size:13.5px;" data-i18n="cnipa.panelTitle">🏛️ 国知局人工检索直达 &amp; 伴侣插件一键收录</strong>
+    <button type="button" class="btn-secondary btn-sm" onclick="toggleCnipaCompanionPanel(false)" data-i18n="cnipa.closeBtn">收起</button>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;">
+    <div style="padding:10px 12px;background:#161b22;border:1px solid #30363d;border-radius:6px;">
+      <div style="font-weight:600;color:#58a6ff;margin-bottom:4px;font-size:13px;" data-i18n="cnipa.partATitle">方案 A：检索式直达 + 导出表批量导入</div>
+      <div style="font-size:12px;color:#8b949e;line-height:1.5;margin-bottom:8px;" data-i18n="cnipa.partADesc">由你用自己的国知局账号正常登录检索，创研台自动把上方条件转成标准表达式；查到的大量结果可导出表格到底部批量导入。</div>
+      <label for="cnipa-pss-expr" style="display:block;font-size:11.5px;color:#8b949e;margin-bottom:4px;" data-i18n="cnipa.pssLabel">国知局命令检索式 (pss-system)：</label>
+      <textarea id="cnipa-pss-expr" rows="2" style="width:100%;box-sizing:border-box;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 8px;font-size:12px;font-family:ui-monospace,monospace;"></textarea>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+        <button type="button" class="btn-secondary btn-sm" onclick="refreshCnipaQuery()" data-i18n="cnipa.syncBtn">🔄 同步上方条件</button>
+        <button type="button" class="btn-secondary btn-sm" onclick="copyCnipaExpr('pss')" data-i18n="cnipa.copyPssBtn">📋 复制命令式</button>
+        <button type="button" class="btn-secondary btn-sm" onclick="copyCnipaExpr('cn')" data-i18n="cnipa.copyCnBtn">📋 复制中文式</button>
+      </div>
+      <label for="cnipa-cn-expr" style="display:block;font-size:11.5px;color:#8b949e;margin:8px 0 4px;" data-i18n="cnipa.cnLabel">中文高级检索参考式：</label>
+      <input type="text" id="cnipa-cn-expr" readonly style="width:100%;box-sizing:border-box;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:5px 8px;font-size:12px;">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+        <button type="button" class="btn-primary btn-sm" onclick="openCnipaSite('pss_advanced')" data-i18n="cnipa.openAdvancedBtn">🔗 打开国知局高级检索</button>
+        <button type="button" class="btn-secondary btn-sm" onclick="openCnipaSite('pss_command')" data-i18n="cnipa.openCommandBtn">🔗 打开国知局命令检索</button>
+        <button type="button" class="btn-secondary btn-sm" onclick="openCnipaSite('epub_search')" data-i18n="cnipa.openEpubBtn">🔗 打开专利公布公告网</button>
+        <button type="button" class="btn-secondary btn-sm" onclick="jumpToBulkImportFromCnipa()" data-i18n="cnipa.jumpBulkBtn">📥 导入国知局导出表</button>
+      </div>
+      <div id="cnipa-query-status" style="margin-top:6px;font-size:12px;color:#8b949e;min-height:16px;"></div>
+    </div>
+    <div style="padding:10px 12px;background:#161b22;border:1px solid #30363d;border-radius:6px;">
+      <div style="font-weight:600;color:#3fb950;margin-bottom:4px;font-size:13px;" data-i18n="cnipa.partBTitle">方案 B：Chrome/Edge 伴侣插件一键收录</div>
+      <div style="font-size:12px;color:#8b949e;line-height:1.5;margin-bottom:8px;" data-i18n="cnipa.partBDesc">装一次后，你在浏览器登录国知局查看详情或结果列表时，点右下角「📥 收录到创研台」直接同步著录、摘要、主权项与法律状态。</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <a class="btn-primary btn-sm" href="/api/patents/cnipa-clipper.zip" download="innoforge-cnipa-clipper.zip" style="text-decoration:none;display:inline-flex;align-items:center;" data-i18n="cnipa.downloadZipBtn">📦 下载伴侣插件 (.zip)</a>
+        <button type="button" class="btn-secondary btn-sm" onclick="copyCnipaServerOrigin()" data-i18n="cnipa.copyOriginBtn">📋 复制本机服务地址</button>
+      </div>
+      <div style="font-size:12px;color:#c9d1d9;line-height:1.6;background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:8px 10px;" data-i18n="cnipa.installSteps">1) 解压 ZIP；2) 打开 chrome://extensions 或 edge://extensions 开启开发者模式→加载已解压的扩展程序；3) 扩展弹窗内测试连接本机地址即可使用。</div>
+      <div id="cnipa-clipper-status" style="margin-top:6px;font-size:12px;color:#8b949e;min-height:16px;"></div>
+    </div>
+  </div>
 </div>
 <details id="hybrid-strategy-guide" style="margin-top:10px;padding:8px 12px;background:#0d1117;border:1px solid #30363d;border-radius:8px;font-size:12.5px;color:#8b949e;">
 <summary style="cursor:pointer;color:#79c0ff;font-weight:600;user-select:none;" data-i18n="strategy.summary">🧭 专业混合检索策略与边界指南（CNIPA 官方库 × 语义 × 引文补漏）</summary>
@@ -3597,6 +3636,145 @@ async function loadPatentRemoteSyncStatus() {
 
 loadPatentSyncFolderStatus();
 loadPatentRemoteSyncStatus();
+
+let cnipaCompanionUrls = {
+    pss_advanced: 'https://pss-system.cponline.cnipa.gov.cn/conventionalSearch',
+    pss_command: 'https://pss-system.cponline.cnipa.gov.cn/commandSearch',
+    epub_search: 'https://epub.cnipa.gov.cn/'
+};
+
+function toggleCnipaCompanionPanel(forceOpen) {
+    const panel = document.getElementById('cnipa-companion-panel');
+    if (!panel) return;
+    const isHidden = panel.style.display === 'none' || panel.style.display === '';
+    const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : isHidden;
+    panel.style.display = shouldOpen ? 'block' : 'none';
+    if (shouldOpen) {
+        refreshCnipaQuery();
+    }
+}
+
+async function copyTextWithFallback(text) {
+    if (!text) return false;
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+            return true;
+        }
+    } catch (_) { /* fallback below */ }
+    try {
+        const helper = document.createElement('textarea');
+        helper.value = text;
+        helper.setAttribute('readonly', '');
+        helper.style.position = 'fixed';
+        helper.style.opacity = '0';
+        document.body.appendChild(helper);
+        helper.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(helper);
+        return ok;
+    } catch (_) {
+        return false;
+    }
+}
+
+async function refreshCnipaQuery() {
+    const statusEl = document.getElementById('cnipa-query-status');
+    const pssEl = document.getElementById('cnipa-pss-expr');
+    const cnEl = document.getElementById('cnipa-cn-expr');
+    if (!pssEl || !cnEl) return null;
+
+    if (statusEl) {
+        statusEl.style.color = '#8b949e';
+        statusEl.textContent = t('cnipa.queryBuilding');
+    }
+
+    const searchTypeEl = document.getElementById('search-type');
+    const payload = {
+        query: (document.getElementById('search-input') && document.getElementById('search-input').value || '').trim(),
+        search_type: searchTypeEl ? searchTypeEl.value : 'auto',
+        ipc: (document.getElementById('ipc-filter') && document.getElementById('ipc-filter').value || '').trim(),
+        date_from: (document.getElementById('date-from') && document.getElementById('date-from').value || '').trim(),
+        date_to: (document.getElementById('date-to') && document.getElementById('date-to').value || '').trim(),
+        country: (document.getElementById('country-filter') && document.getElementById('country-filter').value || '').trim()
+    };
+
+    try {
+        const resp = await fetch('/api/patents/cnipa-query', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const data = await resp.json();
+        if (data.status === 'ok') {
+            pssEl.value = data.pss_expression || '';
+            cnEl.value = data.cnipa_cn_expression || '';
+            if (data.urls) {
+                cnipaCompanionUrls = data.urls;
+            }
+            if (statusEl) {
+                statusEl.style.color = data.pss_expression ? '#3fb950' : '#8b949e';
+                statusEl.textContent = (data.tips && data.tips[0]) ? data.tips[0] : t('cnipa.queryReady');
+            }
+        }
+        return data;
+    } catch (err) {
+        if (statusEl) {
+            statusEl.style.color = '#f85149';
+            statusEl.textContent = '❌ ' + (err && err.message ? err.message : '请求失败');
+        }
+        return null;
+    }
+}
+
+async function copyCnipaExpr(kind) {
+    const statusEl = document.getElementById('cnipa-query-status');
+    const sourceEl = document.getElementById(kind === 'cn' ? 'cnipa-cn-expr' : 'cnipa-pss-expr');
+    const text = sourceEl ? sourceEl.value.trim() : '';
+    const copied = await copyTextWithFallback(text);
+    if (statusEl) {
+        statusEl.style.color = copied ? '#3fb950' : '#d29922';
+        statusEl.textContent = copied ? t('cnipa.copiedExpr') : t('cnipa.copyFailed');
+    }
+}
+
+async function openCnipaSite(siteKey) {
+    const statusEl = document.getElementById('cnipa-query-status');
+    await refreshCnipaQuery();
+    const pssEl = document.getElementById('cnipa-pss-expr');
+    const expr = pssEl ? pssEl.value.trim() : '';
+    if (expr) {
+        await copyTextWithFallback(expr);
+    }
+    const targetUrl = (cnipaCompanionUrls && cnipaCompanionUrls[siteKey])
+        || 'https://pss-system.cponline.cnipa.gov.cn/conventionalSearch';
+    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    if (statusEl) {
+        statusEl.style.color = '#58a6ff';
+        statusEl.textContent = expr ? t('cnipa.openedAndCopied') : t('cnipa.openedOnly');
+    }
+}
+
+function jumpToBulkImportFromCnipa() {
+    const panel = document.getElementById('patent-bulk-import-panel');
+    if (!panel) return;
+    panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    const prevBorder = panel.style.borderColor;
+    panel.style.borderColor = '#58a6ff';
+    setTimeout(() => {
+        panel.style.borderColor = prevBorder || '';
+    }, 1800);
+}
+
+async function copyCnipaServerOrigin() {
+    const statusEl = document.getElementById('cnipa-clipper-status');
+    const origin = window.location.origin;
+    const ok = await copyTextWithFallback(origin);
+    if (statusEl) {
+        statusEl.style.color = ok ? '#3fb950' : '#d29922';
+        statusEl.textContent = ok ? (t('cnipa.copiedOrigin') + origin) : t('cnipa.copyFailed');
+    }
+}
 </script>
 <script>
 if ('serviceWorker' in navigator) {
