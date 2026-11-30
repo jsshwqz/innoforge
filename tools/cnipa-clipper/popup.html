@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>创研台国知局收录助手</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      width: 360px;
+      padding: 12px;
+      background: #0d1117;
+      color: #e6edf3;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-size: 13px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid #30363d;
+    }
+    .title { font-weight: 700; font-size: 14px; color: #58a6ff; }
+    .link-cnipa { font-size: 12px; color: #79c0ff; text-decoration: none; }
+    .link-cnipa:hover { text-decoration: underline; }
+    .card {
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 10px;
+    }
+    .section-title { font-size: 12.5px; font-weight: 600; margin-bottom: 6px; color: #c9d1d9; }
+    .muted { color: #8b949e; font-size: 12px; line-height: 1.5; }
+    .preview-list {
+      max-height: 150px;
+      overflow-y: auto;
+      margin: 8px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .preview-item {
+      background: #0d1117;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 12px;
+    }
+    .preview-top { display: flex; justify-content: space-between; gap: 6px; align-items: center; }
+    .pn { color: #58a6ff; font-weight: 600; }
+    .badge { background: #21262d; color: #3fb950; padding: 1px 6px; border-radius: 999px; font-size: 11px; }
+    .item-title { color: #c9d1d9; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+    button {
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary { background: #238636; border-color: #2ea043; color: #ffffff; width: 100%; }
+    .btn-primary:hover { background: #2ea043; }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-secondary { background: #21262d; color: #c9d1d9; flex: 1; }
+    .btn-secondary:hover { background: #30363d; }
+    label { display: block; font-size: 11.5px; color: #8b949e; margin-top: 6px; margin-bottom: 3px; }
+    input {
+      width: 100%;
+      padding: 6px 8px;
+      background: #0d1117;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      color: #e6edf3;
+      font-size: 12.5px;
+    }
+    .status { margin-top: 8px; font-size: 12px; line-height: 1.5; min-height: 16px; }
+    .status.ok { color: #3fb950; }
+    .status.err { color: #f85149; }
+    .open-link { display: inline-block; margin-top: 4px; color: #58a6ff; font-size: 12px; text-decoration: none; }
+    .open-link:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <span class="title">📥 创研台国知局收录助手</span>
+    <a class="link-cnipa" href="https://pss-system.cponline.cnipa.gov.cn/conventionalSearch" target="_blank" rel="noopener noreferrer">🏛️ 打开国知局</a>
+  </div>
+
+  <div class="card">
+    <div class="section-title">当前页面检测</div>
+    <div id="detect-summary" class="muted">正在扫描当前标签页...</div>
+    <div id="preview-list" class="preview-list"></div>
+    <button id="btn-clip" class="btn-primary" type="button" disabled>📥 一键收录到本机创研台</button>
+    <div id="clip-status" class="status"></div>
+    <a id="open-innoforge-link" class="open-link" style="display:none;" target="_blank" rel="noopener noreferrer"></a>
+  </div>
+
+  <div class="card">
+    <div class="section-title">本机创研台连接配置</div>
+    <label for="cfg-server-url">服务地址</label>
+    <input id="cfg-server-url" type="text" placeholder="http://127.0.0.1:3001">
+    <label for="cfg-token">访问令牌 Token（绑定非回环端口时必填，平时可留空）</label>
+    <input id="cfg-token" type="password" placeholder="对应 INNOFORGE_ACCESS_TOKEN">
+    <label for="cfg-tag">收录自动标签</label>
+    <input id="cfg-tag" type="text" placeholder="国知局收录">
+    <div class="row">
+      <button id="btn-test-conn" class="btn-secondary" type="button">🔌 测试连接</button>
+      <button id="btn-save-cfg" class="btn-secondary" type="button">💾 保存配置</button>
+    </div>
+    <div id="cfg-status" class="status"></div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

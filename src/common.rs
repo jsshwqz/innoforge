@@ -980,6 +980,15 @@ pub fn build_router_with_token(
             "/api/patents/remote-sync/cancel",
             post(routes::api_cancel_patent_remote_sync),
         )
+        .route(
+            "/api/patents/cnipa-query",
+            post(routes::api_build_cnipa_query),
+        )
+        .route("/api/patents/clip", post(routes::api_clip_patents))
+        .route(
+            "/api/patents/cnipa-clipper.zip",
+            get(routes::api_download_cnipa_clipper_zip),
+        )
         .route("/api/backup/export", post(routes::api_backup_export))
         .route("/api/backup/check", post(routes::api_backup_check))
         // 收藏夹 API
