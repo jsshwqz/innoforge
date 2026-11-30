@@ -3,6 +3,20 @@
 
   const MAX_CLIP_ITEMS = 200;
 
+  const CNIPA_LEGAL_NOISE = new Set([
+    "同族",
+    "引证",
+    "附图",
+    "全文",
+    "权利要求",
+    "说明书",
+    "著录项目",
+    "PDF",
+    "查看",
+    "详情",
+    "下载"
+  ]);
+
   function cleanText(value) {
     if (value === null || value === undefined) return "";
     return String(value).replace(/\u00a0/g, " ").replace(/[ \t\r]+/g, " ").trim();
@@ -44,6 +58,22 @@
     const m = noDot.match(/^([A-Z]{2}\d{6,14})/);
     if (m) return m[1];
     return noDot;
+  }
+
+  function extractDistinctPatentKeys(text) {
+    const keys = new Set();
+    const raw = String(text || "");
+    const re = /(?:CN|ZL|US|EP|WO|JP|KR)\s*\d{6,14}(?:\s*[A-Z]\d?|\.[0-9X])?|\b\d{8,13}\.[0-9X]\b/gi;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      const k = canonicalPatentKey(m[0]);
+      if (k) keys.add(k);
+    }
+    return keys;
+  }
+
+  function countDistinctPatentKeys(text) {
+    return extractDistinctPatentKeys(text).size;
   }
 
   function cleanDate(raw) {
@@ -111,6 +141,12 @@
     return "";
   }
 
+  function isLegalNoise(text) {
+    const t = cleanText(text);
+    if (!t) return true;
+    return CNIPA_LEGAL_NOISE.has(t) || CNIPA_LEGAL_NOISE.has(t.toUpperCase());
+  }
+
   function assignField(target, field, value) {
     const text = field === "claims" || field === "description" || field === "abstract_text"
       ? cleanMultilineText(value)
@@ -138,6 +174,9 @@
         target.ipc_codes = Array.from(merged);
       }
       return;
+    }
+    if (field === "legal_status") {
+      if (isLegalNoise(text)) return;
     }
     if (!target[field] || text.length > target[field].length) {
       target[field] = text;
@@ -234,6 +273,137 @@
     }
   }
 
+  function elementText(el) {
+    if (!el) return "";
+    return cleanMultilineText(el.innerText !== undefined ? el.innerText : el.textContent);
+  }
+
+  function hasClass(el, name) {
+    if (!el) return false;
+    if (el.classList && typeof el.classList.contains === "function") {
+      return el.classList.contains(name);
+    }
+    const cls = typeof el.className === "string"
+      ? el.className
+      : (el.getAttribute && el.getAttribute("class")) || "";
+    return cls.split(/\s+/).includes(name);
+  }
+
+  function isCheckboxChecked(el) {
+    if (!el) return false;
+    if (el.checked === true) return true;
+    const aria = el.getAttribute && el.getAttribute("aria-checked");
+    if (aria === "true") return true;
+    if (hasClass(el, "is-checked") || hasClass(el, "ant-checkbox-checked") || hasClass(el, "checked")) {
+      return true;
+    }
+    const inner = safeQuery(el, 'input[type="checkbox"]:checked, .is-checked, .ant-checkbox-checked');
+    return Boolean(inner);
+  }
+
+  function countCheckboxesInside(el) {
+    if (!el) return 0;
+    const inputs = safeQueryAll(el, 'input[type="checkbox"]');
+    if (inputs.length > 0) return inputs.length;
+    return safeQueryAll(el, '[role="checkbox"], .el-checkbox, .ant-checkbox').length;
+  }
+
+  function findCardForCheckbox(cb) {
+    let cur = cb;
+    let best = null;
+    for (let hop = 0; hop < 8 && cur && cur.parentElement; hop += 1) {
+      const parent = cur.parentElement;
+      const tag = (parent.tagName || "").toUpperCase();
+      if (tag === "BODY" || tag === "HTML") break;
+
+      const txt = elementText(parent);
+      const distinctKeys = countDistinctPatentKeys(txt);
+      const cbCount = countCheckboxesInside(parent);
+      if (distinctKeys >= 2 || cbCount >= 2) {
+        break;
+      }
+      if (distinctKeys === 1 && txt.length >= 25) {
+        best = parent;
+      }
+      cur = parent;
+    }
+    return best;
+  }
+
+  function findCardsFromCheckboxes(doc) {
+    const rawWidgets = safeQueryAll(doc, 'input[type="checkbox"], [role="checkbox"], .el-checkbox, .ant-checkbox');
+    if (rawWidgets.length === 0) {
+      return { cards: [], selectionMode: "none" };
+    }
+
+    // 去重：避免 .el-checkbox 与内部的 input[type="checkbox"] 重复计数
+    const widgets = rawWidgets.filter((el) => !rawWidgets.some((other) => other !== el && typeof other.contains === "function" && other.contains(el) && other.tagName !== "BODY"));
+
+    const checkedCards = [];
+    const allCards = [];
+    const seenChecked = new Set();
+    const seenAll = new Set();
+
+    for (const w of widgets) {
+      const card = findCardForCheckbox(w);
+      if (!card) continue;
+      if (!seenAll.has(card)) {
+        seenAll.add(card);
+        allCards.push(card);
+      }
+      if (isCheckboxChecked(w) && !seenChecked.has(card)) {
+        seenChecked.add(card);
+        checkedCards.push(card);
+      }
+    }
+
+    if (checkedCards.length > 0) {
+      return { cards: checkedCards, selectionMode: "checked" };
+    }
+    if (allCards.length >= 2) {
+      return { cards: allCards, selectionMode: "visible" };
+    }
+    return { cards: [], selectionMode: "none" };
+  }
+
+  function extractMultipleFromRawText(rawText, pageUrl) {
+    const text = cleanMultilineText(rawText);
+    if (!text) return [];
+    const lines = text.split("\n");
+    const anchorIndices = [];
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i].trim();
+      if (/(?:公开（公告）号|公开\(公告\)号|公告号|公开号)\s*[：:]?\s*(?:CN|ZL|US|EP|WO|JP|KR)?\s*\d{6,14}/i.test(line)) {
+        anchorIndices.push(i);
+      }
+    }
+
+    if (anchorIndices.length < 2) {
+      return [];
+    }
+
+    const items = [];
+    const seen = new Set();
+    for (let idx = 0; idx < anchorIndices.length; idx += 1) {
+      const anchor = anchorIndices[idx];
+      const prevAnchor = idx > 0 ? anchorIndices[idx - 1] : -1;
+      const start = Math.max(prevAnchor + 1, anchor - 3);
+      const nextAnchor = idx + 1 < anchorIndices.length ? anchorIndices[idx + 1] : lines.length;
+      const end = idx + 1 < anchorIndices.length ? Math.max(anchor + 1, nextAnchor - 3) : lines.length;
+      const chunk = lines.slice(start, end).join("\n");
+      const parsed = extractFromLabeledText(chunk, pageUrl);
+      if (!parsed) continue;
+      const key = canonicalPatentKey(parsed.patent_number) || parsed.patent_number;
+      if (key && !seen.has(key)) {
+        seen.add(key);
+        items.push(parsed);
+      }
+      if (items.length >= MAX_CLIP_ITEMS) break;
+    }
+    return items;
+  }
+
   function extractGooglePatent(doc, pageUrl) {
     const metas = safeQueryAll(doc, "meta");
     const item = {
@@ -301,7 +471,7 @@
       item.description = cleanMultilineText(descEl.textContent).slice(0, 60000);
     }
     const legalEl = safeQuery(doc, '[itemprop="legalStatusIfi"], [itemprop="status"]');
-    if (legalEl && legalEl.textContent) {
+    if (legalEl && legalEl.textContent && !isLegalNoise(legalEl.textContent)) {
       item.legal_status = cleanText(legalEl.textContent);
     }
     for (const el of safeQueryAll(doc, '[itemprop="assigneeOriginal"], [itemprop="assigneeCurrent"]')) {
@@ -345,7 +515,7 @@
   }
 
   function extractSingleContainer(container, pageUrl) {
-    const rawText = container.innerText !== undefined ? container.innerText : container.textContent;
+    const rawText = elementText(container);
     const item = extractFromLabeledText(rawText || "", pageUrl) || {
       patent_number: "",
       application_number: "",
@@ -395,44 +565,48 @@
       };
     }
 
-    const listSelectors = [
-      ".item-content",
-      ".result-item",
-      ".patent-list-item",
-      ".patent-item",
-      "li.item",
-      '[class*="list-item"]',
-      "tbody tr"
-    ];
+    // 策略 A：通过复选框向上定位真实单条专利卡片（对 Vue/ElementUI 类名变化免疫）
+    let { cards: candidates, selectionMode } = findCardsFromCheckboxes(doc);
 
-    let candidates = [];
-    for (const sel of listSelectors) {
-      const found = safeQueryAll(doc, sel).filter((el) => {
-        const txt = cleanText(el.innerText !== undefined ? el.innerText : el.textContent);
-        return /(?:CN|ZL)\s*\d{6,14}|[A-Z]{2}\d{6,14}|\d{8,13}\.[0-9X]/i.test(txt) && txt.length >= 20;
-      });
-      if (found.length > 0) {
-        candidates = found;
-        break;
+    // 策略 B：常见列表选择器 + 单条专利号数量约束（防命中外层大容器把 10 条吞成 1 条）
+    if (candidates.length === 0) {
+      const listSelectors = [
+        ".item-content",
+        ".result-item",
+        ".patent-list-item",
+        ".patent-item",
+        "li.item",
+        '[class*="list-item"]',
+        '[class*="result"] > div',
+        '[class*="list"] > div',
+        '[class*="list"] > li',
+        ".el-card",
+        "article",
+        "tbody tr"
+      ];
+
+      for (const sel of listSelectors) {
+        const found = safeQueryAll(doc, sel).filter((el) => {
+          const txt = elementText(el);
+          return txt.length >= 25 && countDistinctPatentKeys(txt) === 1;
+        });
+        if (found.length > 0) {
+          candidates = found;
+          selectionMode = found.length >= 2 ? "visible" : "detail";
+          break;
+        }
       }
-    }
 
-    // Filter out wrapper rows that contain child candidate rows
-    if (candidates.length > 1) {
-      candidates = candidates.filter((el) => !candidates.some((other) => other !== el && typeof el.contains === "function" && el.contains(other)));
-    }
-
-    let selectionMode = "detail";
-    if (candidates.length >= 2) {
-      const checkedOnly = candidates.filter((el) => {
-        const cb = safeQuery(el, 'input[type="checkbox"]:checked, .is-checked input[type="checkbox"]');
-        return Boolean(cb);
-      });
-      if (checkedOnly.length > 0) {
-        candidates = checkedOnly;
-        selectionMode = "checked";
-      } else {
-        selectionMode = "visible";
+      if (candidates.length > 1) {
+        candidates = candidates.filter((el) => !candidates.some((other) => other !== el && typeof el.contains === "function" && el.contains(other)));
+        const checkedOnly = candidates.filter((el) => {
+          const innerChecks = safeQueryAll(el, 'input[type="checkbox"], [role="checkbox"], .el-checkbox, .ant-checkbox');
+          return innerChecks.some(isCheckboxChecked);
+        });
+        if (checkedOnly.length > 0) {
+          candidates = checkedOnly;
+          selectionMode = "checked";
+        }
       }
     }
 
@@ -447,11 +621,24 @@
       if (dedup.size >= MAX_CLIP_ITEMS) break;
     }
 
+    // 策略 C：若未命中卡片或仅 1 条，但整页正文明显含多条公开号记录，则按多条切片解析
+    if (dedup.size <= 1 && doc.body) {
+      const multi = extractMultipleFromRawText(elementText(doc.body), url);
+      if (multi.length >= 2) {
+        return {
+          patents: multi,
+          selectionMode: selectionMode === "checked" ? "checked" : "visible",
+          pageUrl: url
+        };
+      }
+    }
+
     if (dedup.size === 0 && doc.body) {
       const detail = extractSingleContainer(doc.body, url);
       if (detail) {
         const key = canonicalPatentKey(detail.patent_number) || detail.patent_number;
         if (key) dedup.set(key, detail);
+        selectionMode = "detail";
       }
     }
 
@@ -465,9 +652,12 @@
   const api = {
     normalizePatentNumber,
     canonicalPatentKey,
+    countDistinctPatentKeys,
+    isCheckboxChecked,
     cleanDate,
     splitIpcCodes,
     extractFromLabeledText,
+    extractMultipleFromRawText,
     extractPatentsFromDocument
   };
 

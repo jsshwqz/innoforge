@@ -2,31 +2,68 @@
 
 (function () {
   let detectedPatents = [];
+  let selectedIndices = new Set();
+  let currentSelectionMode = "none";
 
   function setStatus(el, text, kind) {
     el.textContent = text || "";
     el.className = `status ${kind || ""}`.trim();
   }
 
-  function renderPreview(patents, selectionMode) {
+  function refreshSelectionSummary() {
     const summaryEl = document.getElementById("detect-summary");
-    const listEl = document.getElementById("preview-list");
     const btnClip = document.getElementById("btn-clip");
-    listEl.textContent = "";
+    const total = detectedPatents.length;
+    const selectedCount = selectedIndices.size;
 
-    if (!patents || patents.length === 0) {
-      summaryEl.textContent = "当前标签页未检测到国知局/专利条目（请先打开国知局检索结果或详情页）。";
+    if (total === 0) {
       btnClip.disabled = true;
+      btnClip.textContent = "📥 一键收录到本机创研台";
       return;
     }
 
-    const modeHint = selectionMode === "checked" ? "（仅已勾选条目）" : "";
-    summaryEl.textContent = `已识别 ${patents.length} 件专利${modeHint}`;
-    btnClip.disabled = false;
+    const modeHint = currentSelectionMode === "checked" ? "（来自网页已勾选条目）" : "";
+    summaryEl.textContent = `已识别 ${total} 件，当前已选 ${selectedCount} 件${modeHint}`;
+    btnClip.disabled = selectedCount === 0;
+    btnClip.textContent = selectedCount > 0
+      ? `📥 收录已选 (${selectedCount}) 件到创研台`
+      : "请至少勾选 1 件专利";
+  }
 
-    for (const item of patents.slice(0, 12)) {
-      const box = document.createElement("div");
-      box.className = "preview-item";
+  function renderPreview(patents, selectionMode) {
+    const summaryEl = document.getElementById("detect-summary");
+    const listEl = document.getElementById("preview-list");
+    const toolbarEl = document.getElementById("sel-toolbar");
+    listEl.textContent = "";
+    currentSelectionMode = selectionMode || "none";
+    selectedIndices = new Set();
+
+    if (!patents || patents.length === 0) {
+      summaryEl.textContent = "当前标签页未检测到国知局/专利条目（请先打开国知局检索结果或详情页）。";
+      toolbarEl.classList.remove("show");
+      refreshSelectionSummary();
+      return;
+    }
+
+    toolbarEl.classList.add("show");
+    patents.forEach((item, idx) => {
+      selectedIndices.add(idx);
+
+      const row = document.createElement("label");
+      row.className = "preview-item";
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = true;
+      cb.dataset.index = String(idx);
+      cb.addEventListener("change", () => {
+        if (cb.checked) selectedIndices.add(idx);
+        else selectedIndices.delete(idx);
+        refreshSelectionSummary();
+      });
+
+      const body = document.createElement("div");
+      body.className = "preview-body";
 
       const top = document.createElement("div");
       top.className = "preview-top";
@@ -46,16 +83,27 @@
       title.className = "item-title";
       title.textContent = item.title || "(无标题)";
 
-      box.appendChild(top);
-      box.appendChild(title);
-      listEl.appendChild(box);
-    }
-    if (patents.length > 12) {
-      const more = document.createElement("div");
-      more.className = "muted";
-      more.textContent = `…… 其余 ${patents.length - 12} 件将一并收录`;
-      listEl.appendChild(more);
-    }
+      body.appendChild(top);
+      body.appendChild(title);
+      row.appendChild(cb);
+      row.appendChild(body);
+      listEl.appendChild(row);
+    });
+
+    refreshSelectionSummary();
+  }
+
+  function syncAllCheckboxes(checked) {
+    const listEl = document.getElementById("preview-list");
+    const boxes = listEl.querySelectorAll('input[type="checkbox"]');
+    selectedIndices = new Set();
+    boxes.forEach((cb) => {
+      cb.checked = checked;
+      if (checked && cb.dataset.index !== undefined) {
+        selectedIndices.add(Number(cb.dataset.index));
+      }
+    });
+    refreshSelectionSummary();
   }
 
   function readFormConfig() {
@@ -95,19 +143,51 @@
     });
   }
 
+  document.getElementById("btn-select-all").addEventListener("click", () => {
+    syncAllCheckboxes(true);
+  });
+
+  document.getElementById("btn-select-none").addEventListener("click", () => {
+    syncAllCheckboxes(false);
+  });
+
+  document.getElementById("btn-rescan").addEventListener("click", () => {
+    scanActiveTab();
+  });
+
+  document.getElementById("btn-clear-page").addEventListener("click", () => {
+    const statusEl = document.getElementById("clip-status");
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      const tab = tabs && tabs[0];
+      if (!tab || !tab.id) return;
+      chrome.tabs.sendMessage(tab.id, { type: "CLEAR_PAGE_SELECTION" }, (res) => {
+        if (chrome.runtime.lastError) {
+          setStatus(statusEl, `❌ 清除网页勾选失败：${chrome.runtime.lastError.message}`, "err");
+          return;
+        }
+        const cleared = res && typeof res.cleared === "number" ? res.cleared : 0;
+        setStatus(statusEl, cleared > 0 ? `🧹 已取消网页上 ${cleared} 条勾选` : "当前网页无已勾选专利框", "ok");
+        scanActiveTab();
+      });
+    });
+  });
+
   document.getElementById("btn-clip").addEventListener("click", () => {
     const statusEl = document.getElementById("clip-status");
     const openLink = document.getElementById("open-innoforge-link");
     const btnClip = document.getElementById("btn-clip");
     openLink.style.display = "none";
-    if (!detectedPatents.length) return;
+
+    const chosen = detectedPatents.filter((_item, idx) => selectedIndices.has(idx));
+    if (!chosen.length) return;
 
     btnClip.disabled = true;
-    setStatus(statusEl, `⏳ 正在收录 ${detectedPatents.length} 件专利...`, "");
+    setStatus(statusEl, `⏳ 正在收录已选 ${chosen.length} 件专利...`, "");
     chrome.runtime.sendMessage(
-      { type: "CLIP_PATENTS", payload: { patents: detectedPatents } },
+      { type: "CLIP_PATENTS", payload: { patents: chosen } },
       (res) => {
         btnClip.disabled = false;
+        refreshSelectionSummary();
         if (chrome.runtime.lastError) {
           setStatus(statusEl, `❌ 扩展通信失败：${chrome.runtime.lastError.message}`, "err");
           return;

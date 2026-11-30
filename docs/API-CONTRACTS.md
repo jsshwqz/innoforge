@@ -189,8 +189,8 @@
 | 157 | GET | `/api/patents/remote-sync/progress` | — | — | — | JSON（§157） | `routes::api_get_patent_remote_sync_progress` | `src/routes/patent_remote_sync.rs:1472` |
 | 158 | POST | `/api/patents/remote-sync/cancel` | — | — | — | JSON（§158） | `routes::api_cancel_patent_remote_sync` | `src/routes/patent_remote_sync.rs:1480` |
 | 159 | POST | `/api/patents/cnipa-query` | — | `CnipaQueryRequest` | — | JSON CnipaQueryResponse | `routes::api_build_cnipa_query` | `src/routes/cnipa_companion.rs:482` |
-| 160 | POST | `/api/patents/clip` | — | `ClipPatentsRequest` | — | JSON（§160） | `routes::api_clip_patents` | `src/routes/cnipa_companion.rs:579` |
-| 161 | GET | `/api/patents/cnipa-clipper.zip` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_download_cnipa_clipper_zip` | `src/routes/cnipa_companion.rs:781` |
+| 160 | POST | `/api/patents/clip` | — | `ClipPatentsRequest` | — | JSON（§160） | `routes::api_clip_patents` | `src/routes/cnipa_companion.rs:605` |
+| 161 | GET | `/api/patents/cnipa-clipper.zip` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_download_cnipa_clipper_zip` | `src/routes/cnipa_companion.rs:807` |
 | 162 | POST | `/api/backup/export` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_backup_export` | `src/routes/settings.rs:1781` |
 | 163 | POST | `/api/backup/check` | — | 任意 JSON（§163） | — | JSON（§163） | `routes::api_backup_check` | `src/routes/settings.rs:1842` |
 | 164 | GET / POST | `/api/collections` | — | POST 任意 JSON（§164） | — | JSON（§164） | `routes::api_list_collections`<br>`routes::api_create_collection` | `src/routes/collections.rs:28`<br>`src/routes/collections.rs:8` |
@@ -1554,14 +1554,14 @@
 
 ### §160 POST `/api/patents/clip`
 
-- 源码：`src/routes/cnipa_companion.rs:579`
+- 源码：`src/routes/cnipa_companion.rs:605`
 - 请求体：`ClipPatentsRequest`（字段见上文类型表）
 - 响应顶层键：`application_number`、`chunks`、`clipped_at`、`clipped_from`、`imported`、`message`、`saved`、`skipped`、`status`
 - `status` 取值：error / ok
 
 ### §161 GET `/api/patents/cnipa-clipper.zip`
 
-- 源码：`src/routes/cnipa_companion.rs:781`
+- 源码：`src/routes/cnipa_companion.rs:807`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error
 

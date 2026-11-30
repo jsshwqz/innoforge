@@ -526,6 +526,32 @@ fn infer_country_and_kind(
     (country, kind_code)
 }
 
+fn sanitize_clipped_legal_status(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let noise = [
+        "同族",
+        "引证",
+        "附图",
+        "全文",
+        "权利要求",
+        "说明书",
+        "著录项目",
+        "PDF",
+        "查看",
+        "详情",
+        "下载",
+    ];
+    let upper = trimmed.to_ascii_uppercase();
+    if noise.iter().any(|n| *n == trimmed || *n == upper) {
+        String::new()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn normalize_ipc_json(val: Option<&Value>) -> String {
     let mut codes: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -555,9 +581,9 @@ fn normalize_ipc_json(val: Option<&Value>) -> String {
     }
 
     if codes.is_empty() {
-        String::new()
+        "[]".to_string()
     } else {
-        serde_json::to_string(&codes).unwrap_or_default()
+        serde_json::to_string(&codes).unwrap_or_else(|_| "[]".to_string())
     }
 }
 
@@ -663,13 +689,13 @@ pub async fn api_clip_patents(
             country,
             kind_code,
             family_id: None,
-            legal_status: item.legal_status.trim().to_string(),
-            citations: String::new(),
-            cited_by: String::new(),
+            legal_status: sanitize_clipped_legal_status(&item.legal_status),
+            citations: "[]".to_string(),
+            cited_by: "[]".to_string(),
             source,
             raw_json,
             created_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-            images: String::new(),
+            images: "[]".to_string(),
             pdf_url: item.pdf_url.trim().to_string(),
         });
     }
@@ -979,6 +1005,10 @@ mod tests {
         assert!(stored.claims.contains("一次风管"));
         assert_eq!(stored.legal_status, "授权有效");
         assert_eq!(stored.filing_date, "2099-01-15");
+        assert_eq!(stored.images, "[]");
+        assert_eq!(sanitize_clipped_legal_status("同族"), "");
+        assert_eq!(sanitize_clipped_legal_status("PDF"), "");
+        assert_eq!(sanitize_clipped_legal_status("授权有效"), "授权有效");
 
         let tags = state.db.get_patent_tags(&saved_id).expect("tags");
         assert!(tags.contains(&"国知局收录".to_string()));
