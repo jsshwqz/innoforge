@@ -1834,10 +1834,12 @@ mod ai_settings_charset_tests {
 
     #[tokio::test]
     async fn masked_key_cannot_be_exfiltrated_across_hosts_and_newline_env_rejected() {
-        let mut cfg = AppConfig::default();
-        cfg.ai_base_url = "https://api.deepseek.com/v1".to_string();
-        cfg.ai_api_key = VALID_ASCII_KEY.to_string();
-        cfg.ai_api_key_deepseek = VALID_ASCII_KEY.to_string();
+        let cfg = AppConfig {
+            ai_base_url: "https://api.deepseek.com/v1".to_string(),
+            ai_api_key: VALID_ASCII_KEY.to_string(),
+            ai_api_key_deepseek: VALID_ASCII_KEY.to_string(),
+            ..AppConfig::default()
+        };
         let state = state_with(cfg);
 
         // 1. 攻击者尝试用 https://attacker.example/deepseek + 掩码 **** 窃取 DeepSeek 真实 Key → 400

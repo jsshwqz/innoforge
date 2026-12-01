@@ -191,8 +191,8 @@
 | 159 | POST | `/api/patents/cnipa-query` | — | `CnipaQueryRequest` | — | JSON CnipaQueryResponse | `routes::api_build_cnipa_query` | `src/routes/cnipa_companion.rs:484` |
 | 160 | POST | `/api/patents/clip` | — | `ClipPatentsRequest` | — | JSON（§160） | `routes::api_clip_patents` | `src/routes/cnipa_companion.rs:637` |
 | 161 | GET | `/api/patents/cnipa-clipper.zip` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_download_cnipa_clipper_zip` | `src/routes/cnipa_companion.rs:839` |
-| 162 | POST | `/api/backup/export` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_backup_export` | `src/routes/settings.rs:1946` |
-| 163 | POST | `/api/backup/check` | — | 任意 JSON（§163） | — | JSON（§163） | `routes::api_backup_check` | `src/routes/settings.rs:2008` |
+| 162 | POST | `/api/backup/export` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_backup_export` | `src/routes/settings.rs:1948` |
+| 163 | POST | `/api/backup/check` | — | 任意 JSON（§163） | — | JSON（§163） | `routes::api_backup_check` | `src/routes/settings.rs:2010` |
 | 164 | GET / POST | `/api/collections` | — | POST 任意 JSON（§164） | — | JSON（§164） | `routes::api_list_collections`<br>`routes::api_create_collection` | `src/routes/collections.rs:28`<br>`src/routes/collections.rs:8` |
 | 165 | DELETE | `/api/collections/:id` | `id` | — | — | JSON（§165） | `routes::api_delete_collection` | `src/routes/collections.rs:51` |
 | 166 | GET | `/api/collections/:id/patents` | `id` | — | — | JSON（§166） | `routes::api_get_collection_patents` | `src/routes/collections.rs:94` |
@@ -1568,7 +1568,7 @@
 
 ### §163 POST `/api/backup/check`
 
-- 源码：`src/routes/settings.rs:2008`
+- 源码：`src/routes/settings.rs:2010`
 - 读取的请求键：`path`
 - 响应顶层键：`message`、`schema_version`、`size_bytes`、`status`、`valid_sqlite`
 - `status` 取值：error / ok
