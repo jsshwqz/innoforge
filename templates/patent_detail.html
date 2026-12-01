@@ -179,7 +179,15 @@
         }};
     }
 
-    function escapeHtml(s) { return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+    function escapeHtml(s) {
+        if (s == null) return '';
+        return String(s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
 
     // Safe sanitize wrapper (DOMPurify may not load on some systems)
     function safeSanitize(html) {
@@ -1716,31 +1724,33 @@
                     'office_action': '审查意见'
                 };
                 const roundTypeLabel = roundTypeMap[round.round_type] || round.round_type;
+                const roundIdAttr = escapeHtml(String(round.id == null ? '' : round.id));
+                const viewDetailLabel = escapeHtml(t('oa.workflow.viewDetail') || '查看详情');
                 html += '<div class="oa-timeline-item" style="border-left: 4px solid ' + resultColor + '; padding: 12px 16px; margin-bottom: 12px; background: #f9f9f9; border-radius: 4px;">';
                 html += '<div style="display: flex; justify-content: space-between; align-items: center;">';
-                html += '<strong>' + t('oa.workflow.round', {n: round.round_number}) + ' · ' + roundTypeLabel + '</strong>';
-                html += '<span style="color: ' + resultColor + '; font-weight: bold;">' + resultText + '</span>';
+                html += '<strong>' + escapeHtml(t('oa.workflow.round', {n: round.round_number})) + ' · ' + escapeHtml(roundTypeLabel) + '</strong>';
+                html += '<span style="color: ' + resultColor + '; font-weight: bold;">' + escapeHtml(resultText) + '</span>';
                 html += '</div>';
-                if (round.oa_date) html += '<div style="margin-top: 4px; font-size: 13px; color: #666;">' + t('oa.workflow.oaDate') + ': ' + escapeHtml(round.oa_date) + '</div>';
-                if (round.response_date) html += '<div style="font-size: 13px; color: #666;">' + t('oa.workflow.responseDate') + ': ' + escapeHtml(round.response_date) + '</div>';
-                if (round.strategy_used) html += '<div style="font-size: 13px; color: #666;">' + t('oa.workflow.strategy') + ': ' + escapeHtml(round.strategy_used) + '</div>';
-                if (round.quality_score != null) html += '<div style="font-size: 13px; color: #666;">' + t('oa.workflow.qualityScore') + ': ' + round.quality_score.toFixed(1) + '</div>';
-                html += '<button class="btn-link" onclick="toggleRoundDetail(\'' + round.id + '\')" data-i18n="oa.workflow.viewDetail" style="margin-top: 8px; font-size: 13px;"></button>';
-                html += '<div id="round-detail-' + round.id + '" style="display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid #ddd;">';
+                if (round.oa_date) html += '<div style="margin-top: 4px; font-size: 13px; color: #666;">' + escapeHtml(t('oa.workflow.oaDate')) + ': ' + escapeHtml(round.oa_date) + '</div>';
+                if (round.response_date) html += '<div style="font-size: 13px; color: #666;">' + escapeHtml(t('oa.workflow.responseDate')) + ': ' + escapeHtml(round.response_date) + '</div>';
+                if (round.strategy_used) html += '<div style="font-size: 13px; color: #666;">' + escapeHtml(t('oa.workflow.strategy')) + ': ' + escapeHtml(round.strategy_used) + '</div>';
+                if (round.quality_score != null) html += '<div style="font-size: 13px; color: #666;">' + escapeHtml(t('oa.workflow.qualityScore')) + ': ' + round.quality_score.toFixed(1) + '</div>';
+                html += '<button class="btn-link" onclick="toggleRoundDetail(\'' + roundIdAttr + '\')" data-i18n="oa.workflow.viewDetail" style="margin-top: 8px; font-size: 13px;">' + viewDetailLabel + '</button>';
+                html += '<div id="round-detail-' + roundIdAttr + '" style="display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid #ddd;">';
                 if (round.oa_text) html += '<div style="margin-bottom: 8px;"><strong>OA:</strong><pre style="white-space: pre-wrap; max-height: 200px; overflow-y: auto; font-size: 13px;">' + escapeHtml(round.oa_text) + '</pre></div>';
                 if (round.response_text) html += '<div style="margin-bottom: 8px;"><strong>答复:</strong><pre style="white-space: pre-wrap; max-height: 200px; overflow-y: auto; font-size: 13px;">' + escapeHtml(round.response_text) + '</pre></div>';
-                if (round.notes) html += '<div style="margin-bottom: 8px;"><strong>' + t('oa.workflow.notes') + ':</strong> ' + escapeHtml(round.notes) + '</div>';
-                html += '<div><label>' + t('oa.workflow.result') + ':</label> <select id="result-select-' + round.id + '" onchange="updateRoundResult(\'' + round.id + '\')">';
-                html += '<option value="">' + t('oa.workflow.pending') + '</option>';
-                html += '<option value="accepted"' + (round.result === 'accepted' ? ' selected' : '') + '>' + t('oa.workflow.accepted') + '</option>';
-                html += '<option value="rejected"' + (round.result === 'rejected' ? ' selected' : '') + '>' + t('oa.workflow.rejected') + '</option>';
-                html += '<option value="partially_accepted"' + (round.result === 'partially_accepted' ? ' selected' : '') + '>' + t('oa.workflow.partial') + '</option>';
+                if (round.notes) html += '<div style="margin-bottom: 8px;"><strong>' + escapeHtml(t('oa.workflow.notes')) + ':</strong> ' + escapeHtml(round.notes) + '</div>';
+                html += '<div><label>' + escapeHtml(t('oa.workflow.result')) + ':</label> <select id="result-select-' + roundIdAttr + '" onchange="updateRoundResult(\'' + roundIdAttr + '\')">';
+                html += '<option value="">' + escapeHtml(t('oa.workflow.pending')) + '</option>';
+                html += '<option value="accepted"' + (round.result === 'accepted' ? ' selected' : '') + '>' + escapeHtml(t('oa.workflow.accepted')) + '</option>';
+                html += '<option value="rejected"' + (round.result === 'rejected' ? ' selected' : '') + '>' + escapeHtml(t('oa.workflow.rejected')) + '</option>';
+                html += '<option value="partially_accepted"' + (round.result === 'partially_accepted' ? ' selected' : '') + '>' + escapeHtml(t('oa.workflow.partial')) + '</option>';
                 html += '</select></div>';
                 html += '</div>';
                 html += '</div>';
             });
-            container.innerHTML = html;
-            if (window.applyTranslations) applyTranslations();
+            container.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ['onclick', 'onchange'] });
+            if (typeof applyI18nCommon === 'function') applyI18nCommon();
         } catch (e) {
             container.innerHTML = '<p class="muted">Error: ' + escapeHtml(e.message) + '</p>';
         }
@@ -1827,13 +1837,6 @@
             cancelBtn.addEventListener('click', onCancel);
             modal.addEventListener('click', onOverlay);
         });
-    }
-
-    function escapeHtml(text) {
-        if (!text) return '';
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
     }
 
     async function saveManualLegalStatus() {

@@ -347,9 +347,10 @@ impl SearchProvider for SerpApiProvider {
                             }
                         }
                         Err(e) => {
-                            // 旧代码此处 `if let Ok(body)` 失败即静默继续，不产生文案。
-                            println!("[ONLINE] SerpAPI body read error: {}", e);
-                            error_note = Some(format!("读取 SerpAPI 响应体失败：{}", e));
+                            // 旧代码此处 `if let Ok(body)` 失败即静默继续，不产生文案；需对报错串做密钥脱敏。
+                            let safe_err = e.to_string().replace(&self.api_key, "***");
+                            println!("[ONLINE] SerpAPI body read error: {}", safe_err);
+                            error_note = Some(format!("读取 SerpAPI 响应体失败：{}", safe_err));
                             status = AttemptStatus::Failed(FailKind::Network);
                         }
                     }

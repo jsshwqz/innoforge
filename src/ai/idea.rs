@@ -88,7 +88,7 @@ impl AiClient {
             }
 
             match self
-                .client
+                .http_client_for(&self.primary.base_url)
                 .post(format!("{}/chat/completions", self.primary.base_url))
                 .header("Authorization", format!("Bearer {}", self.primary.api_key))
                 .json(&request_body)

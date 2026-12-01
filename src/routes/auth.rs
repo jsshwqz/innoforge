@@ -19,6 +19,41 @@ use serde_json::json;
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_SCOPE: &str = "openid email https://www.googleapis.com/auth/generative-language";
+const OAUTH_STATE_TTL_SECS: u64 = 600;
+
+fn oauth_state_store(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
+    static STORE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    > = std::sync::OnceLock::new();
+    STORE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn issue_oauth_state() -> String {
+    let state = uuid::Uuid::new_v4().to_string();
+    let now = std::time::Instant::now();
+    if let Ok(mut map) = oauth_state_store().lock() {
+        map.retain(|_, exp| *exp > now);
+        map.insert(
+            state.clone(),
+            now + std::time::Duration::from_secs(OAUTH_STATE_TTL_SECS),
+        );
+    }
+    state
+}
+
+fn consume_oauth_state(state: &str) -> bool {
+    let trimmed = state.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let now = std::time::Instant::now();
+    let Ok(mut map) = oauth_state_store().lock() else {
+        return false;
+    };
+    map.retain(|_, exp| *exp > now);
+    map.remove(trimmed).is_some_and(|exp| exp > now)
+}
 /// Atomically persist Google token state before it becomes active in memory.
 ///
 /// Token values are deliberately never included in caller logs; callers log only the
@@ -391,21 +426,22 @@ pub async fn api_google_auth_url(State(s): State<AppState>) -> Json<serde_json::
         return Json(json!({"error": "请先在设置页填写 Google OAuth Client ID"}));
     }
 
+    let oauth_state = issue_oauth_state();
     let auth_url = format!(
-        "{}?client_id={}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent",
+        "{}?client_id={}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent&state={}",
         GOOGLE_AUTH_URL,
         urlencoding::encode(client_id),
         urlencoding::encode(&crate::common::oauth_callback_url(s.listen_port)),
         urlencoding::encode(GOOGLE_SCOPE),
+        urlencoding::encode(&oauth_state),
     );
 
     Json(json!({"url": auth_url, "redirect_uri": crate::common::oauth_callback_url(s.listen_port)}))
 }
 
-/// Google OAuth 回调页面：HTML 页面，JS 读取 URL query 中的 code 并 POST 到 exchange 端点
-pub async fn api_google_callback() -> (axum::http::StatusCode, &'static str) {
-    (
-        axum::http::StatusCode::OK,
+/// Google OAuth 回调页面：HTML 页面，JS 读取 URL query 中的 code 与 state 并 POST 到 exchange 端点
+pub async fn api_google_callback() -> axum::response::Html<&'static str> {
+    axum::response::Html(
         r#"<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="font-family:sans-serif;background:#0d1117;color:#c9d1d9;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;">
 <div style="text-align:center;">
 <h2>Google 认证中...</h2>
@@ -415,6 +451,7 @@ pub async fn api_google_callback() -> (axum::http::StatusCode, &'static str) {
 (function(){
   var params = new URLSearchParams(window.location.search);
   var code = params.get('code');
+  var state = params.get('state') || '';
   var err = params.get('error');
   if (err) {
     document.getElementById('status').textContent = '❌ 授权失败: ' + err;
@@ -424,14 +461,18 @@ pub async fn api_google_callback() -> (axum::http::StatusCode, &'static str) {
     document.getElementById('status').textContent = '❌ 缺少授权码';
     return;
   }
+  if (!state) {
+    document.getElementById('status').textContent = '❌ 缺少 OAuth state 防伪参数';
+    return;
+  }
   fetch('/api/auth/google/exchange', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({code: code})
+    body: JSON.stringify({code: code, state: state})
   }).then(function(r){return r.json()}).then(function(d){
     if (d.status === 'ok') {
       document.getElementById('status').innerHTML = '✅ 认证成功！Gemini API 将使用 OAuth 令牌调用。<br>此窗口可关闭。';
-      try { if (window.opener) { window.opener.postMessage('google-auth-ok', '*'); } } catch(e){}
+      try { if (window.opener) { window.opener.postMessage('google-auth-ok', window.location.origin); } } catch(e){}
     } else {
       document.getElementById('status').textContent = '❌ 认证失败: ' + (d.error || '未知错误');
     }
@@ -443,7 +484,7 @@ pub async fn api_google_callback() -> (axum::http::StatusCode, &'static str) {
     )
 }
 
-/// 交换 code → tokens（POST，前端 JS 调用）
+/// 交换 code → tokens（POST，前端 JS 调用，强制一次性 state 校验防 CSRF）
 pub async fn api_google_exchange_handler(
     State(s): State<AppState>,
     body: String,
@@ -452,6 +493,13 @@ pub async fn api_google_exchange_handler(
         Ok(v) => v,
         Err(_) => return Json(json!({"error": "无效的 JSON 请求体"})),
     };
+    let state = match req["state"].as_str() {
+        Some(st) if !st.trim().is_empty() => st.trim(),
+        _ => return Json(json!({"error": "缺少 OAuth state 参数"})),
+    };
+    if !consume_oauth_state(state) {
+        return Json(json!({"error": "OAuth state 无效或已过期，请重新发起授权"}));
+    }
     let code = match req["code"].as_str() {
         Some(c) => c.to_string(),
         None => return Json(json!({"error": "缺少授权码"})),
@@ -792,6 +840,18 @@ mod tests {
             db.get_setting("google_auth_mode")
                 .expect("authentication mode should be readable"),
             Some("oauth".to_string())
+        );
+    }
+
+    #[test]
+    fn oauth_state_is_required_and_single_use() {
+        assert!(!super::consume_oauth_state(""));
+        assert!(!super::consume_oauth_state("non-existent-state"));
+        let st = super::issue_oauth_state();
+        assert!(super::consume_oauth_state(&st));
+        assert!(
+            !super::consume_oauth_state(&st),
+            "OAuth state must be single-use"
         );
     }
 }

@@ -291,7 +291,10 @@ pub async fn api_enrich_patent(
                 }
             }
         }
-        Err(e) => println!("[ENRICH] Request error: {}", e),
+        Err(e) => {
+            let safe_err = e.to_string().replace(api_key.as_str(), "***");
+            println!("[ENRICH] Request error: {}", safe_err);
+        }
     }
     Json(json!({"status":"error","message":"Failed to fetch patent details"}))
 }
@@ -1100,8 +1103,9 @@ async fn fetch_patent(num: &str, source: &str) -> anyhow::Result<Patent> {
 }
 
 async fn fetch_epo(client: &reqwest::Client, num: &str) -> anyhow::Result<Patent> {
+    let encoded = urlencoding::encode(num);
     let url = format!(
-        "https://ops.epo.org/3.2/rest-services/published-data/publication/epodoc/{num}/biblio"
+        "https://ops.epo.org/3.2/rest-services/published-data/publication/epodoc/{encoded}/biblio"
     );
     let raw = client
         .get(&url)

@@ -651,7 +651,15 @@
     }
 
     // ── Helpers ──
-    function escapeHtml(s) { return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+    function escapeHtml(s) {
+        if (s == null) return '';
+        return String(s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
     // SSE 载荷解码：后端 OA 链路三个流统一 JSON 编码（保单行、留换行）。
     // 兼容旧载荷（不以引号开头）与历史 \n 字面量（答复书流旧编码），失败回退原文。
     function sseDecode(d) {
@@ -1655,11 +1663,11 @@
         div.id = 'claim-simulator-panel';
         div.style.cssText = 'margin-top:20px;padding:16px;border:1px solid #30363d;border-radius:8px;background:#0d1117;';
         var originalClaims = patent ? (patent.content || '') : '';
-        var html = '<h3 style="color:#58a6ff;">🔧 ' + (t('oa.claimSim.title') || '权利要求修改模拟器') + '</h3>';
+        var html = '<h3 style="color:#58a6ff;">🔧 ' + escapeHtml(t('oa.claimSim.title') || '权利要求修改模拟器') + '</h3>';
         html += '<div style="display:flex;gap:16px;margin:12px 0;flex-wrap:wrap;">';
-        html += '<div style="flex:1;min-width:400px;"><label style="color:#8b949e;font-size:13px;">' + (t('oa.claimSim.original') || '原始权利要求') + '</label>';
-        html += '<textarea id="claim-sim-original" style="width:100%;height:200px;margin-top:4px;background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px;font-size:13px;font-family:Consolas,monospace;resize:vertical;" placeholder="粘贴原始权利要求...">' + escapeHtml(originalClaims.substring(0, 5000)) + '</textarea></div>';
-        html += '<div style="flex:1;min-width:400px;"><label style="color:#8b949e;font-size:13px;">' + (t('oa.claimSim.modified') || '修改后权利要求') + '</label>';
+        html += '<div style="flex:1;min-width:400px;"><label style="color:#8b949e;font-size:13px;">' + escapeHtml(t('oa.claimSim.original') || '原始权利要求') + '</label>';
+        html += '<textarea id="claim-sim-original" style="width:100%;height:200px;margin-top:4px;background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px;font-size:13px;font-family:Consolas,monospace;resize:vertical;" placeholder="粘贴原始权利要求..."></textarea></div>';
+        html += '<div style="flex:1;min-width:400px;"><label style="color:#8b949e;font-size:13px;">' + escapeHtml(t('oa.claimSim.modified') || '修改后权利要求') + '</label>';
         html += '<textarea id="claim-sim-modified" style="width:100%;height:200px;margin-top:4px;background:#161b22;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:8px;font-size:13px;font-family:Consolas,monospace;resize:vertical;" placeholder="输入修改后的权利要求..."></textarea></div>';
         html += '</div>';
         var refsText = '';
@@ -1669,11 +1677,17 @@
                 refsText += '### 对比文件' + (i+1) + '\n' + refs[i].content + '\n\n';
             }
         }
-        html += '<input type="hidden" id="claim-sim-refs" value="' + escapeHtml(refsText) + '">';
-        html += '<input type="hidden" id="claim-sim-oa" value="' + escapeHtml(oa ? (oa.content || '') : '') + '">';
-        html += '<button onclick="runClaimSimulation()" id="btn-claim-sim-run" style="background:#238636;color:#fff;border:none;border-radius:8px;padding:10px 24px;cursor:pointer;font-size:14px;font-weight:600;margin-top:8px;">' + (t('oa.claimSim.simulate') || '模拟审查') + '</button>';
+        html += '<input type="hidden" id="claim-sim-refs">';
+        html += '<input type="hidden" id="claim-sim-oa">';
+        html += '<button onclick="runClaimSimulation()" id="btn-claim-sim-run" style="background:#238636;color:#fff;border:none;border-radius:8px;padding:10px 24px;cursor:pointer;font-size:14px;font-weight:600;margin-top:8px;">' + escapeHtml(t('oa.claimSim.simulate') || '模拟审查') + '</button>';
         html += '<div id="claim-sim-result" style="margin-top:12px;"></div>';
-        div.innerHTML = html;
+        div.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ['onclick'] });
+        var origEl = div.querySelector('#claim-sim-original');
+        if (origEl) origEl.value = originalClaims.substring(0, 5000);
+        var refsEl = div.querySelector('#claim-sim-refs');
+        if (refsEl) refsEl.value = refsText;
+        var oaEl = div.querySelector('#claim-sim-oa');
+        if (oaEl) oaEl.value = oa ? (oa.content || '') : '';
         result.appendChild(div);
     }
 
@@ -1821,7 +1835,7 @@
             if (data.suggestions) {
                 html += '<div style="margin-bottom:12px;padding:10px 14px;border:1px solid #3fb950;border-radius:6px;background:#0d1c0d;"><strong style="color:#3fb950;">💡 ' + (t('oa.quality.suggestions') || '改进建议') + '</strong><div style="font-size:13px;line-height:1.6;color:#c9d1d9;margin-top:6px;">' + DOMPurify.sanitize(renderMarkdown(data.suggestions)) + '</div></div>';
             }
-            div.innerHTML = html;
+            div.innerHTML = DOMPurify.sanitize(html, { USE_PROFILES: { html: true, svg: true, svgFilters: false } });
             result.appendChild(div);
         } catch(e) {
             alert((t('oa.quality.scoreError') || '评分失败') + ': ' + e.message);
@@ -1851,7 +1865,7 @@
             var p = point(i, r);
             svg += '<line x1="' + cx + '" y1="' + cy + '" x2="' + p[0] + '" y2="' + p[1] + '" stroke="#30363d" stroke-width="1"/>';
             var lp = point(i, r + 18);
-            svg += '<text x="' + lp[0] + '" y="' + lp[1] + '" text-anchor="middle" dominant-baseline="middle" fill="#8b949e" font-size="10">' + labels[i] + '</text>';
+            svg += '<text x="' + lp[0] + '" y="' + lp[1] + '" text-anchor="middle" dominant-baseline="middle" fill="#8b949e" font-size="10">' + escapeHtml(labels[i]) + '</text>';
         }
         // 数据多边形
         var dpts = [];
@@ -4348,16 +4362,9 @@
     }
 
     // ========== OA 讨论历史管理 ==========
-    function escapeHtml(str) {
-        if (!str) return '';
-        var div = document.createElement('div');
-        div.appendChild(document.createTextNode(String(str)));
-        return div.innerHTML;
-    }
-
-    // HTML 属性上下文转义：在 escapeHtml 基础上额外转义双引号，防止属性逃逸注入
+    // HTML 属性上下文转义：复用顶部统一 escapeHtml（含单双引号）
     function escapeAttr(str) {
-        return escapeHtml(String(str == null ? '' : str)).replace(/"/g, '&quot;');
+        return escapeHtml(String(str == null ? '' : str));
     }
 
     async function loadOADiscussionHistory() {
@@ -5913,16 +5920,28 @@
         return new Promise((resolve) => {
             const overlay = document.createElement('div');
             overlay.className = 'confirm-modal-overlay';
-            overlay.innerHTML = '<div class="confirm-modal">' +
-                '<p>' + message.replace(/\n/g, '<br>') + '</p>' +
-                '<div class="modal-btns">' +
-                '<button class="btn-modal-cancel">取消</button>' +
-                '<button class="btn-modal-ok">确认</button>' +
-                '</div></div>';
+            const modal = document.createElement('div');
+            modal.className = 'confirm-modal';
+            const p = document.createElement('p');
+            String(message || '').split('\n').forEach((line, idx) => {
+                if (idx > 0) p.appendChild(document.createElement('br'));
+                p.appendChild(document.createTextNode(line));
+            });
+            const btns = document.createElement('div');
+            btns.className = 'modal-btns';
+            const cancelBtn = document.createElement('button');
+            cancelBtn.className = 'btn-modal-cancel';
+            cancelBtn.textContent = '取消';
+            const okBtn = document.createElement('button');
+            okBtn.className = 'btn-modal-ok';
+            okBtn.textContent = '确认';
+            btns.appendChild(cancelBtn);
+            btns.appendChild(okBtn);
+            modal.appendChild(p);
+            modal.appendChild(btns);
+            overlay.appendChild(modal);
             document.body.appendChild(overlay);
             overlay.classList.add('show');
-            const cancelBtn = overlay.querySelector('.btn-modal-cancel');
-            const okBtn = overlay.querySelector('.btn-modal-ok');
             function cleanup(val) {
                 overlay.classList.remove('show');
                 document.body.removeChild(overlay);
@@ -5938,18 +5957,30 @@
         return new Promise((resolve) => {
             const overlay = document.createElement('div');
             overlay.className = 'confirm-modal-overlay';
-            overlay.innerHTML = '<div class="confirm-modal">' +
-                '<h3>' + title + '</h3>' +
-                '<input type="date" class="date-modal-input" value="' + defaultDate + '">' +
-                '<div class="modal-btns">' +
-                '<button class="btn-modal-cancel">取消</button>' +
-                '<button class="btn-modal-ok">确认</button>' +
-                '</div></div>';
+            const modal = document.createElement('div');
+            modal.className = 'confirm-modal';
+            const h3 = document.createElement('h3');
+            h3.textContent = String(title || '');
+            const dateInput = document.createElement('input');
+            dateInput.type = 'date';
+            dateInput.className = 'date-modal-input';
+            dateInput.value = String(defaultDate || '');
+            const btns = document.createElement('div');
+            btns.className = 'modal-btns';
+            const cancelBtn = document.createElement('button');
+            cancelBtn.className = 'btn-modal-cancel';
+            cancelBtn.textContent = '取消';
+            const okBtn = document.createElement('button');
+            okBtn.className = 'btn-modal-ok';
+            okBtn.textContent = '确认';
+            btns.appendChild(cancelBtn);
+            btns.appendChild(okBtn);
+            modal.appendChild(h3);
+            modal.appendChild(dateInput);
+            modal.appendChild(btns);
+            overlay.appendChild(modal);
             document.body.appendChild(overlay);
             overlay.classList.add('show');
-            const dateInput = overlay.querySelector('.date-modal-input');
-            const cancelBtn = overlay.querySelector('.btn-modal-cancel');
-            const okBtn = overlay.querySelector('.btn-modal-ok');
             function cleanup(val) {
                 overlay.classList.remove('show');
                 document.body.removeChild(overlay);

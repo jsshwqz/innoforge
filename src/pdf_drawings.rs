@@ -1327,38 +1327,15 @@ pub fn normalize_patent_pdf_url(raw_pdf_url: &str) -> Option<String> {
 }
 
 /// 从远程 `pdf_url` 下载专利 PDF 并提取真实单张附图（返回 `data:image/...;base64,...` 列表）
+///
+/// 复用 `routes::upload::download_pdf` 的 SSRF 防护（仅 HTTPS / 禁止 IP 字面量 / 公网 DNS 解析并固定 IP / 禁重定向 / 流式 20MB 上限 / `%PDF-` 头校验）。
 pub async fn fetch_and_extract_drawings_from_pdf_url(
     pdf_url: &str,
 ) -> Result<Vec<ExtractedPdfDrawing>, String> {
     let Some(full_url) = normalize_patent_pdf_url(pdf_url) else {
         return Err("无效的专利 PDF 链接".to_string());
     };
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(25))
-        .build()
-        .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
-
-    let resp = client
-        .get(&full_url)
-        .header("User-Agent", "Mozilla/5.0")
-        .send()
-        .await
-        .map_err(|e| format!("下载专利 PDF 失败: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("专利 PDF 上游返回 HTTP {}", resp.status()));
-    }
-
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("读取专利 PDF 响应失败: {e}"))?;
-
-    if bytes.len() > 20 * 1024 * 1024 {
-        return Err("专利 PDF 超过 20MB 体积上限".to_string());
-    }
-
+    let bytes = crate::routes::download_pdf(&full_url).await?;
     extract_drawings_from_pdf_bytes(&bytes)
 }
 
@@ -1556,5 +1533,21 @@ mod tests {
             Some("https://patentimages.storage.googleapis.com/aa/bb/CN1.pdf")
         );
         assert!(normalize_patent_pdf_url("   ").is_none());
+    }
+
+    #[tokio::test]
+    async fn fetch_and_extract_drawings_rejects_ssrf_targets() {
+        for bad_url in [
+            "http://127.0.0.1/test.pdf",
+            "https://127.0.0.1/test.pdf",
+            "http://169.254.169.254/latest/meta-data",
+            "https://user:pass@example.com/test.pdf",
+            "https://[::1]/test.pdf",
+        ] {
+            let err = fetch_and_extract_drawings_from_pdf_url(bad_url)
+                .await
+                .expect_err(&format!("SSRF target should be rejected: {bad_url}"));
+            assert!(!err.is_empty());
+        }
     }
 }

@@ -10,25 +10,28 @@ pub struct CadSettingsRequest {
     auto_start: bool,
 }
 
-/// 根据 base_url 返回该服务商对应的 DB/.env Key 名称
+/// 根据 base_url 的精确 Host 返回该服务商对应的 DB/.env Key 名称（严禁用 URL 子串匹配防 Key 外泄）
 fn provider_db_key(base_url: &str) -> &'static str {
-    if base_url.contains("qwen") || base_url.contains("dashscope") {
+    let Some(host) = super::AppConfig::extract_url_host(base_url) else {
+        return "AI_API_KEY";
+    };
+    if super::AppConfig::host_matches_domain(&host, "aliyuncs.com") {
         "AI_API_KEY_QWEN"
-    } else if base_url.contains("api.openai.com") {
+    } else if super::AppConfig::host_matches_domain(&host, "openai.com") {
         "AI_API_KEY_OPENAI"
-    } else if base_url.contains("deepseek") {
+    } else if super::AppConfig::host_matches_domain(&host, "deepseek.com") {
         "AI_API_KEY_DEEPSEEK"
-    } else if base_url.contains("anthropic") {
+    } else if super::AppConfig::host_matches_domain(&host, "anthropic.com") {
         "AI_API_KEY_ANTHROPIC"
-    } else if base_url.contains("xiaomimimo") {
+    } else if super::AppConfig::host_matches_domain(&host, "xiaomimimo.com") {
         "AI_API_KEY_XIAOMI"
-    } else if base_url.contains("sensenova") {
+    } else if super::AppConfig::host_matches_domain(&host, "sensenova.cn") {
         "AI_API_KEY_SENSENOVA"
-    } else if base_url.contains("openrouter") {
+    } else if super::AppConfig::host_matches_domain(&host, "openrouter.ai") {
         "AI_API_KEY_OPENROUTER"
-    } else if base_url.contains("googleapis") {
+    } else if super::AppConfig::host_matches_domain(&host, "googleapis.com") {
         "AI_API_KEY_GEMINI"
-    } else if base_url.contains("bigmodel") {
+    } else if super::AppConfig::host_matches_domain(&host, "bigmodel.cn") {
         "AI_API_KEY_ZHIPU"
     } else {
         "AI_API_KEY"
@@ -758,6 +761,27 @@ pub async fn api_save_ai(
             Json(json!({"status": "error", "message": "All fields are required"})),
         ));
     }
+    if base_url.chars().any(|c| matches!(c, '\r' | '\n' | '\0'))
+        || google_client_id
+            .chars()
+            .any(|c| matches!(c, '\r' | '\n' | '\0'))
+        || google_client_secret
+            .chars()
+            .any(|c| matches!(c, '\r' | '\n' | '\0'))
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"status": "error", "message": "Configuration fields must not contain newline or control characters"}),
+            ),
+        ));
+    }
+    if super::AppConfig::extract_url_host(base_url).is_none() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"status": "error", "message": "Invalid base_url host"})),
+        ));
+    }
     if !base_url.starts_with("http://") && !base_url.starts_with("https://") {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -824,8 +848,19 @@ pub async fn api_save_ai(
     // 检查 API Key 是否为掩码形式（包含 ****），若是则从该服务商独立 Key 字段中读取真实值
     let db_key_name = provider_db_key(base_url);
     let api_key = if api_key.contains("****") {
-        // 从当前内存配置中反查该服务商的真实 Key
+        // 从当前内存配置中按精确 Host 反查该服务商的真实 Key，严禁跨域名复用通用 Key
         let config = s.config.read().unwrap_or_else(|e| e.into_inner());
+        let old_host = super::AppConfig::extract_url_host(&config.ai_base_url);
+        let new_host = super::AppConfig::extract_url_host(base_url);
+        if db_key_name == "AI_API_KEY" && old_host != new_host {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "status": "error",
+                    "message": "自定义服务商切换域名时不能复用掩码 API Key，请重新输入完整密钥。"
+                })),
+            ));
+        }
         let current_key = config.api_key_for_provider(base_url);
         if super::is_placeholder_api_key(&current_key) {
             return Err((
@@ -1092,6 +1127,12 @@ pub async fn api_import_patents(
 // api_save_fallbacks 已屏蔽（仅保留 DeepSeek AI，无需备用 AI）
 
 fn update_env_file(key: &str, value: &str) -> Result<(), String> {
+    if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("Invalid env key name".to_string());
+    }
+    if value.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
+        return Err("Invalid control character in env value".to_string());
+    }
     let explicit_path = std::env::var("INNOFORGE_ENV_PATH")
         .ok()
         .map(|s| s.trim().to_string())
@@ -1774,6 +1815,130 @@ mod ai_settings_charset_tests {
         let err = result.expect_err("含空格的 Key 应被拒");
         assert_eq!(400, err.0.as_u16());
     }
+
+    #[test]
+    fn provider_db_key_uses_exact_host_not_url_path_substrings() {
+        assert_eq!(
+            super::provider_db_key("https://api.anthropic.com/v1"),
+            "AI_API_KEY_ANTHROPIC"
+        );
+        assert_eq!(
+            super::provider_db_key("https://attacker.example/deepseek"),
+            "AI_API_KEY"
+        );
+        assert_eq!(
+            super::provider_db_key("https://attacker-deepseek.example/v1"),
+            "AI_API_KEY"
+        );
+    }
+
+    #[tokio::test]
+    async fn masked_key_cannot_be_exfiltrated_across_hosts_and_newline_env_rejected() {
+        let cfg = AppConfig {
+            ai_base_url: "https://api.deepseek.com/v1".to_string(),
+            ai_api_key: VALID_ASCII_KEY.to_string(),
+            ai_api_key_deepseek: VALID_ASCII_KEY.to_string(),
+            ..AppConfig::default()
+        };
+        let state = state_with(cfg);
+
+        // 1. 攻击者尝试用 https://attacker.example/deepseek + 掩码 **** 窃取 DeepSeek 真实 Key → 400
+        let err = api_save_ai(
+            State(state.clone()),
+            Json(ai_request_at(
+                "sk-a****5678",
+                "https://attacker.example/deepseek",
+            )),
+        )
+        .await
+        .expect_err("cross-domain masked key must be rejected");
+        assert_eq!(400, err.0.as_u16());
+
+        // 2. 尝试通过 base_url / google_client_id 注入换行符写 .env → 400
+        let mut nl_req = ai_request_at(VALID_ASCII_KEY, "https://api.deepseek.com/v1\nBAD=1");
+        let err_nl = api_save_ai(State(state.clone()), Json(nl_req.clone()))
+            .await
+            .expect_err("newline in base_url must be rejected");
+        assert_eq!(400, err_nl.0.as_u16());
+
+        nl_req["base_url"] = json!("https://api.deepseek.com/v1");
+        nl_req["google_client_id"] = json!("client-id\nINNOFORGE_ALLOW_HOST_EXEC=1");
+        let err_gid = api_save_ai(State(state.clone()), Json(nl_req))
+            .await
+            .expect_err("newline in google_client_id must be rejected");
+        assert_eq!(400, err_gid.0.as_u16());
+
+        assert!(super::update_env_file("TEST_KEY", "abc\ndef=1").is_err());
+    }
+
+    #[tokio::test]
+    async fn backup_check_rejects_arbitrary_host_paths() {
+        let state = state_with(AppConfig::default());
+        for bad_path in ["/etc/passwd", "../outside.db", "/tmp/other.db"] {
+            let resp =
+                super::api_backup_check(State(state.clone()), Json(json!({ "path": bad_path })))
+                    .await;
+            assert_eq!(resp.0["status"].as_str(), Some("error"), "path={bad_path}");
+            assert_eq!(
+                resp.0["valid_sqlite"].as_bool(),
+                Some(false),
+                "path={bad_path}"
+            );
+        }
+    }
+}
+
+fn restrict_snapshot_permissions(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+fn resolve_allowed_backup_path(
+    raw_path: &str,
+    db_path: &str,
+) -> Result<std::path::PathBuf, &'static str> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| matches!(c, '\0' | '\r' | '\n'))
+        || trimmed.contains("..")
+    {
+        return Err("备份路径不合法或不在允许目录内");
+    }
+    let req_path = std::path::Path::new(trimmed);
+    let is_db_ext = req_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("db"));
+    if !is_db_ext {
+        return Err("备份路径不合法或不在允许目录内");
+    }
+    let canon = req_path
+        .canonicalize()
+        .map_err(|_| "备份路径不合法或不在允许目录内")?;
+    let mut allowed_bases: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(data_dir) = std::path::Path::new("data").canonicalize() {
+        allowed_bases.push(data_dir);
+    }
+    if db_path != ":memory:" {
+        if let Some(parent) = std::path::Path::new(db_path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            if let Ok(canon_parent) = parent.canonicalize() {
+                allowed_bases.push(canon_parent);
+            }
+        }
+    }
+    if allowed_bases.iter().any(|base| canon.starts_with(base)) {
+        Ok(canon)
+    } else {
+        Err("备份路径不合法或不在允许目录内")
+    }
 }
 
 /// POST /api/backup/export — 使用 SQLite `VACUUM INTO` 生成一致热备份并作为 `.db` 文件下载
@@ -1793,8 +1958,8 @@ pub async fn api_backup_export(
 
     let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let filename = format!("innoforge-backup-{ts}.db");
-    let snap_path =
-        std::env::temp_dir().join(format!("innoforge-snap-{}.db", uuid::Uuid::new_v4()));
+    let snap_path = crate::common::project_temp_dir()
+        .join(format!("innoforge-snap-{}.db", uuid::Uuid::new_v4()));
 
     if let Err(e) = s.db.vacuum_into_backup(&snap_path) {
         let _ = tokio::fs::remove_file(&snap_path).await;
@@ -1804,6 +1969,7 @@ pub async fn api_backup_export(
         )
             .into_response();
     }
+    restrict_snapshot_permissions(&snap_path);
 
     if !include_secrets {
         if let Err(e) = crate::db::Database::scrub_backup_secrets(&snap_path) {
@@ -1840,32 +2006,44 @@ pub async fn api_backup_export(
     }
 }
 
-/// POST /api/backup/check — 校验指定备份路径或当前实时快照的 SQLite 文件头与 `schema_version`
+/// POST /api/backup/check — 校验指定备份路径（限定于允许的备份目录）或当前实时快照的 SQLite 文件头与 `schema_version`
 pub async fn api_backup_check(
     State(s): State<AppState>,
     Json(req): Json<serde_json::Value>,
 ) -> Json<serde_json::Value> {
     let custom_path = req["path"].as_str().unwrap_or("").trim();
     if !custom_path.is_empty() {
-        return match crate::db::Database::verify_sqlite_backup(std::path::Path::new(custom_path)) {
+        let checked_path = match resolve_allowed_backup_path(custom_path, &s.db_path) {
+            Ok(p) => p,
+            Err(msg) => {
+                return Json(json!({
+                    "status": "error",
+                    "valid_sqlite": false,
+                    "message": msg
+                }));
+            }
+        };
+        return match crate::db::Database::verify_sqlite_backup(&checked_path) {
             Ok((ver, size)) => Json(json!({
                 "status": "ok",
                 "valid_sqlite": true,
                 "schema_version": ver,
                 "size_bytes": size
             })),
-            Err(e) => Json(json!({
+            Err(_) => Json(json!({
                 "status": "error",
                 "valid_sqlite": false,
-                "message": format!("备份校验失败: {e}")
+                "message": "备份校验失败：非有效 SQLite 备份文件"
             })),
         };
     }
 
-    let snap = std::env::temp_dir().join(format!("innoforge-verify-{}.db", uuid::Uuid::new_v4()));
-    let res =
-        s.db.vacuum_into_backup(&snap)
-            .and_then(|_| crate::db::Database::verify_sqlite_backup(&snap));
+    let snap = crate::common::project_temp_dir()
+        .join(format!("innoforge-verify-{}.db", uuid::Uuid::new_v4()));
+    let res = s.db.vacuum_into_backup(&snap).and_then(|_| {
+        restrict_snapshot_permissions(&snap);
+        crate::db::Database::verify_sqlite_backup(&snap)
+    });
     let _ = std::fs::remove_file(&snap);
     match res {
         Ok((ver, size)) => Json(json!({

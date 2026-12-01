@@ -49,13 +49,13 @@ fn is_text_ext(ext: &str) -> bool {
     matches!(ext, "md" | "txt" | "csv" | "json" | "html")
 }
 
-/// 剥掉路径分隔符和控制字符，保留 CJK
+/// 剥掉路径分隔符、引号、分号与控制字符，保留 CJK
 fn sanitize_filename_component(raw: &str) -> String {
     raw.chars()
         .filter(|c| {
             // 保留：字母、数字、CJK、常见标点
-            // 剥掉：路径分隔符 / \ 、控制字符、null
-            !matches!(c, '/' | '\\' | '\0' | '\n' | '\r' | '\t') && !c.is_control()
+            // 剥掉：路径分隔符 / \ 、Header 参数分隔符 " ; 、控制字符、null
+            !matches!(c, '/' | '\\' | '"' | ';' | '\0' | '\n' | '\r' | '\t') && !c.is_control()
         })
         .collect::<String>()
         .trim()
@@ -100,11 +100,12 @@ fn days_to_ymd(days: i64) -> (i64, i64, i64) {
     (year, m, d)
 }
 
-/// ASCII 回退文件名：非 ASCII 字符替换为 _
+/// ASCII 回退文件名：非 ASCII 与可能破坏 Content-Disposition 的字符替换为 _
 fn ascii_fallback(name: &str) -> String {
     name.chars()
         .map(|c| {
-            if c.is_ascii() && !c.is_control() {
+            if c.is_ascii() && !c.is_control() && !matches!(c, '"' | ';' | '\\' | '/' | '\r' | '\n')
+            {
                 c
             } else {
                 '_'

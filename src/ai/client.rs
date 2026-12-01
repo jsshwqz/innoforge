@@ -100,7 +100,9 @@ pub struct AiUsageInfo {
 /// AI client with automatic failover across multiple providers.
 #[derive(Clone)]
 pub struct AiClient {
-    pub(super) client: Client,
+    /// 与主通道匹配的 HTTP 客户端（本地走 `.no_proxy()`，云端走系统代理）
+    pub(super) local_client: Client,
+    pub(super) cloud_client: Client,
     pub(super) primary: AiProvider,
     pub(super) fallbacks: Vec<AiProvider>,
     /// Provider mode: HTTP (default) or Gemini CLI subprocess
@@ -422,24 +424,28 @@ pub(crate) fn normalize_model_for_provider(base_url: &str, model: &str) -> Strin
 /// 判断是否为本机 AI 端点（Ollama / 本机网关）。
 /// 仅本机端点启用 `.no_proxy()` 以防系统代理劫持 localhost；
 /// 云端端点（如 Google Gemini、OpenAI、OpenRouter）尊重系统/环境变量代理。
-fn is_local_ai_host(base_url: &str) -> bool {
+pub(super) fn is_local_ai_host(base_url: &str) -> bool {
     let lower = base_url.to_ascii_lowercase();
     lower.contains("://localhost") || lower.contains("://127.0.0.1") || lower.contains("://[::1]")
 }
 
-pub(super) fn build_ai_http_client(base_url: &str, timeout: Duration, pooled: bool) -> Client {
+fn build_http_client_with_proxy(no_proxy: bool, timeout: Duration, pooled: bool) -> Client {
     let mut builder = Client::builder().timeout(timeout);
     if pooled {
         builder = builder
             .pool_max_idle_per_host(2)
             .pool_idle_timeout(Duration::from_secs(90));
     }
-    if is_local_ai_host(base_url) {
+    if no_proxy {
         builder = builder.no_proxy();
     }
     builder
         // issue #55 同族：兜底禁止静默退回无超时客户端，builder 失败属进程级故障（TLS 后端初始化）。
         .expect_or_build()
+}
+
+pub(super) fn build_ai_http_client(base_url: &str, timeout: Duration, pooled: bool) -> Client {
+    build_http_client_with_proxy(is_local_ai_host(base_url), timeout, pooled)
 }
 
 trait ClientBuilderExt {
@@ -455,6 +461,24 @@ impl ClientBuilderExt for reqwest::ClientBuilder {
 }
 
 impl AiClient {
+    pub(super) fn http_client_for(&self, base_url: &str) -> &Client {
+        if is_local_ai_host(base_url) {
+            &self.local_client
+        } else {
+            &self.cloud_client
+        }
+    }
+
+    pub(super) fn same_provider_host(a: &str, b: &str) -> bool {
+        let host_a = reqwest::Url::parse(a.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()));
+        let host_b = reqwest::Url::parse(b.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()));
+        matches!((host_a, host_b), (Some(ha), Some(hb)) if ha == hb)
+    }
+
     fn apply_model_override(provider: &AiProvider, model_override: Option<&str>) -> AiProvider {
         if let Some(model) = model_override {
             let m = normalize_model_for_provider(&provider.base_url, model);
@@ -472,7 +496,8 @@ impl AiClient {
         let normalized_model = normalize_model_for_provider(base_url, model);
         let timeout = Duration::from_secs(provider_http_timeout_secs());
         Self {
-            client: build_ai_http_client(base_url, timeout, false),
+            local_client: build_http_client_with_proxy(true, timeout, false),
+            cloud_client: build_http_client_with_proxy(false, timeout, false),
             primary: AiProvider {
                 name: "primary".to_string(),
                 base_url: base_url.to_string(),
@@ -513,7 +538,8 @@ impl AiClient {
     pub fn clone_with_timeout(&self, timeout: Duration) -> Self {
         let mut new = self.clone();
         new.timeout = timeout;
-        new.client = build_ai_http_client(&self.primary.base_url, timeout, true);
+        new.local_client = build_http_client_with_proxy(true, timeout, true);
+        new.cloud_client = build_http_client_with_proxy(false, timeout, true);
         new
     }
 
@@ -736,7 +762,7 @@ impl AiClient {
                 msg_count
             );
             match self
-                .client
+                .http_client_for(&provider.base_url)
                 .post(&req_url)
                 .header("Authorization", format!("Bearer {}", provider.api_key))
                 .json(request_body)
@@ -933,7 +959,7 @@ impl AiClient {
             }
 
             match self
-                .client
+                .http_client_for(&provider.base_url)
                 .post(&req_url)
                 .header("x-api-key", &provider.api_key)
                 .header("anthropic-version", "2023-06-01")
@@ -990,6 +1016,12 @@ impl AiClient {
                     }
 
                     let raw_text = resp.text().await?;
+                    // 记录 Anthropic Token 用量供成本追踪与预算熔断使用
+                    if let Some(usage) = extract_usage(&raw_text) {
+                        let _ = self.last_usage.write().map(|mut w| {
+                            *w = Some(usage);
+                        });
+                    }
                     // Anthropic response: { "content": [{"type": "text", "text": "..."}] }
                     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_text) {
                         if let Some(content_arr) = val["content"].as_array() {
@@ -1185,12 +1217,200 @@ impl AiClient {
         }
     }
 
+    /// 将 OpenAI 兼容 JSON body 转换为 Anthropic `/messages` 请求体（支持多模态图文）。
+    fn convert_body_to_anthropic(
+        provider: &AiProvider,
+        body: &serde_json::Value,
+    ) -> serde_json::Value {
+        let mut system_parts = Vec::new();
+        let mut out_messages = Vec::new();
+
+        if let Some(msgs) = body.get("messages").and_then(|v| v.as_array()) {
+            for msg in msgs {
+                let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("user");
+                if role == "system" {
+                    if let Some(s) = msg.get("content").and_then(|v| v.as_str()) {
+                        if !s.is_empty() {
+                            system_parts.push(s.to_string());
+                        }
+                    }
+                    continue;
+                }
+                let mapped_content = if let Some(s) = msg.get("content").and_then(|v| v.as_str()) {
+                    serde_json::Value::String(s.to_string())
+                } else if let Some(parts) = msg.get("content").and_then(|v| v.as_array()) {
+                    let mut blocks = Vec::new();
+                    for part in parts {
+                        let ptype = part.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        if ptype == "text" {
+                            if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+                                blocks.push(serde_json::json!({ "type": "text", "text": t }));
+                            }
+                        } else if ptype == "image_url" {
+                            let url = part
+                                .pointer("/image_url/url")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if let Some(rest) = url.strip_prefix("data:") {
+                                if let Some((meta, data)) = rest.split_once(";base64,") {
+                                    blocks.push(serde_json::json!({
+                                        "type": "image",
+                                        "source": {
+                                            "type": "base64",
+                                            "media_type": meta,
+                                            "data": data,
+                                        }
+                                    }));
+                                    continue;
+                                }
+                            }
+                            if !url.is_empty() {
+                                blocks.push(serde_json::json!({
+                                    "type": "image",
+                                    "source": { "type": "url", "url": url }
+                                }));
+                            }
+                        }
+                    }
+                    serde_json::Value::Array(blocks)
+                } else {
+                    serde_json::Value::String(String::new())
+                };
+                out_messages.push(serde_json::json!({
+                    "role": if role == "assistant" { "assistant" } else { "user" },
+                    "content": mapped_content,
+                }));
+            }
+        }
+
+        let max_tokens = body
+            .get("max_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(8192);
+        let mut out = serde_json::json!({
+            "model": provider.model,
+            "max_tokens": max_tokens,
+            "messages": out_messages,
+        });
+        if let Some(temp) = body.get("temperature").and_then(|v| v.as_f64()) {
+            out["temperature"] = serde_json::json!(temp);
+        }
+        if !system_parts.is_empty() {
+            out["system"] = serde_json::json!(system_parts.join("\n"));
+        }
+        out
+    }
+
+    async fn try_provider_body_anthropic(
+        &self,
+        provider: &AiProvider,
+        body: &serde_json::Value,
+    ) -> Result<String> {
+        let req_body = Self::convert_body_to_anthropic(provider, body);
+        let req_url = format!("{}/messages", provider.base_url.trim_end_matches('/'));
+        let max_retries = PROVIDER_MAX_RETRIES;
+        let mut last_err = None;
+        for attempt in 0..max_retries {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            match self
+                .http_client_for(&provider.base_url)
+                .post(&req_url)
+                .header("x-api-key", &provider.api_key)
+                .header("anthropic-version", "2023-06-01")
+                .json(&req_body)
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.as_u16() == 429 {
+                        let raw = resp.text().await.unwrap_or_default();
+                        if attempt < max_retries - 1 {
+                            tokio::time::sleep(Duration::from_secs(2u64.pow(attempt as u32 + 1)))
+                                .await;
+                            last_err = Some(anyhow::anyhow!("Anthropic 频率限制"));
+                            continue;
+                        }
+                        return Err(anyhow::anyhow!(
+                            "Anthropic 频率限制: {}",
+                            safe_truncate(&raw, 200)
+                        ));
+                    }
+                    if status.as_u16() == 401 || status.as_u16() == 403 {
+                        let raw = resp.text().await.unwrap_or_default();
+                        return Err(anyhow::anyhow!(
+                            "Anthropic API Key 无效: {}",
+                            safe_truncate(&raw, 200)
+                        ));
+                    }
+                    let raw_text = resp.text().await?;
+                    if !status.is_success() {
+                        if crate::error::error_kind(status.as_u16()).should_retry()
+                            && attempt < max_retries - 1
+                        {
+                            last_err = Some(anyhow::anyhow!(
+                                "Anthropic HTTP {}: {}",
+                                status.as_u16(),
+                                safe_truncate(&raw_text, 200)
+                            ));
+                            continue;
+                        }
+                        return Err(anyhow::anyhow!(
+                            "Anthropic HTTP {}: {}",
+                            status.as_u16(),
+                            safe_truncate(&raw_text, 300)
+                        ));
+                    }
+                    if let Some(usage) = extract_usage(&raw_text) {
+                        let _ = self.last_usage.write().map(|mut w| {
+                            *w = Some(usage);
+                        });
+                    }
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_text) {
+                        if let Some(content_arr) = val["content"].as_array() {
+                            let mut text = String::new();
+                            for block in content_arr {
+                                if block["type"].as_str() == Some("text") {
+                                    if let Some(t) = block["text"].as_str() {
+                                        text.push_str(t);
+                                    }
+                                }
+                            }
+                            if !text.is_empty() {
+                                return Ok(text);
+                            }
+                        }
+                        if let Some(err) = val["error"]["message"].as_str() {
+                            return Err(anyhow::anyhow!("Anthropic: {}", err));
+                        }
+                    }
+                    return Err(anyhow::anyhow!(
+                        "Anthropic 响应解析失败: {}",
+                        safe_truncate(&raw_text, 300)
+                    ));
+                }
+                Err(e) => {
+                    last_err = Some(anyhow::anyhow!("Anthropic 请求失败: {}", e));
+                    if attempt < max_retries - 1 {
+                        continue;
+                    }
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Anthropic provider failed")))
+    }
+
     /// Try a single provider with a raw JSON body (for multimodal etc.)
     async fn try_provider_with_body(
         &self,
         provider: &AiProvider,
         body: &serde_json::Value,
     ) -> Result<String> {
+        if provider.base_url.to_ascii_lowercase().contains("anthropic") {
+            return self.try_provider_body_anthropic(provider, body).await;
+        }
         let req_body = Self::prepare_provider_json_body(provider, body);
         let max_retries = PROVIDER_MAX_RETRIES;
         let mut last_err = None;
@@ -1199,7 +1419,7 @@ impl AiClient {
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
             match self
-                .client
+                .http_client_for(&provider.base_url)
                 .post(format!(
                     "{}/chat/completions",
                     provider.base_url.trim_end_matches('/')
@@ -1282,6 +1502,13 @@ impl AiClient {
                             *w = Some(usage);
                         });
                     }
+                    if !status.is_success() && (status.as_u16() == 400 || status.as_u16() == 404) {
+                        return Err(anyhow::anyhow!(
+                            "HTTP {} {}",
+                            status.as_u16(),
+                            safe_truncate(&raw_text, 200)
+                        ));
+                    }
                     if crate::error::error_kind(status.as_u16()).should_retry() {
                         if attempt < max_retries - 1 {
                             last_err = Some(anyhow::anyhow!("Server error {}", status));
@@ -1290,14 +1517,18 @@ impl AiClient {
                         return Err(anyhow::anyhow!(
                             "HTTP {} {}",
                             status.as_u16(),
-                            if content.is_empty() {
-                                "上游服务繁忙"
-                            } else {
-                                content.as_str()
-                            }
+                            safe_truncate(&raw_text, 200)
                         ));
                     }
-                    if content.starts_with("AI 错误") {
+                    if !status.is_success() {
+                        return Err(anyhow::anyhow!(
+                            "HTTP {} {}",
+                            status.as_u16(),
+                            safe_truncate(&raw_text, 200)
+                        ));
+                    }
+                    if content.starts_with("AI 错误") || content.starts_with("AI 响应解析失败")
+                    {
                         if attempt < max_retries - 1 {
                             last_err = Some(anyhow::anyhow!("{}", content));
                             continue;
@@ -1557,7 +1788,11 @@ impl AiClient {
 
         let mut last_err = anyhow::anyhow!("All providers failed");
         for fallback in &self.fallbacks {
-            let fb = Self::apply_model_override(fallback, model_override);
+            let fb = if Self::same_provider_host(&self.primary.base_url, &fallback.base_url) {
+                Self::apply_model_override(fallback, model_override)
+            } else {
+                fallback.clone()
+            };
             if Self::is_in_quota_cooldown(&fb) {
                 tracing::debug!("[failover] skipping {} (in quota cooldown)", fb.name);
                 continue;
@@ -1836,5 +2071,157 @@ mod tests {
         assert!(AiClient::is_in_quota_cooldown(&p));
         AiClient::clear_quota_cooldown(&p);
         assert!(!AiClient::is_in_quota_cooldown(&p));
+    }
+
+    async fn spawn_mock_http_server(
+        responses: Vec<(u16, String)>,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let addr = listener.local_addr().expect("mock addr");
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            for (status, body) in responses {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&buf)).into_owned();
+                    let _ = tx.send(req);
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                }
+            }
+        });
+        (addr, rx)
+    }
+
+    #[tokio::test]
+    async fn anthropic_provider_records_last_usage() {
+        let body = serde_json::json!({
+            "content": [{"type": "text", "text": "anthropic ok"}],
+            "usage": {"input_tokens": 123, "output_tokens": 45}
+        })
+        .to_string();
+        let (addr, _rx) = spawn_mock_http_server(vec![(200, body)]).await;
+        let provider = super::AiProvider {
+            name: "anthropic".into(),
+            base_url: format!("http://127.0.0.1:{}/anthropic/v1", addr.port()),
+            api_key: "sk-ant-test".into(),
+            model: "claude-sonnet-4".into(),
+        };
+        let client = AiClient::with_config(&provider.base_url, &provider.api_key, &provider.model);
+        let msgs = vec![super::Message {
+            role: "user".into(),
+            content: "hi".into(),
+        }];
+        let out = client
+            .try_provider_anthropic(&provider, &msgs, 0.2)
+            .await
+            .expect("anthropic response");
+        assert_eq!(out, "anthropic ok");
+        let usage = client.take_last_usage().expect("usage should be recorded");
+        assert_eq!(usage.input_tokens, 123);
+        assert_eq!(usage.output_tokens, 45);
+    }
+
+    #[tokio::test]
+    async fn try_provider_with_body_fails_on_400_and_triggers_fallback() {
+        let (bad_addr, _rx1) =
+            spawn_mock_http_server(vec![(400, "non-json bad request".into())]).await;
+        let ok_body = serde_json::json!({
+            "choices": [{"message": {"content": "fallback ok"}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+        })
+        .to_string();
+        let (ok_addr, _rx2) = spawn_mock_http_server(vec![(200, ok_body)]).await;
+
+        let mut client = AiClient::with_config(
+            &format!("http://127.0.0.1:{}/v1", bad_addr.port()),
+            "k1",
+            "primary-model",
+        );
+        client.add_fallback(
+            &format!("http://127.0.0.1:{}/v1", ok_addr.port()),
+            "k2",
+            "fallback-model",
+            "backup",
+        );
+
+        let body = serde_json::json!({
+            "model": "primary-model",
+            "messages": [{"role": "user", "content": "hello"}]
+        });
+        let out = client
+            .send_json_body_inner(body)
+            .await
+            .expect("400 on primary must fail over to fallback");
+        assert_eq!(out, "fallback ok");
+    }
+
+    #[tokio::test]
+    async fn send_chat_inner_with_model_does_not_leak_override_to_other_host() {
+        let (bad_addr, _rx1) =
+            spawn_mock_http_server(vec![(404, r#"{"error":{"message":"not found"}}"#.into())])
+                .await;
+        let ok_body = serde_json::json!({
+            "choices": [{"message": {"content": "cross host ok"}}]
+        })
+        .to_string();
+        let (ok_addr, mut ok_rx) = spawn_mock_http_server(vec![(200, ok_body)]).await;
+
+        let mut client = AiClient::with_config(
+            &format!("http://127.0.0.1:{}/v1", bad_addr.port()),
+            "k1",
+            "deepseek-chat",
+        );
+        // Use `localhost` (different host string from `127.0.0.1`) to model cross-provider fallback.
+        client.add_fallback(
+            &format!("http://localhost:{}/v1", ok_addr.port()),
+            "k2",
+            "fallback-own-model",
+            "other-provider",
+        );
+        let msgs = vec![super::Message {
+            role: "user".into(),
+            content: "test".into(),
+        }];
+        let out = client
+            .send_chat_inner_with_model(msgs, 0.2, Some("deepseek-reasoner"))
+            .await
+            .expect("fallback should succeed");
+        assert_eq!(out, "cross host ok");
+        let captured = ok_rx.recv().await.expect("captured request");
+        assert!(
+            captured.contains("fallback-own-model"),
+            "fallback must keep its own model, got req: {captured}"
+        );
+        assert!(
+            !captured.contains("deepseek-reasoner"),
+            "primary model_override leaked to fallback: {captured}"
+        );
+    }
+
+    #[test]
+    fn provider_host_and_proxy_isolation_helpers_work() {
+        assert!(AiClient::same_provider_host(
+            "https://api.deepseek.com/v1",
+            "https://api.deepseek.com/beta"
+        ));
+        assert!(!AiClient::same_provider_host(
+            "https://api.deepseek.com/v1",
+            "https://api.openai.com/v1"
+        ));
+        assert!(super::is_local_ai_host("http://127.0.0.1:11434/v1"));
+        assert!(!super::is_local_ai_host("https://openrouter.ai/api/v1"));
     }
 }
