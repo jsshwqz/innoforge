@@ -14,7 +14,21 @@
     if (!window.InnoForgeExtractor || typeof window.InnoForgeExtractor.extractPatentsFromDocument !== "function") {
       return { patents: [], selectionMode: "none", pageUrl: window.location.href };
     }
-    return window.InnoForgeExtractor.extractPatentsFromDocument(document, window.location.href);
+    const res = window.InnoForgeExtractor.extractPatentsFromDocument(document, window.location.href);
+    if (
+      res &&
+      Array.isArray(res.patents) &&
+      res.patents.length === 1 &&
+      res.selectionMode === "detail" &&
+      (!res.patents[0].images || res.patents[0].images.length === 0) &&
+      typeof window.InnoForgeExtractor.collectDrawingImages === "function"
+    ) {
+      const imgs = window.InnoForgeExtractor.collectDrawingImages(document);
+      if (imgs && imgs.length > 0) {
+        res.patents[0].images = imgs;
+      }
+    }
+    return res;
   }
 
   function createShadowUi() {
@@ -180,7 +194,7 @@
 
   function clearPageSelections() {
     const ext = window.InnoForgeExtractor;
-    if (!ext || typeof ext.isCheckboxChecked !== "function" || typeof ext.countDistinctPatentKeys !== "function") {
+    if (!ext || typeof ext.isCheckboxChecked !== "function" || typeof ext.isSinglePatentCardText !== "function" || typeof ext.isMultiPatentContainerText !== "function") {
       return 0;
     }
     const rawWidgets = Array.from(
@@ -200,9 +214,8 @@
         const p = cur.parentElement;
         if (p.tagName === "BODY" || p.tagName === "HTML") break;
         const txt = p.innerText || p.textContent || "";
-        const keys = ext.countDistinctPatentKeys(txt);
-        if (keys >= 2) break;
-        if (keys === 1 && txt.length >= 25) {
+        if (ext.isMultiPatentContainerText(txt)) break;
+        if (ext.isSinglePatentCardText(txt) && txt.length >= 25) {
           isPatentRow = true;
           break;
         }

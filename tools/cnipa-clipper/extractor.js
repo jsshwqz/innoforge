@@ -2,6 +2,8 @@
   "use strict";
 
   const MAX_CLIP_ITEMS = 200;
+  const MAX_DRAWING_IMAGES = 12;
+  const MAX_DATA_URL_LEN = 450000;
 
   const CNIPA_LEGAL_NOISE = new Set([
     "同族",
@@ -60,20 +62,56 @@
     return noDot;
   }
 
-  function extractDistinctPatentKeys(text) {
-    const keys = new Set();
+  // 区分「公开（公告）号」（通常带尾缀字母且数字 6-11 位）与「申请号」（通常 12-13 位且可能含校验点），
+  // 避免同一张国知局卡片同时显示公开号+申请号时被误判为「多条容器」。
+  function extractDistinctPubNumbers(text) {
+    const pubs = new Set();
     const raw = String(text || "");
-    const re = /(?:CN|ZL|US|EP|WO|JP|KR)\s*\d{6,14}(?:\s*[A-Z]\d?|\.[0-9X])?|\b\d{8,13}\.[0-9X]\b/gi;
+    const re = /(?:CN|ZL|US|EP|WO|JP|KR)\s*\d{6,11}\s*[A-Z]\d?\b/gi;
     let m;
     while ((m = re.exec(raw)) !== null) {
       const k = canonicalPatentKey(m[0]);
-      if (k) keys.add(k);
+      if (k) pubs.add(k);
+    }
+    return pubs;
+  }
+
+  function extractDistinctAppNumbers(text) {
+    const apps = new Set();
+    const raw = String(text || "");
+    const re = /(?:CN|ZL)?\s*(?:19|20)\d{10}(?:\.[0-9X])?|\b\d{12,13}\.[0-9X]\b/gi;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      const digits = m[0].replace(/^(?:CN|ZL)/i, "").replace(/[^0-9]/g, "");
+      if (digits.length >= 12) {
+        apps.add(digits.slice(0, 12));
+      }
+    }
+    return apps;
+  }
+
+  function extractDistinctPatentKeys(text) {
+    const keys = new Set(extractDistinctPubNumbers(text));
+    for (const app of extractDistinctAppNumbers(text)) {
+      keys.add(app);
     }
     return keys;
   }
 
   function countDistinctPatentKeys(text) {
     return extractDistinctPatentKeys(text).size;
+  }
+
+  function isSinglePatentCardText(text) {
+    const pubs = extractDistinctPubNumbers(text);
+    const apps = extractDistinctAppNumbers(text);
+    return (pubs.size >= 1 || apps.size >= 1) && pubs.size <= 1 && apps.size <= 1;
+  }
+
+  function isMultiPatentContainerText(text) {
+    const pubs = extractDistinctPubNumbers(text);
+    const apps = extractDistinctAppNumbers(text);
+    return pubs.size >= 2 || apps.size >= 2;
   }
 
   function cleanDate(raw) {
@@ -200,6 +238,7 @@
       grant_date: "",
       ipc_codes: [],
       legal_status: "",
+      images: [],
       source_url: cleanText(pageUrl),
       source: pageUrl && pageUrl.includes("patents.google.com") ? "google_patents_clipper" : "cnipa_clipper"
     };
@@ -232,13 +271,13 @@
       const nextStart = i + 1 < matches.length ? matches[i + 1].labelStart : text.length;
       let val = text.slice(cur.start, nextStart).trim();
       if (cur.field !== "claims" && cur.field !== "description" && cur.field !== "abstract_text") {
-        val = val.split(/\n/)[0].trim();
+        val = val.split(/\n/).map((s) => s.trim()).find(Boolean) || "";
       }
       assignField(item, cur.field, val);
     }
 
     if (!item.patent_number) {
-      const pnMatch = text.match(/\b((?:CN|ZL|US|EP|WO|JP|KR)\s*\d{6,14}\s*[A-Z]?\d?)\b/i);
+      const pnMatch = text.match(/\b((?:CN|ZL|US|EP|WO|JP|KR)\s*\d{6,11}\s*[A-Z]\d?)\b/i);
       if (pnMatch && pnMatch[1]) {
         item.patent_number = normalizePatentNumber(pnMatch[1]);
       }
@@ -317,12 +356,11 @@
       if (tag === "BODY" || tag === "HTML") break;
 
       const txt = elementText(parent);
-      const distinctKeys = countDistinctPatentKeys(txt);
       const cbCount = countCheckboxesInside(parent);
-      if (distinctKeys >= 2 || cbCount >= 2) {
+      if (isMultiPatentContainerText(txt) || cbCount >= 2) {
         break;
       }
-      if (distinctKeys === 1 && txt.length >= 25) {
+      if (isSinglePatentCardText(txt) && txt.length >= 25) {
         best = parent;
       }
       cur = parent;
@@ -336,7 +374,6 @@
       return { cards: [], selectionMode: "none" };
     }
 
-    // 去重：避免 .el-checkbox 与内部的 input[type="checkbox"] 重复计数
     const widgets = rawWidgets.filter((el) => !rawWidgets.some((other) => other !== el && typeof other.contains === "function" && other.contains(el) && other.tagName !== "BODY"));
 
     const checkedCards = [];
@@ -371,11 +408,26 @@
     if (!text) return [];
     const lines = text.split("\n");
     const anchorIndices = [];
+    const pubLabelOnlyRe = /^(?:公开（公告）号|公开\(公告\)号|公告号|公开号|公布号)\s*[：:]?\s*$/;
+    const sameLinePubRe = /(?:公开（公告）号|公开\(公告\)号|公告号|公开号|公布号)\s*[：:]?\s*(?:CN|ZL|US|EP|WO|JP|KR)\s*\d{6,11}/i;
+    const standalonePubRe = /^(?:CN|ZL|US|EP|WO|JP|KR)\s*\d{6,11}\s*[A-Z]\d?$/i;
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i].trim();
-      if (/(?:公开（公告）号|公开\(公告\)号|公告号|公开号)\s*[：:]?\s*(?:CN|ZL|US|EP|WO|JP|KR)?\s*\d{6,14}/i.test(line)) {
+      if (sameLinePubRe.test(line)) {
         anchorIndices.push(i);
+        continue;
+      }
+      if (pubLabelOnlyRe.test(line)) {
+        // 兼容「公开（公告）号：」后换行才放专利号的排版
+        for (let k = i + 1; k <= Math.min(i + 2, lines.length - 1); k += 1) {
+          const nextLine = lines[k].trim();
+          if (!nextLine) continue;
+          if (standalonePubRe.test(nextLine)) {
+            anchorIndices.push(i);
+          }
+          break;
+        }
       }
     }
 
@@ -388,9 +440,15 @@
     for (let idx = 0; idx < anchorIndices.length; idx += 1) {
       const anchor = anchorIndices[idx];
       const prevAnchor = idx > 0 ? anchorIndices[idx - 1] : -1;
-      const start = Math.max(prevAnchor + 1, anchor - 3);
+      const minStart = prevAnchor >= 0
+        ? (pubLabelOnlyRe.test(lines[prevAnchor].trim()) ? prevAnchor + 2 : prevAnchor + 1)
+        : 0;
+      const start = Math.max(minStart, anchor - 3);
       const nextAnchor = idx + 1 < anchorIndices.length ? anchorIndices[idx + 1] : lines.length;
-      const end = idx + 1 < anchorIndices.length ? Math.max(anchor + 1, nextAnchor - 3) : lines.length;
+      const minEnd = pubLabelOnlyRe.test(lines[anchor].trim()) ? anchor + 2 : anchor + 1;
+      const end = idx + 1 < anchorIndices.length
+        ? Math.min(nextAnchor, Math.max(minEnd, nextAnchor - 2))
+        : lines.length;
       const chunk = lines.slice(start, end).join("\n");
       const parsed = extractFromLabeledText(chunk, pageUrl);
       if (!parsed) continue;
@@ -420,6 +478,7 @@
       grant_date: "",
       ipc_codes: [],
       legal_status: "",
+      images: [],
       source_url: cleanText(pageUrl),
       source: "google_patents_clipper"
     };
@@ -514,6 +573,44 @@
     }
   }
 
+  function collectDrawingImages(doc) {
+    if (!doc || typeof doc.createElement !== "function") return [];
+    const imgs = safeQueryAll(doc, "img");
+    if (imgs.length === 0) return [];
+    const skipPattern = /(logo|icon|avatar|qrcode|captcha|verify|banner|header|footer|loading|spinner)/i;
+    const seen = new Set();
+    const collected = [];
+
+    for (const img of imgs) {
+      if (collected.length >= MAX_DRAWING_IMAGES) break;
+      if (!img.complete || (img.naturalWidth || 0) < 120 || (img.naturalHeight || 0) < 120) continue;
+      const metaHint = `${img.src || ""} ${img.alt || ""} ${img.className || ""}`;
+      if (skipPattern.test(metaHint)) continue;
+      const srcKey = cleanText(img.currentSrc || img.src || "");
+      if (!srcKey || seen.has(srcKey)) continue;
+
+      try {
+        const canvas = doc.createElement("canvas");
+        const w = img.naturalWidth;
+        const h = img.naturalHeight;
+        const scale = w > 1200 ? 1200 / w : 1;
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        const ctx = canvas.getContext && canvas.getContext("2d");
+        if (!ctx) continue;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+        if (dataUrl && dataUrl.startsWith("data:image/") && dataUrl.length <= MAX_DATA_URL_LEN) {
+          seen.add(srcKey);
+          collected.push(dataUrl);
+        }
+      } catch (_) {
+        // 跨域未开放 CORS 的图片跳过，不中断收录
+      }
+    }
+    return collected;
+  }
+
   function extractSingleContainer(container, pageUrl) {
     const rawText = elementText(container);
     const item = extractFromLabeledText(rawText || "", pageUrl) || {
@@ -530,11 +627,29 @@
       grant_date: "",
       ipc_codes: [],
       legal_status: "",
+      images: [],
       source_url: cleanText(pageUrl),
       source: "cnipa_clipper"
     };
 
     extractStructuredPairs(container, item);
+
+    if (!item.claims) {
+      for (const el of safeQueryAll(container, '[class*="claim"], [id*="claim"]')) {
+        const txt = elementText(el);
+        if (txt.length >= 20 && txt.length > item.claims.length) {
+          item.claims = txt.slice(0, 60000);
+        }
+      }
+    }
+    if (!item.description) {
+      for (const el of safeQueryAll(container, '[class*="desc"], [id*="desc"], [class*="fulltext"], [class*="specification"]')) {
+        const txt = elementText(el);
+        if (txt.length >= 40 && txt.length > item.description.length) {
+          item.description = txt.slice(0, 60000);
+        }
+      }
+    }
 
     const titleNode = safeQuery(container, ".item-title, .patent-title, .title, h1, h2, h3, a[title]");
     if (titleNode) {
@@ -565,10 +680,10 @@
       };
     }
 
-    // 策略 A：通过复选框向上定位真实单条专利卡片（对 Vue/ElementUI 类名变化免疫）
+    // 策略 A：通过复选框向上定位真实单条专利卡片（公开号/申请号分列计，不误杀双号单卡）
     let { cards: candidates, selectionMode } = findCardsFromCheckboxes(doc);
 
-    // 策略 B：常见列表选择器 + 单条专利号数量约束（防命中外层大容器把 10 条吞成 1 条）
+    // 策略 B：常见列表选择器 + 单条卡片约束
     if (candidates.length === 0) {
       const listSelectors = [
         ".item-content",
@@ -588,7 +703,7 @@
       for (const sel of listSelectors) {
         const found = safeQueryAll(doc, sel).filter((el) => {
           const txt = elementText(el);
-          return txt.length >= 25 && countDistinctPatentKeys(txt) === 1;
+          return txt.length >= 25 && isSinglePatentCardText(txt);
         });
         if (found.length > 0) {
           candidates = found;
@@ -621,13 +736,13 @@
       if (dedup.size >= MAX_CLIP_ITEMS) break;
     }
 
-    // 策略 C：若未命中卡片或仅 1 条，但整页正文明显含多条公开号记录，则按多条切片解析
-    if (dedup.size <= 1 && doc.body) {
+    // 策略 C：若未命中卡片或仅 1 条且非明确勾选单条，检查整页正文是否含多条公开号记录
+    if (dedup.size <= 1 && selectionMode !== "checked" && doc.body) {
       const multi = extractMultipleFromRawText(elementText(doc.body), url);
       if (multi.length >= 2) {
         return {
           patents: multi,
-          selectionMode: selectionMode === "checked" ? "checked" : "visible",
+          selectionMode: "visible",
           pageUrl: url
         };
       }
@@ -652,10 +767,15 @@
   const api = {
     normalizePatentNumber,
     canonicalPatentKey,
+    extractDistinctPubNumbers,
+    extractDistinctAppNumbers,
     countDistinctPatentKeys,
+    isSinglePatentCardText,
+    isMultiPatentContainerText,
     isCheckboxChecked,
     cleanDate,
     splitIpcCodes,
+    collectDrawingImages,
     extractFromLabeledText,
     extractMultipleFromRawText,
     extractPatentsFromDocument

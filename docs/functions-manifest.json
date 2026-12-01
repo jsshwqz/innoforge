@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-30T01:11:33.834Z",
+  "generatedAt": "2026-12-01T14:51:44.051Z",
   "pages": {
     "ai.html": {
       "references": [
@@ -617,7 +617,8 @@
         "toggleCollect",
         "toggleRoundDetail",
         "updateRoundResult",
-        "uploadCompare"
+        "uploadCompare",
+        "uploadDetailFullTextFile"
       ],
       "definitions": [
         "addTag",
@@ -667,6 +668,7 @@
         "onOk",
         "onOverlay",
         "onUploadCompareFilesSelected",
+        "openCnipaForFullText",
         "openOriginalPatentPdf",
         "polishDetailMeta",
         "removeTag",
@@ -688,6 +690,7 @@
         "sendChat",
         "sendPatentChatCore",
         "setLoadFullButtons",
+        "showLoadFullHint",
         "showOaRoundModal",
         "showPatentError",
         "showPatentExportButton",
@@ -697,10 +700,12 @@
         "syncManualLegalStatusSelect",
         "toggleCollect",
         "toggleRoundDetail",
+        "triggerDetailFullTextUpload",
         "updateOriginalPdfButton",
         "updatePatentLoadMore",
         "updateRoundResult",
-        "uploadCompare"
+        "uploadCompare",
+        "uploadDetailFullTextFile"
       ]
     },
     "search.html": {
