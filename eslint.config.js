@@ -88,6 +88,7 @@ module.exports = [
     },
     rules: {
       "no-redeclare": ["error", { builtinGlobals: true }],
+      "no-dupe-keys": "error",
       "no-var": "off",
       "no-const-assign": "error",
       "no-undef": "warn",

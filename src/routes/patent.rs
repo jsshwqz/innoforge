@@ -1296,6 +1296,16 @@ pub async fn api_patent_pdf(
             .replace('<', "&lt;")
             .replace('>', "&gt;")
             .replace('"', "&quot;")
+            .replace('\'', "&#x27;")
+    };
+
+    let safe_pdf_url = {
+        let trimmed = patent.pdf_url.trim();
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            Some(esc(trimmed))
+        } else {
+            None
+        }
     };
 
     let desc_html = if patent.description.is_empty() {
@@ -1313,15 +1323,14 @@ pub async fn api_patent_pdf(
         let imgs: Vec<String> = serde_json::from_str(&patent.images).unwrap_or_default();
         if imgs.is_empty() {
             // No image URLs available — embed PDF directly via iframe (browser renders first page)
-            if !patent.pdf_url.is_empty() {
+            if let Some(ref pdf) = safe_pdf_url {
                 format!(
                     "<h2>附图</h2>\n\
                      <div style='text-align:center;margin:20px 0;'>\
                      <embed src='{pdf}' type='application/pdf' width='100%' height='700px'>\
                      <p style='color:#666;font-size:12px;margin-top:8px;'>\
-                     <a href='{pdf}' target='_blank'>📥 下载完整 PDF 文件</a></p>\
-                     </div>",
-                    pdf = patent.pdf_url
+                     <a href='{pdf}' target='_blank' rel='noopener noreferrer'>📥 下载完整 PDF 文件</a></p>\
+                     </div>"
                 )
             } else {
                 String::new()
@@ -1329,24 +1338,27 @@ pub async fn api_patent_pdf(
         } else {
             let mut html = String::from("<h2>附图</h2>\n");
             for (i, url) in imgs.iter().enumerate() {
-                let proxy_url = format!("/api/patent/image-proxy?url={}", urlencoding::encode(url));
+                let img_src = if url.trim().starts_with("data:image/") {
+                    esc(url.trim())
+                } else {
+                    format!("/api/patent/image-proxy?url={}", urlencoding::encode(url))
+                };
                 html.push_str(&format!(
                     "<div style='text-align:center;margin:20px 0;page-break-inside:avoid;'>\
                      <img src='{}' alt='图 {}' style='max-width:100%;max-height:700px;'>\
                      <p style='color:#666;font-size:12px;'>图 {}</p></div>\n",
-                    proxy_url,
+                    img_src,
                     i + 1,
                     i + 1
                 ));
             }
             // Also add PDF download link if available
-            if !patent.pdf_url.is_empty() {
+            if let Some(ref pdf) = safe_pdf_url {
                 html.push_str(&format!(
                     "<div style='text-align:center;margin:20px 0;'>\
                      <p style='color:#666;font-size:12px;'>\
-                     <a href='{pdf}' target='_blank'>📥 下载完整 PDF 文件</a></p>\
-                     </div>",
-                    pdf = patent.pdf_url
+                     <a href='{pdf}' target='_blank' rel='noopener noreferrer'>📥 下载完整 PDF 文件</a></p>\
+                     </div>"
                 ));
             }
             html

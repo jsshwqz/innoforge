@@ -420,60 +420,66 @@ async fn enforce_access_token(
     req: axum::http::Request<axum::body::Body>,
     next: axum::middleware::Next<axum::body::Body>,
 ) -> axum::response::Response {
-    use axum::http::{header, StatusCode};
+    use axum::http::{header, Method, StatusCode};
     use axum::response::IntoResponse;
+
+    if req.method() == Method::OPTIONS {
+        return next.run(req).await;
+    }
 
     let path = req.uri().path();
     let expected_str = expected.as_str();
-    // 仅对 API 与上传文件实施令牌拦截，静态资源与首页壳子放行以便输入令牌
-    let protected = path.starts_with("/api/") || path.starts_with("/uploads/");
-    if !protected || path == "/api/health" {
-        // 一键免 F12 登录：当页面路由携带合法 `?token=<expected>` 时，自动种下 HttpOnly Cookie 并 302 剥离 URL 里的 token
-        if !protected {
-            if let Some(query) = req.uri().query() {
-                let mut matched = false;
-                let mut remaining_pairs: Vec<&str> = Vec::new();
-                for pair in query.split('&') {
-                    if let Some((k, v)) = pair.split_once('=') {
-                        if k == "token" && v.trim() == expected_str {
-                            matched = true;
-                            continue;
-                        }
-                    }
-                    if !pair.is_empty() {
-                        remaining_pairs.push(pair);
+    let is_api_or_upload = path.starts_with("/api/") || path.starts_with("/uploads/");
+
+    // 页面路由携带合法 `?token=<expected>` 时，自动种下 HttpOnly Cookie 并 302 剥离 URL 里的 token
+    if !is_api_or_upload {
+        if let Some(query) = req.uri().query() {
+            let mut matched = false;
+            let mut remaining_pairs: Vec<&str> = Vec::new();
+            for pair in query.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    if k == "token" && v.trim() == expected_str {
+                        matched = true;
+                        continue;
                     }
                 }
-                if matched {
-                    // 仅允许同源相对路径（防开放重定向）
-                    let safe_path = if path.starts_with('/') && !path.starts_with("//") {
-                        path
-                    } else {
-                        "/"
-                    };
-                    let location = if remaining_pairs.is_empty() {
-                        safe_path.to_string()
-                    } else {
-                        format!("{safe_path}?{}", remaining_pairs.join("&"))
-                    };
-                    let cookie_val =
-                        format!("innoforge_token={expected_str}; Path=/; Max-Age={TOKEN_COOKIE_MAX_AGE_SECS}; HttpOnly; SameSite=Lax");
-                    if let (Ok(loc_hdr), Ok(cookie_hdr)) = (
-                        header::HeaderValue::from_str(&location),
-                        header::HeaderValue::from_str(&cookie_val),
-                    ) {
-                        return (
-                            StatusCode::FOUND,
-                            [
-                                (header::SET_COOKIE, cookie_hdr),
-                                (header::LOCATION, loc_hdr),
-                            ],
-                        )
-                            .into_response();
-                    }
+                if !pair.is_empty() {
+                    remaining_pairs.push(pair);
+                }
+            }
+            if matched {
+                let safe_path = if path.starts_with('/') && !path.starts_with("//") {
+                    path
+                } else {
+                    "/"
+                };
+                let location = if remaining_pairs.is_empty() {
+                    safe_path.to_string()
+                } else {
+                    format!("{safe_path}?{}", remaining_pairs.join("&"))
+                };
+                let cookie_val =
+                    format!("innoforge_token={expected_str}; Path=/; Max-Age={TOKEN_COOKIE_MAX_AGE_SECS}; HttpOnly; SameSite=Lax");
+                if let (Ok(loc_hdr), Ok(cookie_hdr)) = (
+                    header::HeaderValue::from_str(&location),
+                    header::HeaderValue::from_str(&cookie_val),
+                ) {
+                    return (
+                        StatusCode::FOUND,
+                        [
+                            (header::SET_COOKIE, cookie_hdr),
+                            (header::LOCATION, loc_hdr),
+                        ],
+                    )
+                        .into_response();
                 }
             }
         }
+    }
+
+    // 除静态资源和公共页面壳子外，API、上传文件与含案件专利正文详情页均受令牌保护
+    let protected = is_api_or_upload || path.starts_with("/patent/");
+    if !protected || path == "/api/health" {
         return next.run(req).await;
     }
 
@@ -1332,9 +1338,11 @@ mod static_asset_cache_tests {
         let token = std::sync::Arc::new("tok-secret-123".to_string());
         let root_path = "/";
         let ping_path = "/api/ping";
+        let patent_path = "/patent/test-id";
         let app = Router::new()
             .route(root_path, get(|| async { "home" }))
             .route(ping_path, get(|| async { "pong" }))
+            .route(patent_path, get(|| async { "patent-detail" }))
             .layer(axum::middleware::from_fn_with_state(
                 token,
                 enforce_access_token,
@@ -1355,13 +1363,28 @@ mod static_asset_cache_tests {
             .build()
             .expect("client");
 
-        // 1) 未带凭证访问 /api/ping -> 401
+        // 1) 未带凭证访问 /api/ping 与 /patent/test-id -> 401
         let unauth = client
             .get(format!("http://{addr}/api/ping"))
             .send()
             .await
             .expect("unauth req");
         assert_eq!(unauth.status().as_u16(), 401);
+
+        let unauth_patent = client
+            .get(format!("http://{addr}/patent/test-id"))
+            .send()
+            .await
+            .expect("unauth patent req");
+        assert_eq!(unauth_patent.status().as_u16(), 401);
+
+        // OPTIONS 预检请求不应被 401 拦截
+        let preflight = client
+            .request(reqwest::Method::OPTIONS, format!("http://{addr}/api/ping"))
+            .send()
+            .await
+            .expect("options preflight");
+        assert_ne!(preflight.status().as_u16(), 401);
 
         // 2) 页面路由携带正确 ?token= -> 302 剥离 token 并种下 HttpOnly Cookie
         let login = client
@@ -1388,7 +1411,7 @@ mod static_asset_cache_tests {
         assert!(set_cookie.contains("HttpOnly"));
         assert!(set_cookie.contains("HttpOnly"));
 
-        // 3) 携带该 Cookie 访问 /api/ping -> 200
+        // 3) 携带该 Cookie 访问 /api/ping 与 /patent/test-id -> 200
         let authed = client
             .get(format!("http://{addr}/api/ping"))
             .header("Cookie", "innoforge_token=tok-secret-123")
@@ -1396,6 +1419,14 @@ mod static_asset_cache_tests {
             .await
             .expect("authed req");
         assert_eq!(authed.status().as_u16(), 200);
+
+        let authed_patent = client
+            .get(format!("http://{addr}/patent/test-id"))
+            .header("Cookie", "innoforge_token=tok-secret-123")
+            .send()
+            .await
+            .expect("authed patent req");
+        assert_eq!(authed_patent.status().as_u16(), 200);
 
         handle.abort();
     }

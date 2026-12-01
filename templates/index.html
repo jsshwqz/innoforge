@@ -349,6 +349,7 @@
         const title = (text.split(/[。.!！?\n]/)[0] || '').substring(0, 50) || '新研发项目';
         let description = text;
 
+        const uploadedKeys = new Set();
         // 处理上传的文件（上传提取内容）
         if (uploadedFiles.length > 0) {
             document.getElementById('start-btn').textContent = '上传文件中...';
@@ -365,6 +366,7 @@
                     if (data.text) {
                         // Use full text — no truncation. PDFs often have 20k+ chars.
                         description += '\n\n---附件: ' + f.name + '---\n' + data.text;
+                        uploadedKeys.add(f.name + ':' + f.size);
                         // Save to localStorage for persistence across refresh
                         const already = restoredFiles.some(function(rf) { return rf.name === f.name && rf.size === f.size; });
                         if (!already) {
@@ -379,9 +381,9 @@
             document.getElementById('start-btn').disabled = false;
         }
 
-        // 处理从 localStorage 恢复的文件（直接使用已保存的文本，无需重新上传）
+        // 处理从 localStorage 恢复的文件（跳过本轮刚上传拼接过的文件，避免重复拼接两次）
         restoredFiles.forEach(function(f) {
-            if (f.text) {
+            if (f.text && !uploadedKeys.has(f.name + ':' + f.size)) {
                 // Use full text — no truncation
                 description += '\n\n---附件: ' + f.name + '---\n' + f.text;
             }

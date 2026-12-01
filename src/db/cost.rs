@@ -78,7 +78,7 @@ impl Database {
             let mut stmt = c.prepare(
                 "SELECT model, SUM(input_tokens) as in_t, SUM(output_tokens) as out_t, SUM(estimated_cost_cents) as cost, COUNT(*) as cnt
                  FROM ai_cost_ledger
-                 WHERE CAST(julianday(timestamp) - julianday('now') AS INTEGER) >= ?1
+                 WHERE (julianday('now') - julianday(timestamp)) <= ?1
                  GROUP BY model"
             )?;
             let rows = stmt.query_map(rusqlite::params![days], |row: &rusqlite::Row| {
@@ -113,7 +113,7 @@ impl Database {
             "total_input_tokens": total_input,
             "total_output_tokens": total_output,
             "total_cost_cents": total_cost,
-            "total_cost_dollars": (total_cost / 100.0).round() * 100.0 / 100.0,
+            "total_cost_dollars": (total_cost * 100.0).round() / 10000.0,
             "by_model": serde_json::Value::Object(by_model),
         }))
     }
@@ -409,7 +409,7 @@ impl Database {
             let mut stmt = c.prepare(
                 "SELECT model, SUM(input_tokens) as in_t, SUM(output_tokens) as out_t, SUM(estimated_cost_cents) as cost, COUNT(*) as cnt
                  FROM ai_cost_ledger
-                 WHERE CAST(julianday(timestamp) - julianday('now') AS INTEGER) >= ?1
+                 WHERE (julianday('now') - julianday(timestamp)) <= ?1
                  GROUP BY model"
             )?;
             let rows = stmt.query_map(rusqlite::params![days], |row: &rusqlite::Row| {
@@ -441,10 +441,10 @@ impl Database {
         // 按天统计趋势
         {
             let mut stmt = c.prepare(
-                "SELECT substr(timestamp, 1, 10) as day, SUM(estimated_cost_cents) as cost
+                "SELECT date(timestamp, 'localtime') as day, SUM(estimated_cost_cents) as cost
                  FROM ai_cost_ledger
-                 WHERE CAST(julianday(timestamp) - julianday('now') AS INTEGER) >= ?1
-                 GROUP BY substr(timestamp, 1, 10)
+                 WHERE (julianday('now') - julianday(timestamp)) <= ?1
+                 GROUP BY date(timestamp, 'localtime')
                  ORDER BY day ASC",
             )?;
             let rows = stmt.query_map(rusqlite::params![days], |row: &rusqlite::Row| {
@@ -468,7 +468,7 @@ impl Database {
             "total_input_tokens": total_input,
             "total_output_tokens": total_output,
             "total_cost_cents": total_cost,
-            "total_cost_dollars": (total_cost / 100.0).round() * 100.0 / 100.0,
+            "total_cost_dollars": (total_cost * 100.0).round() / 10000.0,
             "by_model": serde_json::to_value(by_model).unwrap_or(serde_json::Value::Object(serde_json::Map::new())),
             "by_day": serde_json::Value::Array(by_day_json),
         }))
@@ -513,6 +513,7 @@ impl Database {
 mod tests {
     use super::Database;
     use crate::ai::AiClient;
+    use crate::pipeline::context::AiCostRecord;
 
     fn test_client() -> AiClient {
         AiClient::with_config("https://api.example.com/v1", "test-key", "example-model")
@@ -642,5 +643,44 @@ mod tests {
             .check_ai_budget_circuit_breaker(None)
             .expect_err("daily call limit must trigger circuit breaker");
         assert!(daily_err.contains("今日 AI 调用次数上限"));
+    }
+
+    #[test]
+    fn cost_summary_and_stats_return_recent_30_day_records_and_fractional_dollars() {
+        let db = Database::init(":memory:").expect("in-memory db");
+        let rec = AiCostRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            pipeline_run_id: String::new(),
+            step: "chat".to_string(),
+            model: "deepseek-chat".to_string(),
+            provider: "DeepSeek".to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            input_tokens: 1000,
+            output_tokens: 500,
+            estimated_cost_cents: 49.0,
+            duration_ms: 120,
+            idea_id: None,
+            session_id: None,
+        };
+        db.save_cost_record(&rec).expect("save cost record");
+
+        let summary = db.get_cost_summary(30).expect("summary");
+        assert_eq!(summary["total_calls"], 1);
+        assert_eq!(summary["total_cost_cents"], 49.0);
+        let summary_dollars = summary["total_cost_dollars"].as_f64().expect("dollars f64");
+        assert!((summary_dollars - 0.49).abs() < 1e-6);
+
+        let stats = db.get_cost_stats(30).expect("stats");
+        assert_eq!(stats["total_calls"], 1);
+        assert_eq!(stats["total_cost_cents"], 49.0);
+        let stats_dollars = stats["total_cost_dollars"].as_f64().expect("dollars f64");
+        assert!((stats_dollars - 0.49).abs() < 1e-6);
+        assert_eq!(
+            stats["by_day"]
+                .as_array()
+                .map(|a| a.len())
+                .unwrap_or_default(),
+            1
+        );
     }
 }

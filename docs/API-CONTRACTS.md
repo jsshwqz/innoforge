@@ -36,18 +36,18 @@
 | 4 | GET | `/api/cad/artifacts` | — | — | `CadHistoryQuery` | JSON（§4） | `routes::api_cad_artifacts` | `src/routes/cad.rs:165` |
 | 5 | GET | `/api/cad/artifacts/:id/preview` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_cad_preview` | `src/routes/cad.rs:189` |
 | 6 | GET | `/api/cad/artifacts/:id/download/:format` | `id`, `format` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_cad_download` | `src/routes/cad.rs:197` |
-| 7 | GET | `/api/version` | — | — | — | JSON（§7） | `routes::api_get_version` | `src/routes/settings.rs:57` |
+| 7 | GET | `/api/version` | — | — | — | JSON（§7） | `routes::api_get_version` | `src/routes/settings.rs:59` |
 | 8 | GET | `/api/oa/deadline-table` | — | — | — | JSON（§8） | `crate::oa_deadline::deadline_table` | `src/oa_deadline.rs:159` |
 | 9 | GET | `/api/oa/compute-deadline` | — | — | — | JSON（§9） | `crate::oa_deadline::compute_deadline_api` | `src/oa_deadline.rs:177` |
-| 10 | GET | `/api/settings` | — | — | — | JSON（§10） | `routes::api_get_settings` | `src/routes/settings.rs:78` |
-| 11 | POST | `/api/settings/cad` | — | `CadSettingsRequest` | — | JSON（§11） | `routes::api_save_cad_settings` | `src/routes/settings.rs:204` |
-| 12 | POST | `/api/settings/search-agent` | — | 任意 JSON（§12） | — | JSON（§12） | `routes::api_save_search_agent_settings` | `src/routes/settings.rs:175` |
-| 13 | POST | `/api/settings/serpapi` | — | 任意 JSON（§13） | — | JSON（§13） | `routes::api_save_serpapi` | `src/routes/settings.rs:658` |
-| 14 | POST | `/api/settings/ai` | — | 任意 JSON（§14） | — | JSON（§14） | `routes::api_save_ai` | `src/routes/settings.rs:734` |
-| 15 | GET / POST | `/api/settings/ai-budget` | — | POST 任意 JSON（§15） | — | JSON（§15） | `routes::api_get_ai_budget`<br>`routes::api_save_ai_budget` | `src/routes/settings.rs:956`<br>`src/routes/settings.rs:964` |
-| 16 | GET | `/api/settings/model-router` | — | — | — | JSON（§16） | `routes::api_get_model_router` | `src/routes/settings.rs:944` |
-| 17 | GET | `/api/settings/serpapi/balance` | — | — | — | JSON（§17） | `routes::api_serpapi_balance` | `src/routes/settings.rs:1006` |
-| 18 | POST | `/api/settings/epo/test` | — | 任意 JSON（§18） | — | JSON（§18） | `routes::api_test_epo_credentials` | `src/routes/settings.rs:507` |
+| 10 | GET | `/api/settings` | — | — | — | JSON（§10） | `routes::api_get_settings` | `src/routes/settings.rs:80` |
+| 11 | POST | `/api/settings/cad` | — | `CadSettingsRequest` | — | JSON（§11） | `routes::api_save_cad_settings` | `src/routes/settings.rs:206` |
+| 12 | POST | `/api/settings/search-agent` | — | 任意 JSON（§12） | — | JSON（§12） | `routes::api_save_search_agent_settings` | `src/routes/settings.rs:177` |
+| 13 | POST | `/api/settings/serpapi` | — | 任意 JSON（§13） | — | JSON（§13） | `routes::api_save_serpapi` | `src/routes/settings.rs:660` |
+| 14 | POST | `/api/settings/ai` | — | 任意 JSON（§14） | — | JSON（§14） | `routes::api_save_ai` | `src/routes/settings.rs:736` |
+| 15 | GET / POST | `/api/settings/ai-budget` | — | POST 任意 JSON（§15） | — | JSON（§15） | `routes::api_get_ai_budget`<br>`routes::api_save_ai_budget` | `src/routes/settings.rs:958`<br>`src/routes/settings.rs:966` |
+| 16 | GET | `/api/settings/model-router` | — | — | — | JSON（§16） | `routes::api_get_model_router` | `src/routes/settings.rs:946` |
+| 17 | GET | `/api/settings/serpapi/balance` | — | — | — | JSON（§17） | `routes::api_serpapi_balance` | `src/routes/settings.rs:1008` |
+| 18 | POST | `/api/settings/epo/test` | — | 任意 JSON（§18） | — | JSON（§18） | `routes::api_test_epo_credentials` | `src/routes/settings.rs:509` |
 | 19 | GET | `/api/chat/:session_key` | `session_key` | — | `ChatPagination` | JSON（§19） | `routes::api_chat_get_messages` | `src/routes/chat.rs:21` |
 | 20 | POST | `/api/chat/:session_key/save` | `session_key` | 任意 JSON（§20） | — | JSON（§20） | `routes::api_chat_save_message` | `src/routes/chat.rs:53` |
 | 21 | POST | `/api/chat/:session_key/delete` | `session_key` | — | — | JSON（§21） | `routes::api_chat_delete_messages` | `src/routes/chat.rs:90` |
@@ -69,13 +69,13 @@
 | 37 | POST | `/api/patents/backfill-index` | — | — | — | JSON（§37） | `routes::api_patents_backfill_index` | `src/routes/patent.rs:400` |
 | 38 | GET | `/api/patent/pdf/:id` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_patent_pdf` | `src/routes/patent.rs:1191` |
 | 39 | POST | `/api/patent/pdf/extract-text` | — | — | — | JSON（§39） | `routes::api_patent_pdf_extract_text` | `src/routes/upload.rs:3085` |
-| 40 | GET | `/api/patent/image-proxy` | — | — | 任意键值对（§40） | HTTP 响应（动态，状态码/正文见源码） | `routes::api_patent_image_proxy` | `src/routes/patent.rs:1518` |
+| 40 | GET | `/api/patent/image-proxy` | — | — | 任意键值对（§40） | HTTP 响应（动态，状态码/正文见源码） | `routes::api_patent_image_proxy` | `src/routes/patent.rs:1530` |
 | 41 | GET | `/api/patent/lookup/:number` | `number` | — | 任意键值对（§41） | JSON（§41） | `routes::api_patent_lookup` | `src/routes/patent.rs:556` |
 | 42 | POST | `/api/patent/lookup-or-fetch` | — | 任意 JSON（§42） | — | JSON（§42） | `routes::api_patent_lookup_and_fetch` | `src/routes/patent.rs:727` |
 | 43 | POST | `/api/patent/resolve-chinese-titles` | — | `ResolveTitlesRequest` | — | JSON（§43） | `routes::api_resolve_chinese_titles` | `src/routes/patent.rs:637` |
 | 44 | GET | `/api/patent/similar/:id` | `id` | — | — | JSON（§44） | `routes::api_recommend_similar` | `src/routes/patent.rs:990` |
-| 45 | GET / POST / PATCH | `/api/patent/:id/legal-status` | `id` | `UpdateLegalStatusRequest` | — | JSON（§45） | `routes::api_patent_legal_status`<br>`routes::api_update_patent_legal_status`<br>`routes::api_update_patent_legal_status` | `src/routes/patent.rs:1669`<br>`src/routes/patent.rs:1755`<br>`src/routes/patent.rs:1755` |
-| 46 | GET | `/api/patent/:id/citation-graph` | `id` | — | — | JSON（§46） | `routes::api_patent_citation_graph` | `src/routes/patent.rs:1797` |
+| 45 | GET / POST / PATCH | `/api/patent/:id/legal-status` | `id` | `UpdateLegalStatusRequest` | — | JSON（§45） | `routes::api_patent_legal_status`<br>`routes::api_update_patent_legal_status`<br>`routes::api_update_patent_legal_status` | `src/routes/patent.rs:1681`<br>`src/routes/patent.rs:1767`<br>`src/routes/patent.rs:1767` |
+| 46 | GET | `/api/patent/:id/citation-graph` | `id` | — | — | JSON（§46） | `routes::api_patent_citation_graph` | `src/routes/patent.rs:1809` |
 | 47 | POST | `/api/ai/chat` | — | `AiChatRequest` | — | JSON AiResponse | `routes::api_ai_chat` | `src/routes/ai.rs:440` |
 | 48 | POST | `/api/ai/chat/stream` | — | `AiChatRequest` | — | SSE 事件流（text/event-stream） | `routes::api_ai_chat_stream` | `src/routes/ai.rs:357` |
 | 49 | POST | `/api/ai/chat/conclusions` | — | 任意 JSON（§49） | — | JSON（§49） | `routes::api_ai_chat_conclusions` | `src/routes/ai.rs:626` |
@@ -180,7 +180,7 @@
 | 148 | DELETE | `/api/idea/:id/memory/:entry_id` | `id`, `entry_id` | — | — | JSON（§148） | `routes::api_idea_memory_delete` | `src/routes/idea_ops.rs:848` |
 | 149 | GET | `/api/ipc/tree` | — | — | — | JSON（§149） | `routes::api_ipc_tree` | `src/routes/ipc.rs:339` |
 | 150 | GET | `/api/ipc/:code/patents` | `code` | — | — | JSON（§150） | `routes::api_ipc_patents` | `src/routes/ipc.rs:349` |
-| 151 | POST | `/api/patents/import` | — | `ImportRequest` | — | JSON（§151） | `routes::api_import_patents` | `src/routes/settings.rs:1069` |
+| 151 | POST | `/api/patents/import` | — | `ImportRequest` | — | JSON（§151） | `routes::api_import_patents` | `src/routes/settings.rs:1071` |
 | 152 | POST | `/api/patents/import-table` | — | — | — | JSON（§152） | `routes::api_import_patent_table` | `src/routes/patent_import.rs:1418` |
 | 153 | GET / POST | `/api/patents/sync-folder` | — | `SyncFolderRequest` | — | JSON（§153） | `routes::api_get_patent_sync_folder`<br>`routes::api_sync_patent_folder` | `src/routes/patent_import.rs:2724`<br>`src/routes/patent_import.rs:2815` |
 | 154 | GET | `/api/patents/sync-folder/progress` | — | — | — | JSON（§154） | `routes::api_get_patent_sync_progress` | `src/routes/patent_import.rs:2793` |
@@ -191,8 +191,8 @@
 | 159 | POST | `/api/patents/cnipa-query` | — | `CnipaQueryRequest` | — | JSON CnipaQueryResponse | `routes::api_build_cnipa_query` | `src/routes/cnipa_companion.rs:484` |
 | 160 | POST | `/api/patents/clip` | — | `ClipPatentsRequest` | — | JSON（§160） | `routes::api_clip_patents` | `src/routes/cnipa_companion.rs:637` |
 | 161 | GET | `/api/patents/cnipa-clipper.zip` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_download_cnipa_clipper_zip` | `src/routes/cnipa_companion.rs:839` |
-| 162 | POST | `/api/backup/export` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_backup_export` | `src/routes/settings.rs:1781` |
-| 163 | POST | `/api/backup/check` | — | 任意 JSON（§163） | — | JSON（§163） | `routes::api_backup_check` | `src/routes/settings.rs:1842` |
+| 162 | POST | `/api/backup/export` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_backup_export` | `src/routes/settings.rs:1783` |
+| 163 | POST | `/api/backup/check` | — | 任意 JSON（§163） | — | JSON（§163） | `routes::api_backup_check` | `src/routes/settings.rs:1844` |
 | 164 | GET / POST | `/api/collections` | — | POST 任意 JSON（§164） | — | JSON（§164） | `routes::api_list_collections`<br>`routes::api_create_collection` | `src/routes/collections.rs:28`<br>`src/routes/collections.rs:8` |
 | 165 | DELETE | `/api/collections/:id` | `id` | — | — | JSON（§165） | `routes::api_delete_collection` | `src/routes/collections.rs:51` |
 | 166 | GET | `/api/collections/:id/patents` | `id` | — | — | JSON（§166） | `routes::api_get_collection_patents` | `src/routes/collections.rs:94` |
@@ -503,7 +503,7 @@
 
 使用该类型的端点：`/api/patents/sync-folder`
 
-### `UpdateLegalStatusRequest`（请求体；定义于 `src/routes/patent.rs:1750`）
+### `UpdateLegalStatusRequest`（请求体；定义于 `src/routes/patent.rs:1762`）
 
 | 字段（JSON 名） | 类型 | 可省略 |
 | --- | --- | --- |
@@ -663,7 +663,7 @@
 
 ### §7 GET `/api/version`
 
-- 源码：`src/routes/settings.rs:57`
+- 源码：`src/routes/settings.rs:59`
 - 响应顶层键：`build_time`、`db_path`、`git_branch`、`git_commit`、`templates`、`version`
 
 ### §8 GET `/api/oa/deadline-table`
@@ -678,62 +678,62 @@
 
 ### §10 GET `/api/settings`
 
-- 源码：`src/routes/settings.rs:78`
+- 源码：`src/routes/settings.rs:80`
 - 响应顶层键：`ai_api_key`、`ai_api_key_anthropic`、`ai_api_key_configured`、`ai_api_key_deepseek`、`ai_api_key_gemini`、`ai_api_key_openai`、`ai_api_key_openrouter`、`ai_api_key_qwen`、`ai_api_key_sensetime`、`ai_api_key_xiaomi`、`ai_api_key_zhipu`、`ai_base_url`、`ai_model`、`ai_model_expert`、`aioncad_workspace`、`bocha_configured`、`bocha_key`、`epo_configured`、`epo_key`、`epo_key_configured`、`epo_secret`、`epo_secret_configured`、`freecad_auto_start`、`freecad_platform_supported`、`gemini_cli_available`、`gemini_cli_enabled`、`gemini_cli_path`、`google_auth_mode`、`google_client_id`、`google_client_id_set`、`google_client_secret_set`、`google_oauth_connected`、`is_ollama`、`search_llm_daily_budget`、`search_rerank_enabled`、`serpapi_key_configured`、`serpapi_keys`、`umi_ocr_base_url`
 
 ### §11 POST `/api/settings/cad`
 
-- 源码：`src/routes/settings.rs:204`
+- 源码：`src/routes/settings.rs:206`
 - 请求体：`CadSettingsRequest`（字段见上文类型表）
 - 响应顶层键：`code`、`status`
 - `status` 取值：error / ok
 
 ### §12 POST `/api/settings/search-agent`
 
-- 源码：`src/routes/settings.rs:175`
+- 源码：`src/routes/settings.rs:177`
 - 读取的请求键：`daily_budget`、`rerank_enabled`
 - 响应顶层键：`code`、`daily_budget`、`rerank_enabled`、`status`
 - `status` 取值：error / ok
 
 ### §13 POST `/api/settings/serpapi`
 
-- 源码：`src/routes/settings.rs:658`
+- 源码：`src/routes/settings.rs:660`
 - 读取的请求键：`api_keys`、`bocha_key`、`epo_key`、`epo_secret`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error / ok
 
 ### §14 POST `/api/settings/ai`
 
-- 源码：`src/routes/settings.rs:734`
+- 源码：`src/routes/settings.rs:736`
 - 读取的请求键：`ai_model_expert`、`api_key`、`base_url`、`gemini_cli_enabled`、`google_client_id`、`google_client_secret`、`model`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error / ok
 
 ### §15 GET / POST `/api/settings/ai-budget`
 
-- **GET** `routes::api_get_ai_budget`（`src/routes/settings.rs:956`）
+- **GET** `routes::api_get_ai_budget`（`src/routes/settings.rs:958`）
   - 响应顶层键：`message`、`status`
   - `status` 取值：error
-- **POST** `routes::api_save_ai_budget`（`src/routes/settings.rs:964`）
+- **POST** `routes::api_save_ai_budget`（`src/routes/settings.rs:966`）
   - 读取的请求键：`daily_max_calls`、`daily_max_tokens`、`idea_max_tokens`
   - 响应顶层键：`message`、`status`
   - `status` 取值：error / ok
 
 ### §16 GET `/api/settings/model-router`
 
-- 源码：`src/routes/settings.rs:944`
+- 源码：`src/routes/settings.rs:946`
 - 响应顶层键：`roles`、`status`
 - `status` 取值：ok
 
 ### §17 GET `/api/settings/serpapi/balance`
 
-- 源码：`src/routes/settings.rs:1006`
+- 源码：`src/routes/settings.rs:1008`
 - 响应顶层键：`key_count`、`message`、`plan_name`、`remaining`、`searches_per_month`、`status`、`this_month_usage`、`total_usage`
 - `status` 取值：error / ok
 
 ### §18 POST `/api/settings/epo/test`
 
-- 源码：`src/routes/settings.rs:507`
+- 源码：`src/routes/settings.rs:509`
 - 读取的请求键：`epo_key`、`epo_secret`
 - 响应顶层键：`expires_in`、`http_status`、`latency_ms`、`message`、`search_ok`、`status`、`token_ok`
 - `status` 取值：error / ok
@@ -845,7 +845,7 @@
 
 ### §40 GET `/api/patent/image-proxy`
 
-- 源码：`src/routes/patent.rs:1518`
+- 源码：`src/routes/patent.rs:1530`
 - 读取的查询键：`url`
 - 响应顶层键：未抽取到（动态构造或非 JSON 响应）
 
@@ -877,21 +877,21 @@
 
 ### §45 GET / POST / PATCH `/api/patent/:id/legal-status`
 
-- **GET** `routes::api_patent_legal_status`（`src/routes/patent.rs:1669`）
+- **GET** `routes::api_patent_legal_status`（`src/routes/patent.rs:1681`）
   - 响应顶层键：`message`、`result`、`status`
   - `status` 取值：error / ok
-- **POST** `routes::api_update_patent_legal_status`（`src/routes/patent.rs:1755`）
+- **POST** `routes::api_update_patent_legal_status`（`src/routes/patent.rs:1767`）
   - 请求体：`UpdateLegalStatusRequest`（字段见上文类型表）
   - 响应顶层键：`badge_color`、`legal_status`、`message`、`normalized_status`、`patent_id`、`status`
   - `status` 取值：error / ok
-- **PATCH** `routes::api_update_patent_legal_status`（`src/routes/patent.rs:1755`）
+- **PATCH** `routes::api_update_patent_legal_status`（`src/routes/patent.rs:1767`）
   - 请求体：`UpdateLegalStatusRequest`（字段见上文类型表）
   - 响应顶层键：`badge_color`、`legal_status`、`message`、`normalized_status`、`patent_id`、`status`
   - `status` 取值：error / ok
 
 ### §46 GET `/api/patent/:id/citation-graph`
 
-- 源码：`src/routes/patent.rs:1797`
+- 源码：`src/routes/patent.rs:1809`
 - 响应顶层键：`badge_color`、`cited_patents`、`citing_patents`、`country`、`edges`、`family_id`、`family_patents`、`from`、`id`、`label`、`legal_status`、`message`、`nodes`、`normalized_status`、`patent_number`、`relation`、`role`、`status`、`title`、`to`
 - `status` 取值：error / ok
 
@@ -1498,7 +1498,7 @@
 
 ### §151 POST `/api/patents/import`
 
-- 源码：`src/routes/settings.rs:1069`
+- 源码：`src/routes/settings.rs:1071`
 - 请求体：`ImportRequest`（字段见上文类型表）
 - 响应顶层键：`chunks`、`imported`、`message`、`status`
 - `status` 取值：error / ok
@@ -1568,7 +1568,7 @@
 
 ### §163 POST `/api/backup/check`
 
-- 源码：`src/routes/settings.rs:1842`
+- 源码：`src/routes/settings.rs:1844`
 - 读取的请求键：`path`
 - 响应顶层键：`message`、`schema_version`、`size_bytes`、`status`、`valid_sqlite`
 - `status` 取值：error / ok

@@ -114,7 +114,7 @@
     <script>
     // Allow inline event handlers in sanitized HTML
     if (typeof DOMPurify !== 'undefined' && DOMPurify.setConfig) {
-        DOMPurify.setConfig({ADD_ATTR: ['onclick', 'onkeydown', 'onchange', 'oninput', 'onload', 'onfocus', 'onblur']});
+        DOMPurify.setConfig({ADD_ATTR: ['onclick', 'onkeydown', 'onchange', 'oninput']});
     }
     // ── PDF Preview ──
     // Store original File objects for PDF preview
@@ -1110,18 +1110,19 @@
         } catch (e) {
             var loadEl = document.getElementById('ai-loading-disc');
             if (loadEl) loadEl.remove();
-            if (e.name === 'AbortError') return;
-            renderMsg('ai', '请求失败: ' + e.message);
+            if (e.name !== 'AbortError') {
+                renderMsg('ai', '请求失败: ' + e.message);
+            }
         } finally {
             if (discussionAbortController === controller) {
                 discussionAbortController = null;
             }
+            discussionSending = false;
+            hideDiscussionStopButton();
+            input.disabled = false;
+            document.getElementById('discussion-send-btn').disabled = false;
+            input.focus();
         }
-        discussionSending = false;
-        hideDiscussionStopButton();
-        input.disabled = false;
-        document.getElementById('discussion-send-btn').disabled = false;
-        input.focus();
     }
 
     function renderMsg(role, content) {
@@ -1129,7 +1130,7 @@
         var div = document.createElement('div');
         div.className = 'msg msg-' + role;
         var bubbleContent = role === 'ai'
-            ? renderCompareMarkdown(content)
+            ? renderMarkdown(content)
             : escapeHtml(content).replace(/\n/g, '<br>');
         div.innerHTML = DOMPurify.sanitize('<div class="msg-bubble">' + bubbleContent + '</div>');
         container.appendChild(div);
@@ -1214,7 +1215,7 @@
                 div.innerHTML = DOMPurify.sanitize(
                     '<div class="msg-bubble" style="border-left:3px solid #6e7681;">' +
                     '<div style="font-size:0.85em;color:#58a6ff;margin-bottom:6px;font-weight:bold;">' + escapeHtml(t('compare.exportConclusions')) + '</div>' +
-                    '<div style="color:#c9d1d9;font-size:0.92em;line-height:1.7;">' + renderCompareMarkdown(data.conclusions) + '</div>' +
+                    '<div style="color:#c9d1d9;font-size:0.92em;line-height:1.7;">' + renderMarkdown(data.conclusions) + '</div>' +
                     '</div>'
                 );
                 var rawMd = data.conclusions || '';

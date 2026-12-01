@@ -346,7 +346,7 @@
     <script>
     // Allow inline event handlers in sanitized HTML
     if (typeof DOMPurify !== 'undefined' && DOMPurify.setConfig) {
-        DOMPurify.setConfig({ADD_ATTR: ['onclick', 'onkeydown', 'onchange', 'oninput', 'onload', 'onfocus', 'onblur']});
+        DOMPurify.setConfig({ADD_ATTR: ['onclick', 'onkeydown', 'onchange', 'oninput']});
     }
         renderNavbar('settings');
         renderSidebar();
@@ -680,6 +680,10 @@
                     // 保存各服务商独立 Key，供切换服务商时自动更新
                     providerKeys = {
                         ai_api_key_deepseek: config.ai_api_key_deepseek || '',
+                        ai_api_key_anthropic: config.ai_api_key_anthropic || '',
+                        ai_api_key_openai: config.ai_api_key_openai || '',
+                        ai_api_key_qwen: config.ai_api_key_qwen || '',
+                        ai_api_key_zhipu: config.ai_api_key_zhipu || '',
                         ai_api_key_xiaomi: config.ai_api_key_xiaomi || '',
                         ai_api_key_sensetime: config.ai_api_key_sensetime || '',
                         ai_api_key_openrouter: config.ai_api_key_openrouter || '',
@@ -1038,7 +1042,7 @@
                 const data = await res.json();
                 if (data.status === 'ok') {
                     statusEl.textContent = t('agent.saved');
-                    statusEl.className = 'status-message ok';
+                    statusEl.className = 'status-message success';
                 } else {
                     statusEl.textContent = t('agent.saveFailed') + ': ' + (data.code || '');
                     statusEl.className = 'status-message error';
