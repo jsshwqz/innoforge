@@ -169,7 +169,7 @@
     <script>
     // Allow inline event handlers in sanitized HTML
     if (typeof DOMPurify !== 'undefined' && DOMPurify.setConfig) {
-        DOMPurify.setConfig({ADD_ATTR: ['onclick', 'onkeydown', 'onchange', 'oninput', 'onload', 'onfocus', 'onblur']});
+        DOMPurify.setConfig({ADD_ATTR: ['onclick', 'onkeydown', 'onchange', 'oninput']});
     }
     // Ensure DOMPurify never throws even if script failed to load
     if (typeof DOMPurify === 'undefined' || typeof DOMPurify.sanitize !== 'function') {
@@ -421,7 +421,7 @@
         var existing = document.getElementById('patent-load-more');
         if (patentChatOffset < patentChatTotal) {
             if (!existing) {
-                var box = document.getElementById('patent-chat-messages');
+                var box = document.getElementById('chat-messages');
                 var c = document.createElement('div');
                 c.id = 'patent-load-more';
                 c.style.cssText = 'text-align:center;padding:8px;';
@@ -1605,6 +1605,7 @@
 
     // ── 收藏 & 标签功能 ────────────────────────────
     var patentId = '{{id}}';
+    var patentNumber = '{{patent_number}}';
     var isCollected = false;
     var defaultCollectionId = '';
 

@@ -18,6 +18,8 @@ fn provider_db_key(base_url: &str) -> &'static str {
         "AI_API_KEY_OPENAI"
     } else if base_url.contains("deepseek") {
         "AI_API_KEY_DEEPSEEK"
+    } else if base_url.contains("anthropic") {
+        "AI_API_KEY_ANTHROPIC"
     } else if base_url.contains("xiaomimimo") {
         "AI_API_KEY_XIAOMI"
     } else if base_url.contains("sensenova") {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'innoforge-v6';
+const CACHE_NAME = 'innoforge-v7';
 
 const STATIC_ASSETS = [
     '/static/style.css',
@@ -25,32 +25,41 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+    if (event.request.method !== 'GET') return;
     const url = new URL(event.request.url);
 
-    // Network-first for API calls
+    // Network-first for API calls (no stale cache fallback on API errors; explicit 503 if offline)
     if (url.pathname.startsWith('/api/')) {
         event.respondWith(
-            fetch(event.request).catch(() => caches.match(event.request))
+            fetch(event.request).catch(() =>
+                caches.match(event.request).then((r) => r || new Response('Offline', { status: 503 }))
+            )
         );
         return;
     }
 
-    // Cache-first for static assets
+    // Network-first for static assets so server ETag / no-cache updates apply immediately
     if (url.pathname.startsWith('/static/')) {
         event.respondWith(
-            caches.match(event.request).then((cached) =>
-                cached || fetch(event.request).then((resp) => {
-                    const clone = resp.clone();
-                    caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+            fetch(event.request)
+                .then((resp) => {
+                    if (resp && resp.ok) {
+                        const clone = resp.clone();
+                        caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+                    }
                     return resp;
                 })
-            )
+                .catch(() =>
+                    caches.match(event.request).then((r) => r || new Response('Offline', { status: 503 }))
+                )
         );
         return;
     }
 
     // Network-first for pages
     event.respondWith(
-        fetch(event.request).catch(() => caches.match(event.request))
+        fetch(event.request).catch(() =>
+            caches.match(event.request).then((r) => r || new Response('Offline', { status: 503 }))
+        )
     );
 });
