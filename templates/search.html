@@ -1749,13 +1749,20 @@ function useHistoryEncoded(encoded) {
 
 function renderHistory() {
     const history = loadHistory();
+    const listEl = document.getElementById('history-list');
     if (!history.length) {
-        document.getElementById('history-list').innerHTML = `<span class="muted">${t('history.empty')}</span>`;
+        listEl.innerHTML = DOMPurify.sanitize(`<span class="muted">${t('history.empty')}</span>`);
         return;
     }
-    document.getElementById('history-list').innerHTML = history
-        .map((item) => `<button class="history-item" onclick="useHistoryEncoded('${encodeURIComponent(item)}')">${escapeHtml(item)}</button>`)
-        .join('');
+    listEl.textContent = '';
+    history.forEach((item) => {
+        const btn = document.createElement('button');
+        btn.className = 'history-item';
+        btn.type = 'button';
+        btn.textContent = String(item || '');
+        btn.addEventListener('click', () => useHistory(String(item || '')));
+        listEl.appendChild(btn);
+    });
 }
 
 function renderBarList(items) {

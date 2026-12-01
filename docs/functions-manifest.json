@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-01T14:51:44.051Z",
+  "generatedAt": "2026-12-01T20:53:58.944Z",
   "pages": {
     "ai.html": {
       "references": [
@@ -744,8 +744,7 @@
         "toggleCnipaCompanionPanel",
         "toggleImportFilterChip",
         "toggleRegionSelect",
-        "toggleRiskModal",
-        "useHistoryEncoded"
+        "toggleRiskModal"
       ],
       "definitions": [
         "addSearchItemToCompare",
@@ -894,6 +893,7 @@
         "fillEpoCredentials",
         "formatNumber",
         "goBack",
+        "isSafeReturnUrl",
         "loadAiBudgetSettings",
         "loadAiCostStats",
         "loadModelRouterTable",

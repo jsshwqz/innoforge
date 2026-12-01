@@ -412,6 +412,18 @@ pub fn build_router(state: crate::routes::AppState) -> Router {
     build_router_with_token(state, None)
 }
 
+/// 常量时间字节比较：避免通过响应时延推测 访问令牌 长度或前缀。
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// 访问令牌会话 Cookie 有效期（30 天）：浏览器重启后仍保持解锁，避免 API 静默 401 被误认为数据丢失。
 const TOKEN_COOKIE_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
 
@@ -429,6 +441,7 @@ async fn enforce_access_token(
 
     let path = req.uri().path();
     let expected_str = expected.as_str();
+    let expected_bytes = expected_str.as_bytes();
     let is_api_or_upload = path.starts_with("/api/") || path.starts_with("/uploads/");
 
     // 页面路由携带合法 `?token=<expected>` 时，自动种下 HttpOnly Cookie 并 302 剥离 URL 里的 token
@@ -438,7 +451,7 @@ async fn enforce_access_token(
             let mut remaining_pairs: Vec<&str> = Vec::new();
             for pair in query.split('&') {
                 if let Some((k, v)) = pair.split_once('=') {
-                    if k == "token" && v.trim() == expected_str {
+                    if k == "token" && constant_time_eq(v.trim().as_bytes(), expected_bytes) {
                         matched = true;
                         continue;
                     }
@@ -488,13 +501,13 @@ async fn enforce_access_token(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|tok| tok.trim() == expected_str);
+        .is_some_and(|tok| constant_time_eq(tok.trim().as_bytes(), expected_bytes));
 
     let header_ok = req
         .headers()
         .get("x-innoforge-token")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|tok| tok.trim() == expected_str);
+        .is_some_and(|tok| constant_time_eq(tok.trim().as_bytes(), expected_bytes));
 
     let cookie_ok = req
         .headers()
@@ -503,7 +516,10 @@ async fn enforce_access_token(
         .is_some_and(|raw| {
             raw.split(';')
                 .filter_map(|part| part.trim().split_once('='))
-                .any(|(k, v)| k.trim() == "innoforge_token" && v.trim() == expected_str)
+                .any(|(k, v)| {
+                    k.trim() == "innoforge_token"
+                        && constant_time_eq(v.trim().as_bytes(), expected_bytes)
+                })
         });
 
     if bearer_ok || header_ok || cookie_ok {

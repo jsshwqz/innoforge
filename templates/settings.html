@@ -643,12 +643,30 @@
         // 页面加载时获取当前配置
         let returnUrl = ''; // 记录返回地址
 
+        function isSafeReturnUrl(url) {
+            if (!url || typeof url !== 'string') return false;
+            const trimmed = url.trim();
+            if (!trimmed || trimmed.startsWith('//') || trimmed.includes('\\')) return false;
+            if (trimmed.startsWith('/')) {
+                return !trimmed.includes('/settings');
+            }
+            try {
+                const parsed = new URL(trimmed, window.location.origin);
+                return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+                    && parsed.origin === window.location.origin
+                    && !parsed.pathname.includes('/settings');
+            } catch (e) {
+                return false;
+            }
+        }
+
         window.onload = async function() {
             // 从 URL 参数获取返回地址
             const urlParams = new URLSearchParams(window.location.search);
-            returnUrl = urlParams.get('from') || document.referrer || '';
+            const candidateReturnUrl = urlParams.get('from') || document.referrer || '';
+            returnUrl = isSafeReturnUrl(candidateReturnUrl) ? candidateReturnUrl : '';
             const backBtn = document.getElementById('settings-back-btn');
-            if (backBtn && returnUrl && !returnUrl.includes('/settings')) {
+            if (backBtn && isSafeReturnUrl(returnUrl)) {
                 backBtn.style.display = 'inline-flex';
             }
 
@@ -745,7 +763,7 @@
         
         // 返回上一页
         function goBack() {
-            if (returnUrl && !returnUrl.includes('/settings')) {
+            if (isSafeReturnUrl(returnUrl)) {
                 window.location.href = returnUrl;
             } else {
                 window.history.back();

@@ -546,34 +546,59 @@ impl AppConfig {
         }
     }
 
-    /// 根据 base_url 检测当前 AI 服务商、返回对应的 API Key。
-    /// custom/未识别服务商返回通用 `ai_api_key`（向后兼容）。
+    /// 从 URL 解析小写 host，解析失败返回 None（禁止把路径/查询串子串当成域名）。
+    pub(crate) fn extract_url_host(base_url: &str) -> Option<String> {
+        let parsed = reqwest::Url::parse(base_url.trim()).ok()?;
+        parsed.host_str().map(|h| h.to_ascii_lowercase())
+    }
+
+    /// 精确匹配主域名或子域名（`host == domain` 或 `host.ends_with(".domain")`）。
+    pub(crate) fn host_matches_domain(host: &str, domain: &str) -> bool {
+        host == domain || host.ends_with(&format!(".{domain}"))
+    }
+
+    /// 根据 base_url 的精确 Host 检测当前 AI 服务商、返回对应的 API Key。
+    /// custom/未识别服务商或与当前激活服务商同 Host 时，才允许回退通用 `ai_api_key`。
     pub fn api_key_for_provider(&self, base_url: &str) -> String {
-        let key = if base_url.contains("deepseek") {
-            &self.ai_api_key_deepseek
-        } else if base_url.contains("anthropic") {
-            &self.ai_api_key_anthropic
-        } else if base_url.contains("xiaomimimo") {
-            &self.ai_api_key_xiaomi
-        } else if base_url.contains("sensenova") {
-            &self.ai_api_key_sensetime
-        } else if base_url.contains("openrouter") {
-            &self.ai_api_key_openrouter
-        } else if base_url.contains("googleapis") {
-            &self.ai_api_key_gemini
-        } else if base_url.contains("bigmodel") {
-            &self.ai_api_key_zhipu
-        } else if base_url.contains("dashscope") || base_url.contains("qwen") {
-            &self.ai_api_key_qwen
-        } else if base_url.contains("api.openai.com") {
-            &self.ai_api_key_openai
-        } else {
-            &self.ai_api_key
+        let Some(host) = Self::extract_url_host(base_url) else {
+            return String::new();
         };
-        if key.is_empty() {
+        let (matched_known, key) = if Self::host_matches_domain(&host, "deepseek.com") {
+            (true, &self.ai_api_key_deepseek)
+        } else if Self::host_matches_domain(&host, "anthropic.com") {
+            (true, &self.ai_api_key_anthropic)
+        } else if Self::host_matches_domain(&host, "xiaomimimo.com") {
+            (true, &self.ai_api_key_xiaomi)
+        } else if Self::host_matches_domain(&host, "sensenova.cn") {
+            (true, &self.ai_api_key_sensetime)
+        } else if Self::host_matches_domain(&host, "openrouter.ai") {
+            (true, &self.ai_api_key_openrouter)
+        } else if Self::host_matches_domain(&host, "googleapis.com") {
+            (true, &self.ai_api_key_gemini)
+        } else if Self::host_matches_domain(&host, "bigmodel.cn") {
+            (true, &self.ai_api_key_zhipu)
+        } else if Self::host_matches_domain(&host, "aliyuncs.com") {
+            (true, &self.ai_api_key_qwen)
+        } else if Self::host_matches_domain(&host, "openai.com") {
+            (true, &self.ai_api_key_openai)
+        } else {
+            (false, &self.ai_api_key)
+        };
+        if !key.is_empty() {
+            return key.clone();
+        }
+        if !matched_known {
+            let active_host = Self::extract_url_host(&self.ai_base_url);
+            if active_host.as_deref() == Some(host.as_str()) {
+                return self.ai_api_key.clone();
+            }
+            return String::new();
+        }
+        // 已匹配已知服务商但独立 Key 为空时，仅当当前激活 URL 也指向同一服务商才兼容回退 ai_api_key
+        if Self::extract_url_host(&self.ai_base_url).as_deref() == Some(host.as_str()) {
             self.ai_api_key.clone()
         } else {
-            key.clone()
+            String::new()
         }
     }
 

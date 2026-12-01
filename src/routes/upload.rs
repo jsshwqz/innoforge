@@ -2061,24 +2061,22 @@ fn extract_pdf_text_mineru(data: &[u8]) -> Result<String, String> {
         .map_err(|error| format!("failed to prepare PDF for MinerU: {error}"))?;
     let tmp_pdf_str = tmp_pdf.to_string_lossy().to_string();
 
-    // Python script to call mineru-open-sdk and output markdown
-    let script = format!(
-        r#"import sys, json
+    // 通过环境变量与 sys.argv 传参，避免字符串插值注入 Python 代码或泄露 token
+    const MINERU_SCRIPT: &str = r#"import os, sys
 sys.stdout.reconfigure(encoding='utf-8')
 from mineru import MinerU
-client = MinerU('{}')
-result = client.extract(r'{}')
+client = MinerU(os.environ.get('MINERU_API_TOKEN', ''))
+result = client.extract(sys.argv[1])
 if result and result.markdown:
     print(result.markdown)
 else:
     print('MINERU_EMPTY')
-"#,
-        token, tmp_pdf_str
-    );
+"#;
 
     let python = resolve_python_bin();
     let output = std::process::Command::new(&python)
-        .args(["-c", &script])
+        .env("MINERU_API_TOKEN", &token)
+        .args(["-c", MINERU_SCRIPT, &tmp_pdf_str])
         .output();
 
     match output {
@@ -2153,18 +2151,46 @@ for page in doc:
     }
 }
 
+const MAX_ZIP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ZIP_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_ZIP_ENTRIES: usize = 512;
+
+fn read_zip_entry_bounded<R: std::io::Read>(
+    reader: &mut R,
+    total_read: &mut u64,
+) -> Result<String, String> {
+    use std::io::Read;
+    let remaining = MAX_ZIP_TOTAL_BYTES.saturating_sub(*total_read);
+    if remaining == 0 {
+        return Err("压缩包总解压体积超过 32MB 安全上限（防 ZIP 炸弹）".to_string());
+    }
+    let entry_limit = MAX_ZIP_ENTRY_BYTES.min(remaining);
+    let mut buf = Vec::new();
+    reader
+        .take(entry_limit.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取压缩条目失败: {e}"))?;
+    if (buf.len() as u64) > entry_limit {
+        return Err("压缩包解压体积超过安全上限（防 ZIP 炸弹）".to_string());
+    }
+    *total_read = total_read.saturating_add(buf.len() as u64);
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 /// Extract text from a DOCX file (ZIP containing XML)
 fn extract_docx_text(data: &[u8]) -> Result<String, String> {
-    use std::io::{Cursor, Read};
+    use std::io::Cursor;
     let reader = Cursor::new(data);
     let mut archive = zip::ZipArchive::new(reader).map_err(|e| format!("非有效DOCX: {}", e))?;
-    let mut xml = String::new();
-    if let Ok(mut file) = archive.by_name("word/document.xml") {
-        file.read_to_string(&mut xml)
-            .map_err(|e| format!("读取失败: {}", e))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err("DOCX 压缩条目数量超过安全上限（防 ZIP 炸弹）".into());
+    }
+    let mut total_read = 0u64;
+    let xml = if let Ok(mut file) = archive.by_name("word/document.xml") {
+        read_zip_entry_bounded(&mut file, &mut total_read)?
     } else {
         return Err("DOCX 中找不到 word/document.xml".into());
-    }
+    };
     // Strip XML tags to get plain text
     let mut text = String::new();
     let mut in_tag = false;
@@ -2555,9 +2581,12 @@ fn extract_iges_summary(raw: &str) -> String {
 
 /// 从 PPTX 幻灯片（ZIP 内 `ppt/slides/slide*.xml`）按页顺序原生提取文字
 fn extract_pptx_text(data: &[u8]) -> Result<String, String> {
-    use std::io::{Cursor, Read};
+    use std::io::Cursor;
     let mut archive =
         zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("非有效 PPTX: {}", e))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err("PPTX 压缩条目数量超过安全上限（防 ZIP 炸弹）".into());
+    }
     let mut slide_names: Vec<(usize, String)> = Vec::new();
     for i in 0..archive.len() {
         if let Ok(file) = archive.by_index(i) {
@@ -2577,12 +2606,13 @@ fn extract_pptx_text(data: &[u8]) -> Result<String, String> {
         return Err("PPTX 中未找到 ppt/slides/slide*.xml".into());
     }
 
+    let mut total_read = 0u64;
     let mut sections = Vec::new();
     for (idx, (_, name)) in slide_names.into_iter().enumerate() {
-        let mut xml = String::new();
-        if let Ok(mut f) = archive.by_name(&name) {
-            let _ = f.read_to_string(&mut xml);
-        }
+        let mut f = archive
+            .by_name(&name)
+            .map_err(|e| format!("读取 PPTX 幻灯片失败: {e}"))?;
+        let xml = read_zip_entry_bounded(&mut f, &mut total_read)?;
         let body = extract_xml_tag_texts(&xml, &["a:t", "t"]).join(" ");
         let trimmed = body.trim();
         if !trimmed.is_empty() {
@@ -2594,14 +2624,17 @@ fn extract_pptx_text(data: &[u8]) -> Result<String, String> {
 
 /// 从 XLSX 表格（ZIP 内 `xl/sharedStrings.xml` + `xl/worksheets/sheet*.xml`）原生提取可读表格文本
 fn extract_xlsx_text(data: &[u8]) -> Result<String, String> {
-    use std::io::{Cursor, Read};
+    use std::io::Cursor;
     let mut archive =
         zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("非有效 XLSX: {}", e))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err("XLSX 压缩条目数量超过安全上限（防 ZIP 炸弹）".into());
+    }
 
+    let mut total_read = 0u64;
     let mut shared_strings: Vec<String> = Vec::new();
     if let Ok(mut ss_file) = archive.by_name("xl/sharedStrings.xml") {
-        let mut xml = String::new();
-        let _ = ss_file.read_to_string(&mut xml);
+        let xml = read_zip_entry_bounded(&mut ss_file, &mut total_read)?;
         for si in xml.split("<si").skip(1) {
             let end = si.find("</si>").unwrap_or(si.len());
             let chunk = si.get(..end).unwrap_or(si);
@@ -2631,10 +2664,10 @@ fn extract_xlsx_text(data: &[u8]) -> Result<String, String> {
 
     let mut out = Vec::new();
     for (idx, (_, name)) in sheet_names.into_iter().enumerate() {
-        let mut xml = String::new();
-        if let Ok(mut f) = archive.by_name(&name) {
-            let _ = f.read_to_string(&mut xml);
-        }
+        let mut f = archive
+            .by_name(&name)
+            .map_err(|e| format!("读取 XLSX 工作表失败: {e}"))?;
+        let xml = read_zip_entry_bounded(&mut f, &mut total_read)?;
         let mut rows_out = Vec::new();
         for row_chunk in xml.split("<row").skip(1) {
             let row_end = row_chunk.find("</row>").unwrap_or(row_chunk.len());
@@ -2687,9 +2720,12 @@ fn extract_xlsx_text(data: &[u8]) -> Result<String, String> {
 
 /// 从国产版式文档 OFD（常见于国知局电子发文/专利证书：ZIP 内 `Pages/*/Content.xml` 的 `<ofd:TextCode>`）原生提取文字
 fn extract_ofd_text(data: &[u8]) -> Result<String, String> {
-    use std::io::{Cursor, Read};
+    use std::io::Cursor;
     let mut archive =
         zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("非有效 OFD: {}", e))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err("OFD 压缩条目数量超过安全上限（防 ZIP 炸弹）".into());
+    }
     let mut page_files: Vec<String> = Vec::new();
     for i in 0..archive.len() {
         if let Ok(file) = archive.by_index(i) {
@@ -2704,12 +2740,13 @@ fn extract_ofd_text(data: &[u8]) -> Result<String, String> {
     if page_files.is_empty() {
         return Err("OFD 中未找到页面内容 XML（Pages/*/Content.xml）".into());
     }
+    let mut total_read = 0u64;
     let mut pages_out = Vec::new();
     for (idx, name) in page_files.into_iter().enumerate() {
-        let mut xml = String::new();
-        if let Ok(mut f) = archive.by_name(&name) {
-            let _ = f.read_to_string(&mut xml);
-        }
+        let mut f = archive
+            .by_name(&name)
+            .map_err(|e| format!("读取 OFD 页面失败: {e}"))?;
+        let xml = read_zip_entry_bounded(&mut f, &mut total_read)?;
         let tokens = extract_xml_tag_texts(&xml, &["ofd:TextCode", "TextCode"]);
         let joined = tokens.join("");
         let trimmed = joined.trim();
@@ -3418,7 +3455,7 @@ fn detect_type_by_magic(data: &[u8]) -> Option<&'static str> {
 ///
 /// DNS is resolved once, checked for public addresses, and pinned to this request
 /// to prevent redirect and DNS-rebinding based SSRF.
-async fn download_pdf(raw_url: &str) -> Result<Vec<u8>, String> {
+pub(crate) async fn download_pdf(raw_url: &str) -> Result<Vec<u8>, String> {
     let url = validate_pdf_download_url(raw_url)?;
     let host = url
         .host_str()
@@ -4118,6 +4155,28 @@ mod umi_ocr_config_tests {
         assert_eq!(
             err_json.get("error_code").and_then(|v| v.as_str()),
             Some("ERR_UNSUPPORTED_FORMAT")
+        );
+    }
+
+    #[test]
+    fn extract_docx_text_rejects_zip_bomb_entry() {
+        use std::io::{Cursor, Write};
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zip.start_file("word/document.xml", options)
+                .expect("start entry");
+            let big = vec![b'a'; (MAX_ZIP_ENTRY_BYTES as usize) + 1024];
+            zip.write_all(&big).expect("write payload");
+            zip.finish().expect("finish zip");
+        }
+        let zip_bytes = buf.into_inner();
+        let err = extract_docx_text(&zip_bytes).expect_err("zip bomb entry must be rejected");
+        assert!(
+            err.contains("安全上限") || err.contains("ZIP 炸弹"),
+            "unexpected error: {err}"
         );
     }
 }
