@@ -188,9 +188,9 @@
 | 156 | GET / POST | `/api/patents/remote-sync` | — | `RemoteSyncRequest` | — | JSON（§156） | `routes::api_get_patent_remote_sync`<br>`routes::api_patent_remote_sync` | `src/routes/patent_remote_sync.rs:1426`<br>`src/routes/patent_remote_sync.rs:1496` |
 | 157 | GET | `/api/patents/remote-sync/progress` | — | — | — | JSON（§157） | `routes::api_get_patent_remote_sync_progress` | `src/routes/patent_remote_sync.rs:1472` |
 | 158 | POST | `/api/patents/remote-sync/cancel` | — | — | — | JSON（§158） | `routes::api_cancel_patent_remote_sync` | `src/routes/patent_remote_sync.rs:1480` |
-| 159 | POST | `/api/patents/cnipa-query` | — | `CnipaQueryRequest` | — | JSON CnipaQueryResponse | `routes::api_build_cnipa_query` | `src/routes/cnipa_companion.rs:482` |
-| 160 | POST | `/api/patents/clip` | — | `ClipPatentsRequest` | — | JSON（§160） | `routes::api_clip_patents` | `src/routes/cnipa_companion.rs:605` |
-| 161 | GET | `/api/patents/cnipa-clipper.zip` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_download_cnipa_clipper_zip` | `src/routes/cnipa_companion.rs:807` |
+| 159 | POST | `/api/patents/cnipa-query` | — | `CnipaQueryRequest` | — | JSON CnipaQueryResponse | `routes::api_build_cnipa_query` | `src/routes/cnipa_companion.rs:484` |
+| 160 | POST | `/api/patents/clip` | — | `ClipPatentsRequest` | — | JSON（§160） | `routes::api_clip_patents` | `src/routes/cnipa_companion.rs:637` |
+| 161 | GET | `/api/patents/cnipa-clipper.zip` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_download_cnipa_clipper_zip` | `src/routes/cnipa_companion.rs:839` |
 | 162 | POST | `/api/backup/export` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_backup_export` | `src/routes/settings.rs:1781` |
 | 163 | POST | `/api/backup/check` | — | 任意 JSON（§163） | — | JSON（§163） | `routes::api_backup_check` | `src/routes/settings.rs:1842` |
 | 164 | GET / POST | `/api/collections` | — | POST 任意 JSON（§164） | — | JSON（§164） | `routes::api_list_collections`<br>`routes::api_create_collection` | `src/routes/collections.rs:28`<br>`src/routes/collections.rs:8` |
@@ -282,7 +282,7 @@
 
 使用该类型的端点：`/api/chat/:session_key`
 
-### `ClipPatentsRequest`（请求体；定义于 `src/routes/cnipa_companion.rs:112`）
+### `ClipPatentsRequest`（请求体；定义于 `src/routes/cnipa_companion.rs:114`）
 
 | 字段（JSON 名） | 类型 | 可省略 |
 | --- | --- | --- |
@@ -570,6 +570,7 @@
 | `country` | `String` | 是 |
 | `kind_code` | `String` | 是 |
 | `legal_status` | `String` | 是 |
+| `images` | `Option<Vec<String>>` | 是 |
 | `source_url` | `String` | 是 |
 | `pdf_url` | `String` | 是 |
 | `source` | `String` | 是 |
@@ -1554,14 +1555,14 @@
 
 ### §160 POST `/api/patents/clip`
 
-- 源码：`src/routes/cnipa_companion.rs:605`
+- 源码：`src/routes/cnipa_companion.rs:637`
 - 请求体：`ClipPatentsRequest`（字段见上文类型表）
 - 响应顶层键：`application_number`、`chunks`、`clipped_at`、`clipped_from`、`imported`、`message`、`saved`、`skipped`、`status`
 - `status` 取值：error / ok
 
 ### §161 GET `/api/patents/cnipa-clipper.zip`
 
-- 源码：`src/routes/cnipa_companion.rs:807`
+- 源码：`src/routes/cnipa_companion.rs:839`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error
 

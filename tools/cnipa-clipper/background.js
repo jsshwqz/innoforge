@@ -105,7 +105,7 @@ async function clipPatents(payload) {
         headers: buildAuthHeaders(cfg),
         body: JSON.stringify({ patents, tags })
       },
-      15000
+      60000
     );
     if (resp.status === 401) {
       return { ok: false, status: 401, message: "认证失败（401），请点击扩展图标填写创研台访问令牌" };
@@ -132,7 +132,7 @@ async function clipPatents(payload) {
       ok: false,
       status: 0,
       message: err && err.name === "AbortError"
-        ? "发送本机创研台超时，请检查服务是否运行"
+        ? "发送本机创研台超时（若后台正在批量同步数据请稍后再试，或检查服务是否运行）"
         : `无法连接 ${serverUrl}：${err && err.message ? err.message : "网络错误"}`
     };
   }

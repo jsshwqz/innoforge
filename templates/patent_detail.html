@@ -29,6 +29,8 @@
                     <button class="ai-btn orange" id="collect-btn" onclick="toggleCollect()" data-i18n="detail.collectBtn">⭐ 收藏</button>
                 </div>
             </div>
+            <div id="load-full-hint" style="display:none;margin-top:10px;padding:10px 12px;background:#161b22;border:1px solid #d29922;border-radius:8px;font-size:12.5px;color:#e6edf3;line-height:1.6;"></div>
+            <input type="file" id="detail-fulltext-upload" accept=".pdf,.ofd,.docx,.txt,.xml,.zip" style="display:none" onchange="uploadDetailFullTextFile(event)">
             <div id="ai-summary" class="ai-summary" style="display:none;max-height:75vh;overflow-y:auto;"></div>
 
             <!-- 收藏夹 & 标签 -->
@@ -1040,9 +1042,15 @@
     // Load full text + images (manual button)
     async function loadFullText() {
         var btn = document.getElementById('load-full-btn');
+        var hintBox = document.getElementById('load-full-hint');
+        if (hintBox) {
+            hintBox.style.display = 'none';
+            hintBox.textContent = '';
+        }
         btn.textContent = '⏳ 加载中...';
         btn.disabled = true;
         var hasImages = false;
+        var lastErrMsg = '';
         try {
             // Try free endpoint first (no API key needed)
             var resp = await fetch('/api/patent/enrich-free/{{id}}');
@@ -1053,6 +1061,8 @@
                 var imgs = [];
                 try { imgs = JSON.parse(data.patent.images || '[]'); } catch(e) {}
                 hasImages = imgs.length > 0;
+            } else if (data && data.message) {
+                lastErrMsg = data.message;
             }
 
             // Always try SerpAPI to get images + richer data (even if free succeeded for text)
@@ -1063,6 +1073,8 @@
                 if (data.status === 'ok' && data.patent) {
                     applyEnrichedData(data.patent);
                     try { var i2 = JSON.parse(data.patent.images || '[]'); hasImages = i2.length > 0; } catch(e) {}
+                } else if (data && data.message) {
+                    lastErrMsg = data.message;
                 }
             }
 
@@ -1075,14 +1087,105 @@
                     setLoadFullButtons('✅ 文本已加载', '#238636');
                 } else {
                     setLoadFullButtons('⚠️ 部分加载', '#d29922');
+                    showLoadFullHint(lastErrMsg);
                 }
             }
         } catch(e) {
             setLoadFullButtons('❌ 加载失败', '#da3633');
+            showLoadFullHint(e && e.message ? e.message : '');
         }
         setTimeout(function() {
             btn.disabled = false;
         }, 3000);
+    }
+
+    function showLoadFullHint(reason) {
+        var hintBox = document.getElementById('load-full-hint');
+        if (!hintBox) return;
+        hintBox.textContent = '';
+
+        var msg = document.createElement('div');
+        var baseText = t('detail.cnipaMissingHint');
+        msg.textContent = reason ? (baseText + '（' + reason + '）') : baseText;
+
+        var actions = document.createElement('div');
+        actions.style.marginTop = '8px';
+        actions.style.display = 'flex';
+        actions.style.gap = '8px';
+        actions.style.flexWrap = 'wrap';
+
+        var cnipaBtn = document.createElement('button');
+        cnipaBtn.type = 'button';
+        cnipaBtn.className = 'btn-secondary';
+        cnipaBtn.style.padding = '5px 10px';
+        cnipaBtn.style.fontSize = '12px';
+        cnipaBtn.textContent = t('detail.openCnipaFullBtn');
+        cnipaBtn.addEventListener('click', openCnipaForFullText);
+
+        var uploadBtn = document.createElement('button');
+        uploadBtn.type = 'button';
+        uploadBtn.className = 'btn-primary';
+        uploadBtn.style.padding = '5px 10px';
+        uploadBtn.style.fontSize = '12px';
+        uploadBtn.textContent = t('detail.uploadFullBtn');
+        uploadBtn.addEventListener('click', triggerDetailFullTextUpload);
+
+        actions.appendChild(cnipaBtn);
+        actions.appendChild(uploadBtn);
+        hintBox.appendChild(msg);
+        hintBox.appendChild(actions);
+        hintBox.style.display = 'block';
+    }
+
+    function openCnipaForFullText() {
+        const pn = '{{patent_number}}'.trim();
+        if (pn && navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(pn).catch(function() {});
+        }
+        window.open('https://pss-system.cponline.cnipa.gov.cn/conventionalSearch', '_blank', 'noopener,noreferrer');
+    }
+
+    function triggerDetailFullTextUpload() {
+        const input = document.getElementById('detail-fulltext-upload');
+        if (input) {
+            input.value = '';
+            input.click();
+        }
+    }
+
+    async function uploadDetailFullTextFile(event) {
+        const input = event && event.target;
+        const file = input && input.files && input.files[0];
+        if (!file) return;
+        const hintBox = document.getElementById('load-full-hint');
+        if (hintBox) {
+            hintBox.style.display = 'block';
+            hintBox.textContent = t('detail.uploadingFull') + ' ' + file.name;
+        }
+        try {
+            const fd = new FormData();
+            fd.append('file', file);
+            fd.append('lightweight', 'false');
+            const resp = await fetch('/api/patents/import-table', {
+                method: 'POST',
+                body: fd
+            });
+            const data = await resp.json();
+            if (data && data.status === 'ok' && Number(data.imported || 0) > 0) {
+                if (hintBox) {
+                    hintBox.style.borderColor = '#238636';
+                    hintBox.textContent = t('detail.uploadFullDone');
+                }
+                setTimeout(function() {
+                    window.location.reload();
+                }, 800);
+            } else {
+                const msg = (data && data.message) ? data.message : t('detail.uploadFullFail');
+                showLoadFullHint(msg);
+            }
+        } catch (err) {
+            showLoadFullHint(err && err.message ? err.message : t('detail.uploadFullFail'));
+        }
     }
 
     function setLoadFullButtons(text, bg) {

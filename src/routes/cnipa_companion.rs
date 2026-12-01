@@ -101,6 +101,8 @@ pub struct ClippedPatentInput {
     #[serde(default)]
     pub legal_status: String,
     #[serde(default)]
+    pub images: Option<Vec<String>>,
+    #[serde(default)]
     pub source_url: String,
     #[serde(default)]
     pub pdf_url: String,
@@ -587,6 +589,36 @@ fn normalize_ipc_json(val: Option<&Value>) -> String {
     }
 }
 
+fn normalize_clipped_images(raw: Option<&[String]>) -> String {
+    const MAX_IMAGES: usize = 20;
+    const MAX_IMAGE_STR_LEN: usize = 500_000;
+
+    let Some(items) = raw else {
+        return "[]".to_string();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in items {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() || trimmed.len() > MAX_IMAGE_STR_LEN {
+            continue;
+        }
+        let valid_scheme = trimmed.starts_with("https://")
+            || trimmed.starts_with("http://")
+            || trimmed.starts_with("data:image/");
+        if !valid_scheme {
+            continue;
+        }
+        if seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+        if out.len() >= MAX_IMAGES {
+            break;
+        }
+    }
+    serde_json::to_string(&out).unwrap_or_else(|_| "[]".to_string())
+}
+
 fn normalize_clipped_number(raw: &str) -> String {
     let trimmed = raw
         .trim()
@@ -695,7 +727,7 @@ pub async fn api_clip_patents(
             source,
             raw_json,
             created_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-            images: "[]".to_string(),
+            images: normalize_clipped_images(item.images.as_deref()),
             pdf_url: item.pdf_url.trim().to_string(),
         });
     }
@@ -1009,6 +1041,15 @@ mod tests {
         assert_eq!(sanitize_clipped_legal_status("同族"), "");
         assert_eq!(sanitize_clipped_legal_status("PDF"), "");
         assert_eq!(sanitize_clipped_legal_status("授权有效"), "授权有效");
+        assert_eq!(
+            normalize_clipped_images(Some(&[
+                "https://example.com/fig1.png".to_string(),
+                "javascript:alert(1)".to_string(),
+                "data:image/jpeg;base64,AAAA".to_string(),
+                "https://example.com/fig1.png".to_string(),
+            ])),
+            r#"["https://example.com/fig1.png","data:image/jpeg;base64,AAAA"]"#
+        );
 
         let tags = state.db.get_patent_tags(&saved_id).expect("tags");
         assert!(tags.contains(&"国知局收录".to_string()));
