@@ -392,7 +392,11 @@ fn parse_cad_brief(raw: &str) -> Option<CadBrief> {
         .or_else(|| {
             let start = raw.find('{')?;
             let end = raw.rfind('}')?;
-            serde_json::from_str(&raw[start..=end]).ok()
+            if start > end {
+                return None;
+            }
+            let slice = raw.get(start..=end)?;
+            serde_json::from_str(slice).ok()
         })
         .filter(|brief: &CadBrief| !brief.instruction.trim().is_empty())
 }
@@ -545,5 +549,11 @@ mod tests {
         assert_eq!(instruction, prompt, "解析失败必须回退原始输入");
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("需求整理输出解析失败"));
+    }
+
+    #[test]
+    fn brief_parser_handles_reversed_braces_without_panic() {
+        assert!(parse_cad_brief("} {").is_none());
+        assert!(parse_cad_brief("prefix } middle { suffix").is_none());
     }
 }

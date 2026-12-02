@@ -13,6 +13,22 @@ enum StreamAttempt {
     FailedMidStream(String),
 }
 
+/// 按 `\n` 字节切行后再做 UTF-8 解码，防止多字节汉字跨 TCP 分片被截断为 `U+FFFD`。
+fn drain_sse_lines(buf: &mut Vec<u8>) -> Vec<String> {
+    let mut lines = Vec::new();
+    while let Some(nl_pos) = buf.iter().position(|&b| b == b'\n') {
+        let mut raw_line: Vec<u8> = buf.drain(..=nl_pos).collect();
+        if raw_line.last() == Some(&b'\n') {
+            raw_line.pop();
+        }
+        if raw_line.last() == Some(&b'\r') {
+            raw_line.pop();
+        }
+        lines.push(String::from_utf8_lossy(&raw_line).trim().to_string());
+    }
+    lines
+}
+
 async fn stream_single_provider(
     client: &reqwest::Client,
     provider: &AiProvider,
@@ -21,7 +37,8 @@ async fn stream_single_provider(
     tx: &tokio::sync::mpsc::Sender<String>,
 ) -> StreamAttempt {
     let model = normalize_model_for_provider(&provider.base_url, &provider.model);
-    let is_anthropic = provider.base_url.contains("anthropic");
+    let base_url = provider.base_url.trim_end_matches('/');
+    let is_anthropic = base_url.contains("anthropic");
     let ft_secs = crate::ai::client::stream_first_token_timeout_secs();
 
     if is_anthropic {
@@ -52,7 +69,7 @@ async fn stream_single_provider(
         }
 
         let mut resp = match client
-            .post(format!("{}/messages", provider.base_url))
+            .post(format!("{}/messages", base_url))
             .header("x-api-key", &provider.api_key)
             .header("anthropic-version", "2023-06-01")
             .json(&body)
@@ -72,7 +89,7 @@ async fn stream_single_provider(
             ));
         }
 
-        let mut buf = String::new();
+        let mut buf: Vec<u8> = Vec::new();
         let ft_deadline = tokio::time::Instant::now() + Duration::from_secs(ft_secs);
         let mut sent_any = false;
         loop {
@@ -91,19 +108,16 @@ async fn stream_single_provider(
             };
             match next {
                 Ok(Some(chunk)) => {
-                    buf.push_str(&String::from_utf8_lossy(&chunk));
-                    while let Some((raw_line, rest)) = buf.split_once('\n') {
-                        let line = raw_line.trim().to_string();
-                        buf = rest.to_string();
-                        if let Some(json_str) = line.strip_prefix("data: ") {
+                    buf.extend_from_slice(&chunk);
+                    for line in drain_sse_lines(&mut buf) {
+                        if let Some(json_str) = line.strip_prefix("data:").map(str::trim_start) {
                             if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
                                 match val["type"].as_str() {
                                     Some("content_block_delta") => {
                                         if let Some(text) = val["delta"]["text"].as_str() {
                                             if !text.is_empty() {
-                                                let sanitized = text.replace(['\r', '\n'], " ");
                                                 sent_any = true;
-                                                if tx.send(sanitized).await.is_err() {
+                                                if tx.send(text.to_string()).await.is_err() {
                                                     return StreamAttempt::Completed;
                                                 }
                                             }
@@ -135,15 +149,14 @@ async fn stream_single_provider(
                     }
                 }
                 Ok(None) => {
-                    let rest = buf.trim().to_string();
-                    if let Some(json_str) = rest.strip_prefix("data: ") {
+                    let rest = String::from_utf8_lossy(&buf).trim().to_string();
+                    if let Some(json_str) = rest.strip_prefix("data:").map(str::trim_start) {
                         if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
                             if let Some(text) =
                                 val["delta"]["text"].as_str().filter(|t| !t.is_empty())
                             {
-                                let sanitized = text.replace(['\r', '\n'], " ");
                                 sent_any = true;
-                                let _ = tx.send(sanitized).await;
+                                let _ = tx.send(text.to_string()).await;
                             }
                         }
                     }
@@ -187,7 +200,7 @@ async fn stream_single_provider(
         );
 
         let mut resp = match client
-            .post(format!("{}/chat/completions", provider.base_url))
+            .post(format!("{}/chat/completions", base_url))
             .header("Authorization", format!("Bearer {}", provider.api_key))
             .json(&request_body)
             .send()
@@ -207,8 +220,8 @@ async fn stream_single_provider(
             ));
         }
 
-        let mut buf = String::new();
-        let mut total_chars: usize = 0;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut total_bytes: usize = 0;
         let ft_deadline = tokio::time::Instant::now() + Duration::from_secs(ft_secs);
         let mut sent_any = false;
 
@@ -228,46 +241,44 @@ async fn stream_single_provider(
             };
             match next {
                 Ok(Some(chunk)) => {
-                    let chunk_str = String::from_utf8_lossy(&chunk);
-                    let trimmed_chunk = chunk_str.trim();
-                    if total_chars == 0 && trimmed_chunk.len() > 10 {
-                        tracing::info!(
-                            "[AI STREAM] first chunk raw preview: {:?} | decoded: {:?}",
-                            chunk.get(..chunk.len().min(60)).unwrap_or(chunk.as_ref()),
-                            safe_truncate(trimmed_chunk, 80)
-                        );
-                    }
-                    if total_chars == 0 && trimmed_chunk.len() <= 10 {
-                        tracing::warn!(
-                            "[AI STREAM] first chunk suspiciously short: raw={:?} decoded={:?}",
-                            chunk.get(..chunk.len().min(40)).unwrap_or(chunk.as_ref()),
-                            safe_truncate(trimmed_chunk, 40)
-                        );
-                    }
-                    total_chars += trimmed_chunk.len();
-                    buf.push_str(&chunk_str);
-
-                    while let Some((raw_line, rest)) = buf.split_once('\n') {
-                        let line = raw_line.trim().to_string();
-                        buf = rest.to_string();
-
-                        if line == "data: [DONE]" {
-                            if !sent_any {
-                                return StreamAttempt::FailedBeforeOutput(
-                                    "流结束但未输出任何内容（[DONE] 前零内容）".to_string(),
-                                );
-                            }
-                            return StreamAttempt::Completed;
+                    if total_bytes == 0 {
+                        let preview_bytes =
+                            chunk.get(..chunk.len().min(60)).unwrap_or(chunk.as_ref());
+                        let decoded_preview = String::from_utf8_lossy(preview_bytes);
+                        if preview_bytes.len() > 10 {
+                            tracing::info!(
+                                "[AI STREAM] first chunk raw preview: {:?} | decoded: {:?}",
+                                preview_bytes,
+                                safe_truncate(decoded_preview.trim(), 80)
+                            );
+                        } else {
+                            tracing::warn!(
+                                "[AI STREAM] first chunk suspiciously short: raw={:?} decoded={:?}",
+                                preview_bytes,
+                                safe_truncate(decoded_preview.trim(), 40)
+                            );
                         }
-                        if let Some(json_str) = line.strip_prefix("data: ") {
+                    }
+                    total_bytes += chunk.len();
+                    buf.extend_from_slice(&chunk);
+
+                    for line in drain_sse_lines(&mut buf) {
+                        if let Some(json_str) = line.strip_prefix("data:").map(str::trim_start) {
+                            if json_str.trim() == "[DONE]" {
+                                if !sent_any {
+                                    return StreamAttempt::FailedBeforeOutput(
+                                        "流结束但未输出任何内容（[DONE] 前零内容）".to_string(),
+                                    );
+                                }
+                                return StreamAttempt::Completed;
+                            }
                             if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
                                 let delta = &val["choices"][0]["delta"];
                                 let content = delta["content"].as_str().filter(|c| !c.is_empty());
 
                                 if let Some(content) = content {
-                                    let sanitized = content.replace(['\r', '\n'], " ");
                                     sent_any = true;
-                                    if tx.send(sanitized).await.is_err() {
+                                    if tx.send(content.to_string()).await.is_err() {
                                         return StreamAttempt::Completed;
                                     }
                                 } else if let Some(delta_obj) = delta.as_object() {
@@ -287,9 +298,8 @@ async fn stream_single_provider(
                                             field_name,
                                             text.len()
                                         );
-                                        let sanitized = text.replace(['\n', '\r'], " ");
                                         sent_any = true;
-                                        if tx.send(sanitized).await.is_err() {
+                                        if tx.send(text.to_string()).await.is_err() {
                                             return StreamAttempt::Completed;
                                         }
                                     }
@@ -299,27 +309,26 @@ async fn stream_single_provider(
                     }
                 }
                 Ok(None) => {
-                    let rest = buf.trim().to_string();
-                    if rest == "data: [DONE]" {
-                        if !sent_any {
-                            return StreamAttempt::FailedBeforeOutput(
-                                "流结束但未输出任何内容".to_string(),
+                    let rest = String::from_utf8_lossy(&buf).trim().to_string();
+                    if let Some(json_str) = rest.strip_prefix("data:").map(str::trim_start) {
+                        if json_str.trim() == "[DONE]" {
+                            if !sent_any {
+                                return StreamAttempt::FailedBeforeOutput(
+                                    "流结束但未输出任何内容".to_string(),
+                                );
+                            }
+                            tracing::warn!(
+                                "[AI STREAM] stream closed after [DONE] without trailing newline"
                             );
+                            return StreamAttempt::Completed;
                         }
-                        tracing::warn!(
-                            "[AI STREAM] stream closed after [DONE] without trailing newline"
-                        );
-                        return StreamAttempt::Completed;
-                    }
-                    if let Some(json_str) = rest.strip_prefix("data: ") {
                         if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
                             if let Some(content) = val["choices"][0]["delta"]["content"]
                                 .as_str()
                                 .filter(|c| !c.is_empty())
                             {
-                                let sanitized = content.replace(['\r', '\n'], " ");
                                 sent_any = true;
-                                let _ = tx.send(sanitized).await;
+                                let _ = tx.send(content.to_string()).await;
                             }
                         }
                     }
@@ -329,8 +338,8 @@ async fn stream_single_provider(
                         );
                     }
                     tracing::warn!(
-                        "[AI STREAM] stream closed without [DONE], treating as complete (chars={})",
-                        total_chars
+                        "[AI STREAM] stream closed without [DONE], treating as complete (bytes={})",
+                        total_bytes
                     );
                     return StreamAttempt::Completed;
                 }
@@ -680,5 +689,127 @@ mod stream_failover_tests {
             out.push_str(&chunk);
         }
         assert_eq!(out, "热备通道恢复成功");
+    }
+
+    #[tokio::test]
+    async fn send_chat_stream_preserves_newlines_and_splits_cjk_safely() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let addr = listener.local_addr().expect("mock addr");
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req_buf = [0u8; 4096];
+            let n = sock.read(&mut req_buf).await.expect("read request");
+            let req_str = String::from_utf8_lossy(req_buf.get(..n).unwrap_or(&req_buf));
+            assert!(
+                req_str.starts_with("POST /chat/completions "),
+                "trailing slash must be trimmed before /chat/completions, got: {req_str}"
+            );
+
+            let line1 =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"| 列1 | 列2 |\\n|---|---|\\n\"}}]}\n\n";
+            // "专利方案" 中的 3 字节汉字 '专' (E4 B8 93) 跨 TCP 包边界切分
+            let line2 = "data: {\"choices\":[{\"delta\":{\"content\":\"| 专利 | 方案 |\"}}]}\n\n";
+            let split_at = line2.find('专').expect("hanzi offset") + 1;
+            let (part_a, part_b) = line2.as_bytes().split_at(split_at);
+            let done_line = "data: [DONE]\n\n";
+
+            let body_len = line1.len() + line2.len() + done_line.len();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body_len
+            );
+            sock.write_all(header.as_bytes()).await.unwrap();
+            sock.write_all(line1.as_bytes()).await.unwrap();
+            sock.write_all(part_a).await.unwrap();
+            sock.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            sock.write_all(part_b).await.unwrap();
+            sock.write_all(done_line.as_bytes()).await.unwrap();
+            sock.flush().await.unwrap();
+        });
+
+        let client = AiClient::with_config(&format!("http://{addr}/"), "k-test", "test-model");
+        let mut rx = client.send_chat_stream(
+            vec![Message {
+                role: "user".into(),
+                content: "表格测试".into(),
+            }],
+            0.2,
+        );
+        let mut out = String::new();
+        while let Some(chunk) = rx.recv().await {
+            out.push_str(&chunk);
+        }
+        server.await.unwrap();
+
+        assert_eq!(out, "| 列1 | 列2 |\n|---|---|\n| 专利 | 方案 |");
+        assert!(
+            !out.contains('\u{FFFD}'),
+            "跨 TCP 分片的 UTF-8 汉字不得出现乱码: {out:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn send_chat_stream_anthropic_preserves_newlines_and_splits_cjk_safely() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let addr = listener.local_addr().expect("mock addr");
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req_buf = [0u8; 4096];
+            let n = sock.read(&mut req_buf).await.expect("read request");
+            let req_str = String::from_utf8_lossy(req_buf.get(..n).unwrap_or(&req_buf));
+            assert!(
+                req_str.starts_with("POST /anthropic/messages "),
+                "Anthropic trailing slash must be trimmed, got: {req_str}"
+            );
+
+            let ev1 = "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"第一行\\n第二行：\"}}\n\n";
+            let ev2 = "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"中文分片完整\"}}\n\n";
+            let split_at = ev2.find('中').expect("hanzi offset") + 2;
+            let (part_a, part_b) = ev2.as_bytes().split_at(split_at);
+            let ev3 = "data: {\"type\":\"message_stop\"}\n\n";
+
+            let body_len = ev1.len() + ev2.len() + ev3.len();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body_len
+            );
+            sock.write_all(header.as_bytes()).await.unwrap();
+            sock.write_all(ev1.as_bytes()).await.unwrap();
+            sock.write_all(part_a).await.unwrap();
+            sock.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            sock.write_all(part_b).await.unwrap();
+            sock.write_all(ev3.as_bytes()).await.unwrap();
+            sock.flush().await.unwrap();
+        });
+
+        let client = AiClient::with_config(
+            &format!("http://{addr}/anthropic/"),
+            "k-anthropic",
+            "claude-sonnet-4-6",
+        );
+        let mut rx = client.send_chat_stream(
+            vec![Message {
+                role: "user".into(),
+                content: "流式换行测试".into(),
+            }],
+            0.2,
+        );
+        let mut out = String::new();
+        while let Some(chunk) = rx.recv().await {
+            out.push_str(&chunk);
+        }
+        server.await.unwrap();
+
+        assert_eq!(out, "第一行\n第二行：中文分片完整");
+        assert!(
+            !out.contains('\u{FFFD}'),
+            "Anthropic 流跨 TCP 分片的 UTF-8 汉字不得出现乱码: {out:?}"
+        );
     }
 }

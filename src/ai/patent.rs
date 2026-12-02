@@ -545,13 +545,20 @@ impl AiClient {
         first_exam_context: Option<&str>,
     ) -> Result<String> {
         // MB5③: OA 容量统一为「报错不截断」——超限即返回错误，不静默丢内容
-        if let Some(e) = oa_capacity_error("my_patent", my_patent_info, 300_000) {
+        if let Some(e) =
+            oa_capacity_error("my_patent", my_patent_info, OA_RESPONSE_ANALYSIS_MAX_CHARS)
+        {
             return Err(anyhow::anyhow!("{}", e));
         }
-        if let Some(e) = oa_capacity_error("office_action", office_action, 200_000) {
+        if let Some(e) = oa_capacity_error("office_action", office_action, OA_RESPONSE_OA_MAX_CHARS)
+        {
             return Err(anyhow::anyhow!("{}", e));
         }
-        if let Some(e) = oa_capacity_error("references", references_info, 300_000) {
+        if let Some(e) = oa_capacity_error(
+            "references",
+            references_info,
+            OA_RESPONSE_DISCUSSION_MAX_CHARS,
+        ) {
             return Err(anyhow::anyhow!("{}", e));
         }
         let my_patent = my_patent_info;
@@ -744,17 +751,24 @@ impl AiClient {
     ) -> tokio::sync::mpsc::Receiver<String> {
         let (tx, rx) = tokio::sync::mpsc::channel::<String>(64);
 
-        // MB5③: OA 容量统一为「报错不截断」
-        if let Some(e) = oa_capacity_error("my_patent", my_patent_info, 300_000) {
-            let _ = tx.blocking_send(e);
+        // MB5③: OA 容量统一为「报错不截断」——流式路径使用 try_send，避免在 Tokio 运行时内 blocking_send panic
+        if let Some(e) =
+            oa_capacity_error("my_patent", my_patent_info, OA_RESPONSE_ANALYSIS_MAX_CHARS)
+        {
+            let _ = tx.try_send(e);
             return rx;
         }
-        if let Some(e) = oa_capacity_error("office_action", office_action, 200_000) {
-            let _ = tx.blocking_send(e);
+        if let Some(e) = oa_capacity_error("office_action", office_action, OA_RESPONSE_OA_MAX_CHARS)
+        {
+            let _ = tx.try_send(e);
             return rx;
         }
-        if let Some(e) = oa_capacity_error("references", references_info, 300_000) {
-            let _ = tx.blocking_send(e);
+        if let Some(e) = oa_capacity_error(
+            "references",
+            references_info,
+            OA_RESPONSE_DISCUSSION_MAX_CHARS,
+        ) {
+            let _ = tx.try_send(e);
             return rx;
         }
         let my_patent_str = my_patent_info;
@@ -879,9 +893,7 @@ impl AiClient {
             // Deep mode: phase 2 — self-critique from examiner perspective
             let response_part = AiClient::extract_oa_response_section(&full_text);
             let separator = "\n\n---\n\n## 审查员视角预判（AI 自检）\n";
-            // SSE safety: sanitize \n/\r to prevent protocol breakage
-            let sanitized = separator.replace(['\n', '\r'], " ");
-            if tx.send(sanitized).await.is_err() {
+            if tx.send(separator.to_string()).await.is_err() {
                 return;
             }
 
@@ -2034,5 +2046,25 @@ mod structured_excerpt_tests {
         );
         let block = sig.format_prompt_block();
         assert!(block.contains("定量参数") && block.contains("隐藏部件"));
+    }
+
+    #[tokio::test]
+    async fn office_action_response_stream_capacity_overflow_does_not_panic_in_tokio() {
+        let client = crate::ai::AiClient::with_config("http://127.0.0.1:9", "k-test", "test-model");
+        let oversized = "中".repeat(crate::ai::OA_RESPONSE_ANALYSIS_MAX_CHARS + 1);
+        let mut rx = client.office_action_response_stream(
+            &oversized,
+            "审查意见",
+            "对比文件",
+            "first_exam",
+            "medium",
+            false,
+            None,
+        );
+        let first = rx.recv().await.expect("overflow error message");
+        assert!(
+            first.starts_with("[ERROR] OA_INPUT_TOO_LARGE"),
+            "超限应通过 try_send 返回可见错误且不在 Tokio 线程 panic: {first}"
+        );
     }
 }

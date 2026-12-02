@@ -451,17 +451,23 @@ async fn stage_a_extract_features(
 fn extract_json_array(raw: &str) -> &str {
     let trimmed = raw.trim();
     if let Some(start) = trimmed.find("```") {
-        let after_fence = &trimmed[start + 3..];
-        let after_lang = after_fence.strip_prefix("json").unwrap_or(after_fence);
-        if let Some(arr_start) = after_lang.find('[') {
-            if let Some(arr_end) = after_lang.rfind(']') {
-                return &after_lang[arr_start..=arr_end];
+        if let Some(after_fence) = trimmed.get(start + 3..) {
+            let after_lang = after_fence.strip_prefix("json").unwrap_or(after_fence);
+            if let (Some(arr_start), Some(arr_end)) = (after_lang.find('['), after_lang.rfind(']'))
+            {
+                if arr_start <= arr_end {
+                    if let Some(sliced) = after_lang.get(arr_start..=arr_end) {
+                        return sliced;
+                    }
+                }
             }
         }
     }
-    if let Some(start) = trimmed.find('[') {
-        if let Some(end) = trimmed.rfind(']') {
-            return &trimmed[start..=end];
+    if let (Some(start), Some(end)) = (trimmed.find('['), trimmed.rfind(']')) {
+        if start <= end {
+            if let Some(sliced) = trimmed.get(start..=end) {
+                return sliced;
+            }
         }
     }
     trimmed

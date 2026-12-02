@@ -46,6 +46,17 @@ pub enum ProhibitionSeverity {
     Warning,
 }
 
+/// 从指定字节偏移起按字符边界安全截取最多 `max_chars` 个字符，杜绝多字节 UTF-8 切片崩溃。
+fn slice_chars_after(s: &str, byte_pos: usize, max_chars: usize) -> &str {
+    let Some(tail) = s.get(byte_pos..) else {
+        return "";
+    };
+    match tail.char_indices().nth(max_chars) {
+        Some((end, _)) => tail.get(..end).unwrap_or(tail),
+        None => tail,
+    }
+}
+
 /// C12 主函数：对答复函草稿做禁令扫描
 ///
 /// # 参数
@@ -80,8 +91,7 @@ pub fn check_prohibitions(response_text: &str) -> ProhibitionCheckReport {
     }
 
     // 禁令2：禁止放弃权项未标注理由
-    let re_abandon =
-        Some(regex::Regex::new(r"放弃权利要求(\d+)").expect("prohibition_check: 放弃权利要求正则"));
+    let re_abandon = regex::Regex::new(r"放弃权利要求(\d+)").ok();
     if let Some(re) = re_abandon {
         for cap in re.captures_iter(&stripped) {
             let claim_num = cap
@@ -92,7 +102,7 @@ pub fn check_prohibitions(response_text: &str) -> ProhibitionCheckReport {
                 continue;
             };
             let pos = m0.end();
-            let after = &stripped[pos..pos + 100.min(stripped.len() - pos)];
+            let after = slice_chars_after(&stripped, pos, 40);
             // 检查后续是否有理由说明
             if !after.contains("因为") && !after.contains("由于") && !after.contains("理由") {
                 violations.push(ProhibitionViolation {
@@ -113,9 +123,10 @@ pub fn check_prohibitions(response_text: &str) -> ProhibitionCheckReport {
     // "永远不触发"才空过）。这里改为等价的字符扫描，并把否定前缀判断显式化。
     const GZCS_NEEDLE: &str = "公知常识";
     const GZCS_NEGATIONS: [&str; 3] = ["并非", "不是", "不属于"];
-    let gzcs_violated = stripped
-        .match_indices(GZCS_NEEDLE)
-        .any(|(idx, _)| !GZCS_NEGATIONS.iter().any(|n| stripped[..idx].ends_with(n)));
+    let gzcs_violated = stripped.match_indices(GZCS_NEEDLE).any(|(idx, _)| {
+        let prefix = stripped.get(..idx).unwrap_or("");
+        !GZCS_NEGATIONS.iter().any(|n| prefix.ends_with(n))
+    });
     if gzcs_violated {
         violations.push(ProhibitionViolation {
             rule_id: "P3".into(),
@@ -135,7 +146,7 @@ pub fn check_prohibitions(response_text: &str) -> ProhibitionCheckReport {
     for phrase in &naked_negations {
         if let Some(pos) = stripped.find(phrase) {
             // 检查附近是否有技术论据
-            let after = &stripped[pos..pos + 200.min(stripped.len() - pos)];
+            let after = slice_chars_after(&stripped, pos, 80);
             let has_tech_arg = after.contains("因为")
                 || after.contains("由于")
                 || after.contains("具体而言")
@@ -318,5 +329,34 @@ mod tests {
             .filter(|v| v.severity == ProhibitionSeverity::Fatal)
             .count();
         assert_eq!(fatal_count, 0, "黄金参考不应有致命违规");
+    }
+
+    #[test]
+    fn long_chinese_after_abandonment_does_not_panic_and_detects_p2() {
+        let padding = "测试汉字内容".repeat(40);
+        let no_reason = format!("放弃权利要求1，{padding}。");
+        let report = check_prohibitions(&no_reason);
+        assert!(
+            report.violations.iter().any(|v| v.rule_id == "P2"),
+            "放弃权利要求后跟长中文且无理由必须触发 P2"
+        );
+
+        let with_reason = format!("放弃权利要求1，因为对比文件1已公开该全部特征，{padding}。");
+        let report_ok = check_prohibitions(&with_reason);
+        assert!(
+            !report_ok.violations.iter().any(|v| v.rule_id == "P2"),
+            "窗口内有理由说明不应误报 P2"
+        );
+    }
+
+    #[test]
+    fn long_chinese_after_naked_negation_does_not_panic_and_detects_p4() {
+        let padding = "测试汉字内容".repeat(50);
+        let text = format!("审查员的结论是错误的，{padding}。");
+        let report = check_prohibitions(&text);
+        assert!(
+            report.violations.iter().any(|v| v.rule_id == "P4"),
+            "长中文无技术论据否定应触发 P4 且不发生 UTF-8 切片崩溃"
+        );
     }
 }

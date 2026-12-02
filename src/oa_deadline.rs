@@ -92,7 +92,10 @@ fn add_work_days(start: NaiveDate, days: u32) -> NaiveDate {
     let mut current = start;
     let mut added = 0u32;
     while added < days {
-        current += Duration::days(1);
+        let Some(next) = current.checked_add_signed(Duration::days(1)) else {
+            break;
+        };
+        current = next;
         let wd = current.weekday();
         if wd != Weekday::Sat && wd != Weekday::Sun {
             added += 1;
@@ -122,16 +125,24 @@ pub fn compute_deadline(oa_type: &str, dispatch_date: NaiveDate) -> DeadlineResu
             // chrono 的 with_month 溢出会自动滚到下月，需手动处理月末
             let mut d = dispatch_date;
             let total_months = d.year() as i64 * 12 + (d.month() as i64 - 1) + m as i64;
-            let year = (total_months.div_euclid(12)) as i32;
+            let year_i64 = total_months.div_euclid(12);
             let month = (total_months.rem_euclid(12) + 1) as u32;
             let day = d.day();
-            // 月末溢出：如 1/31 + 1 月 = 2/28（或 2/29）
-            let last_day_of_month = NaiveDate::from_ymd_opt(year, month + 1, 1)
-                .or_else(|| NaiveDate::from_ymd_opt(year + 1, 1, 1))
-                .map(|next_first| next_first - Duration::days(1))
-                .unwrap_or(dispatch_date);
-            let actual_day = day.min(last_day_of_month.day());
-            d = NaiveDate::from_ymd_opt(year, month, actual_day).unwrap_or(dispatch_date);
+            if let Ok(year) = i32::try_from(year_i64) {
+                // 月末溢出：如 1/31 + 1 月 = 2/28（或 2/29）
+                let next_month_first = if month < 12 {
+                    NaiveDate::from_ymd_opt(year, month + 1, 1)
+                } else {
+                    year.checked_add(1)
+                        .and_then(|next_y| NaiveDate::from_ymd_opt(next_y, 1, 1))
+                };
+                if let Some(actual_day) = next_month_first
+                    .and_then(|next_first| next_first.checked_sub_signed(Duration::days(1)))
+                    .map(|last_day_of_month| day.min(last_day_of_month.day()))
+                {
+                    d = NaiveDate::from_ymd_opt(year, month, actual_day).unwrap_or(dispatch_date);
+                }
+            }
             d
         }
         DeadlineSpec::WorkDays(wd) => add_work_days(dispatch_date, wd),
@@ -383,5 +394,27 @@ mod tests {
         // #99: single source of truth — VALID_OA_TYPES must cover exactly
         // the 7 types that deadline_spec handles.
         assert_eq!(VALID_OA_TYPES.len(), 7);
+    }
+
+    #[tokio::test]
+    async fn test_extreme_boundary_dates_do_not_panic() {
+        for candidate in ["262143-12-01", "262142-12-01"] {
+            let api_res = compute_deadline_api(axum::extract::Query(ComputeDeadlineParams {
+                oa_type: "first_exam".to_string(),
+                date: candidate.to_string(),
+            }))
+            .await;
+            assert!(
+                api_res.0.get("deadline").is_some() || api_res.0.get("error").is_some(),
+                "extreme date {candidate} must return valid JSON without panic: {:?}",
+                api_res.0
+            );
+        }
+
+        let max_first_exam = compute_deadline("first_exam", NaiveDate::MAX);
+        assert_eq!(max_first_exam.dispatch_date, NaiveDate::MAX.to_string());
+
+        let max_abnormal = compute_deadline("abnormal", NaiveDate::MAX);
+        assert_eq!(max_abnormal.dispatch_date, NaiveDate::MAX.to_string());
     }
 }
