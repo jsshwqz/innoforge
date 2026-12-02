@@ -945,3 +945,9 @@ fn stage_e_includes_academic_doi_and_part_topology_rebuttals() {
     let guard = crate::ai::output_guard::run_guard(&output, &input);
     assert!(guard.passed, "Guard errors: {:?}", guard.errors);
 }
+
+#[test]
+fn extract_json_array_handles_reversed_brackets_without_panic() {
+    assert_eq!(extract_json_array("] ["), "] [");
+    assert_eq!(extract_json_array("```json\n] [\n```"), "```json\n] [\n```");
+}

@@ -21,7 +21,6 @@ const BASELINE: &[(&str, usize)] = &[
     ("src/ai/extraction.rs", 1),
     ("src/ai/fact_check.rs", 3),
     ("src/ai/golden_regression.rs", 2),
-    ("src/ai/prohibition_check.rs", 1),
     ("src/ai/response_pipeline.rs", 3),
     ("src/ai/search_report.rs", 1),
     ("src/ai/whitespace_search.rs", 1),
@@ -114,6 +113,102 @@ fn no_new_unsafe_byte_slice_in_src() {
             "#73 防线：检测到新增 `&str` 裸字节切片（`[..n]`）。\n\
              非 ASCII 输入会 panic（byte index not a char boundary）。\n\
              详见 AGENTS.md §2.7。\n\n{}\n",
+            problems.join("\n")
+        );
+    }
+}
+
+const OFFSET_SLICE_BASELINE: &[(&str, usize)] = &[
+    ("src/ai/fact_check.rs", 1),
+    ("src/ai/golden_regression.rs", 1),
+    ("src/ai/output_guard.rs", 1),
+    ("src/ai/response_pipeline_stage_d.rs", 1),
+    ("src/db/rag.rs", 1),
+    ("src/db/vector.rs", 1),
+    ("src/docx_export/export.rs", 1),
+    ("src/evidence_kernel/verifier.rs", 1),
+    ("src/pdf_drawings.rs", 2),
+    ("src/routes/search.rs", 2),
+    ("src/routes/upload.rs", 1),
+    ("src/search/craap.rs", 2),
+    ("src/search/enrichment.rs", 1),
+    ("src/search/providers/serpapi.rs", 2),
+    ("src/vector/mod.rs", 1),
+];
+
+/// 检查行内是否包含 `[expr..expr (+|-|.min(...)]` 形态的偏移字节切片（如 `&s[pos..pos + N]`）。
+fn has_offset_range_slice(line: &str) -> bool {
+    let t = line.trim();
+    if t.starts_with("//")
+        || t.starts_with("///")
+        || line.contains("is_char_boundary")
+        || line.contains("as_bytes()")
+    {
+        return false;
+    }
+    let mut rest = line;
+    while let Some(open) = rest.find('[') {
+        let after_open = rest.get(open + 1..).unwrap_or("");
+        let Some(close) = after_open.find(']') else {
+            break;
+        };
+        let inside = after_open.get(..close).unwrap_or("");
+        if let Some((_, right)) = inside.split_once("..") {
+            if right.contains('+') || right.contains('-') || right.contains(".min(") {
+                return true;
+            }
+        }
+        rest = after_open.get(close + 1..).unwrap_or("");
+    }
+    false
+}
+
+#[test]
+fn no_new_unsafe_offset_byte_slice_in_src() {
+    let manifest_dir = env!("CARGO_MANIFEST_DIR");
+    let src_dir = std::path::Path::new(manifest_dir).join("src");
+
+    let mut current: std::collections::BTreeMap<String, usize> = Default::default();
+    walk_rs(&src_dir, &mut |path, content| {
+        let rel = path
+            .strip_prefix(manifest_dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let count = content
+            .lines()
+            .filter(|line| has_offset_range_slice(line))
+            .count();
+        if count > 0 {
+            current.insert(rel, count);
+        }
+    });
+
+    let baseline_map: std::collections::BTreeMap<&str, &usize> = OFFSET_SLICE_BASELINE
+        .iter()
+        .map(|&(f, ref c)| (f, c))
+        .collect();
+
+    let mut problems = Vec::new();
+    for (file, count) in &current {
+        if !baseline_map.contains_key(file.as_str()) {
+            problems.push(format!(
+                "  新增 {file} 含 {count} 处 `[expr..expr +/-/.min()]` 偏移切片——请改用 `.get(...)` + `char_indices()`"
+            ));
+        }
+    }
+    for (file, baseline_count) in OFFSET_SLICE_BASELINE {
+        let actual = current.get(*file).copied().unwrap_or(0);
+        if actual > *baseline_count {
+            problems.push(format!(
+                "  {file} 偏移切片数从 {baseline_count} 升到 {actual}——请改用 `char_indices()` 安全截取"
+            ));
+        }
+    }
+
+    if !problems.is_empty() {
+        panic!(
+            "检测到新增偏移字节切片 `[pos..pos + N]`：\n{}\n",
             problems.join("\n")
         );
     }

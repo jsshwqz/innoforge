@@ -557,6 +557,13 @@ pub async fn api_ai_office_action_response_stream(
         drift_report.as_ref(),
         client_constraints,
     );
+    if let Some(error) = oa_capacity_error(
+        "my_patent",
+        &my_info_with_strategy,
+        OA_RESPONSE_ANALYSIS_MAX_CHARS,
+    ) {
+        return Sse::new(error_sse(error));
+    }
 
     let mut rx = ai.office_action_response_stream(
         &my_info_with_strategy,
@@ -812,10 +819,36 @@ pub async fn api_ai_oa_generate_response_letter(
     let ai = config_guard.ai_client_expert();
     let ai_fast = config_guard.ai_client_fast();
     drop(config_guard);
+
+    // 主 UI 只传 analysis/discussion/office_action；先提取本专利原文供第 33 条逐字核验与 Stage A 使用，
+    // 绝不把 AI 自身输出冒充 my_patent 导致自证通过。
+    let my_patent_text = resolve_oa_my_patent_text(&s.db, &req);
+    let extra_refs = match req.get("references") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|item| {
+                item.as_object()
+                    .and_then(|o| o.get("content"))
+                    .and_then(|v| v.as_str())
+                    .or_else(|| item.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        _ => String::new(),
+    };
+    let precheck_refs = if extra_refs.trim().is_empty() {
+        office_action.clone()
+    } else if office_action.trim().is_empty() {
+        extra_refs
+    } else {
+        format!("{}\n\n{}", office_action, extra_refs)
+    };
+
     // MC2: 生成答复书前做事实核查——致命档拒绝生成
     // Phase 4: reject_review 走通用管线，管线自带 OutputGuard，跳过旧事实核查
     if oa_type != "reject_review" {
-        let pre_check = check_oa_analysis(&final_analysis, &office_action, &final_analysis);
+        let pre_check = check_oa_analysis(&final_analysis, &precheck_refs, &my_patent_text);
         if pre_check.score <= 65.0 {
             let reason = format_report(&pre_check);
             return Sse::new(error_sse(format!(
@@ -824,18 +857,6 @@ pub async fn api_ai_oa_generate_response_letter(
             )));
         }
     }
-
-    // 主 UI 只传 analysis/discussion/office_action；答复管线的 Stage A 需要本专利原文
-    // 做 verbatim 校验，否则所有特征被丢弃、产出空答复。
-    let my_patent_text = match req.get("my_patent") {
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(serde_json::Value::Object(o)) => o
-            .get("content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        _ => String::new(),
-    };
 
     // 信头五项（专利号/发明名称/申请人/发文序号/发文日）按通用标签抽取一次，
     // 既供提示词注入，也供成文后的确定性回填——两条生成链路都从这里出去，
@@ -1290,6 +1311,12 @@ pub async fn api_ai_oa_discuss(
 
     // P0-2: 持久化讨论会话
     let db = s.db.clone();
+    let fact_my_patent = resolve_oa_my_patent_text(&s.db, &req);
+    let fact_references = if oa_text.is_empty() {
+        analysis_text.clone()
+    } else {
+        format!("{}\n\n{}", oa_text, analysis_text)
+    };
     let discussion_id_final = if discussion_id.is_empty() {
         uuid::Uuid::new_v4().to_string()
     } else {
@@ -1316,8 +1343,9 @@ pub async fn api_ai_oa_discuss(
             yield Ok(Event::default().data(sse_encode(&chunk)));
         }
 
-        // MC2: 讨论回复事实核查——附到讨论消息后
-        let disc_fact_report = check_oa_analysis(&accumulated_response, &analysis_text, &accumulated_response);
+        // MC2: 讨论回复事实核查——传入真实本专利原文与检索上下文
+        let disc_fact_report =
+            check_oa_analysis(&accumulated_response, &fact_references, &fact_my_patent);
         if !disc_fact_report.warnings.is_empty() {
             let fact_text = format!("\n\n## AI 事实核查（请人工复核）\n{}", format_report(&disc_fact_report));
             yield Ok(Event::default().data(sse_encode(&fact_text)));
@@ -1383,6 +1411,50 @@ pub async fn api_oa_history_detail(
         Ok(None) => Json(json!({"status": "error", "message": "记录不存在 / Record not found."})),
         Err(e) => Json(json!({"status": "error", "message": format!("查询失败: {}", e)})),
     }
+}
+
+/// 解析 OA 链路中用于第 33 条逐字核验的真实本专利原文（优先请求体文本，其次查本地库，绝不拿 AI 输出自证）。
+pub(crate) fn resolve_oa_my_patent_text(
+    db: &crate::db::Database,
+    req: &serde_json::Value,
+) -> String {
+    match req.get("my_patent") {
+        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => return s.clone(),
+        Some(serde_json::Value::Object(o)) => {
+            if let Some(content) = o.get("content").and_then(|v| v.as_str()) {
+                if !content.trim().is_empty() {
+                    return content.to_string();
+                }
+            }
+        }
+        _ => {}
+    }
+
+    for key in ["my_patent_id", "patent_id", "patent_number", "case_id"] {
+        let Some(candidate) = req
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let found = db.get_patent(candidate).ok().flatten().or_else(|| {
+            db.get_patents_by_numbers(&[candidate.to_string()])
+                .ok()
+                .and_then(|mut list| list.drain(..).next())
+        });
+        if let Some(p) = found {
+            if !p.claims.trim().is_empty() || !p.description.trim().is_empty() {
+                return format!(
+                    "专利号：{}\n标题：{}\n摘要：{}\n\n权利要求书：\n{}\n\n说明书：\n{}",
+                    p.patent_number, p.title, p.abstract_text, p.claims, p.description
+                );
+            }
+        }
+    }
+
+    String::new()
 }
 
 /// 列出某专利的所有 OA 讨论会话
@@ -1698,5 +1770,60 @@ pub async fn api_ai_cost_save(
         Err(e) => Json(json!({
             "error": format!("Failed to save cost record: {}", e)
         })),
+    }
+}
+
+#[cfg(test)]
+mod oa_core_fact_check_tests {
+    use super::resolve_oa_my_patent_text;
+    use crate::ai::check_oa_analysis;
+    use serde_json::json;
+
+    #[test]
+    fn a33_precheck_blocks_fabricated_amendment_when_real_my_patent_passed() {
+        let final_analysis =
+            "修改后的权利要求：\n1. 一种换热器，其特征在于还包括超导量子激光散热阵列。";
+        let my_patent = "专利号：CN000001\n标题：铝翅片换热器\n摘要：一种铝翅片换热器。\n\n权利要求书：\n1. 一种换热器，包括铝制翅片和铜制导流管。\n\n说明书：\n[0005] 具体实施方式：所述换热器采用冲压铝制翅片与焊接铜制导流管配合散热，未涉及激光或超导部件。";
+
+        let report = check_oa_analysis(
+            final_analysis,
+            "审查意见认为权利要求1缺乏创造性。",
+            my_patent,
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.category == "A33逐字核验" && w.severity == "致命"),
+            "传入真实 my_patent 时必须检出 A33 超范围致命告警: {:?}",
+            report.warnings
+        );
+        assert!(
+            report.score <= 65.0,
+            "存在致命 A33 违规时得分必须 <= 65.0 以触发硬阻断，实际: {}",
+            report.score
+        );
+
+        let db = crate::db::Database::init(":memory:").expect("in-memory db");
+        assert_eq!(
+            resolve_oa_my_patent_text(&db, &json!({"my_patent": "直接传入字符串"})),
+            "直接传入字符串"
+        );
+        assert_eq!(
+            resolve_oa_my_patent_text(&db, &json!({"my_patent": {"content": "对象正文内容"}})),
+            "对象正文内容"
+        );
+        let patent = crate::patent::Patent {
+            id: "PAT-A33-TEST".to_string(),
+            patent_number: "CN99999999A".to_string(),
+            title: "测试换热器".to_string(),
+            abstract_text: "摘要内容".to_string(),
+            claims: "1. 一种铝翅片换热器。".to_string(),
+            description: "说明书包括铝翅片。".to_string(),
+            ..Default::default()
+        };
+        db.insert_patent(&patent).expect("insert test patent");
+        let resolved_db = resolve_oa_my_patent_text(&db, &json!({"patent_number": "CN99999999A"}));
+        assert!(resolved_db.contains("铝翅片换热器"));
     }
 }
