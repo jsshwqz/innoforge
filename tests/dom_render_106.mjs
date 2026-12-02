@@ -3,8 +3,7 @@
 // templates/office_action_response.html, execute it with a mock DOM,
 // and assert on the rendered HTML output (not API JSON).
 //
-// Covers two rendering blocks (qualityScore / qualityScoreOa):
-//   Block 1 ~ line 1348, Block 2 ~ line 1586
+// Covers the deduplicated qualityScore rendering block (single canonical block)
 //
 // Failure path (parsed=false + non-empty error):
 //   - rendered HTML must contain oa.quality.parseFailed bilingual text
@@ -176,8 +175,8 @@ function assert(name, cond, reason) {
 }
 
 const blocks = extractRenderBlocks(template);
-assert('blocks-extracted', blocks.length >= 2,
-      `expected >=2 render blocks, got ${blocks.length}`);
+assert('blocks-extracted', blocks.length >= 1,
+      `expected >=1 render block, got ${blocks.length}`);
 
 const tZh = makeT('zh');
 const tEn = makeT('en');
