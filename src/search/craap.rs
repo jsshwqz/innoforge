@@ -267,6 +267,41 @@ pub fn score_batch_with_corroboration(
     out
 }
 
+/// 按每条文献真实来源标签批量计算 CRAAP 评分与跨源三角互证（避免写死统一 `scope` 导致来源分类失准及多源互证失效）。
+pub fn score_tagged_batch_with_corroboration(
+    tagged_items: &[(PatentSummary, &str)],
+    reference_year: i32,
+) -> HashMap<String, CraapScore> {
+    let mut key_to_sources: HashMap<String, HashSet<String>> = HashMap::new();
+    for (item, src_tag) in tagged_items {
+        let key = canonical_corroboration_key(&item.patent_number, &item.title);
+        if !key.is_empty() {
+            key_to_sources
+                .entry(key)
+                .or_default()
+                .insert((*src_tag).to_string());
+        }
+    }
+
+    let mut out = HashMap::new();
+    for (item, src_tag) in tagged_items {
+        let corr_key = canonical_corroboration_key(&item.patent_number, &item.title);
+        let mut sources: Vec<String> = key_to_sources
+            .get(&corr_key)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_else(|| vec![(*src_tag).to_string()]);
+        sources.sort();
+        let score = score_patent_summary(item, src_tag, sources, reference_year);
+        let map_key = if !item.id.trim().is_empty() {
+            item.id.clone()
+        } else {
+            item.patent_number.clone()
+        };
+        out.entry(map_key).or_insert(score);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,5 +384,42 @@ mod tests {
             vec!["openalex".to_string(), "semantic_scholar".to_string()]
         );
         assert!(sc_multi.summary_zh.contains("多源互证"));
+    }
+
+    #[test]
+    fn score_tagged_batch_corroborates_cross_source_doi_and_classifies_openalex_without_doi() {
+        let oa_only_id = sample_summary(
+            "W4391234567",
+            "2025-01-10",
+            "Microchannel cold plate cooling experiments for high-power converters.",
+            Some(0.88),
+        );
+        let mut shared_a = sample_summary(
+            "10.1109/TPEL.2025.10001",
+            "2025-03-01",
+            "Dual-side SiC inverter thermal packaging.",
+            Some(0.91),
+        );
+        shared_a.id = "oa-shared".into();
+        let mut shared_b = shared_a.clone();
+        shared_b.id = "s2-shared".into();
+
+        let scores = score_tagged_batch_with_corroboration(
+            &[
+                (oa_only_id, "openalex"),
+                (shared_a, "openalex"),
+                (shared_b, "semantic_scholar"),
+            ],
+            2026,
+        );
+        assert_eq!(
+            scores["id-W4391234567"].purpose, 18,
+            "OpenAlex W 号论文必须按学术文献评分，不得误按无号草稿专利给 purpose=12"
+        );
+        assert_eq!(
+            scores["oa-shared"].corroborated_sources,
+            vec!["openalex".to_string(), "semantic_scholar".to_string()]
+        );
+        assert!(scores["oa-shared"].summary_zh.contains("多源互证"));
     }
 }

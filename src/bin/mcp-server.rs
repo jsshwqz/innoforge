@@ -114,7 +114,7 @@ fn handle_tools_list() -> Value {
             {"name": "patent_detail", "description": "Get full patent details.", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
             {"name": "patent_analyze", "description": "AI-powered patent analysis.", "inputSchema": {"type": "object", "properties": {"patent_id": {"type": "string"}}, "required": ["patent_id"]}},
             {"name": "patent_compare", "description": "AI-powered comparison of two patents.", "inputSchema": {"type": "object", "properties": {"patent_id_1": {"type": "string"}, "patent_id_2": {"type": "string"}}, "required": ["patent_id_1", "patent_id_2"]}},
-            {"name": "idea_validate", "description": "Validate a creative idea.", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "description": {"type": "string"}}, "required": ["title", "description"]}},
+            {"name": "idea_validate", "description": "Submit and optionally analyze a creative idea.", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "description": {"type": "string"}, "analyze": {"type": "boolean"}}, "required": ["title", "description"]}},
             {"name": "patent_chat", "description": "Ask a question about a patent.", "inputSchema": {"type": "object", "properties": {"patent_id": {"type": "string"}, "message": {"type": "string"}}, "required": ["patent_id", "message"]}},
         ]
     })
@@ -148,15 +148,37 @@ fn handle_tools_call(req: &Value) -> Value {
     }
 }
 
+fn is_loopback_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("127.0.0.1") || lower.contains("localhost") || lower.contains("[::1]")
+}
+
+fn build_http_client(base_url: &str) -> Result<reqwest::blocking::Client, String> {
+    let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(60));
+    if is_loopback_url(base_url) {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+fn apply_auth_headers(req: reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder {
+    match std::env::var("INNOFORGE_ACCESS_TOKEN") {
+        Ok(token) if !token.trim().is_empty() => {
+            let trimmed = token.trim().to_string();
+            req.header("Authorization", format!("Bearer {trimmed}"))
+                .header("X-InnoForge-Token", trimmed)
+        }
+        _ => req,
+    }
+}
+
 fn http_get(path: &str) -> Result<Value, String> {
     let base_url = resolve_base_url();
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = build_http_client(&base_url)?;
     let url = format!("{}{}", base_url, path);
-    let resp = client
-        .get(&url)
+    let resp = apply_auth_headers(client.get(&url))
         .send()
         .map_err(|e| format!("HTTP error (is innoforge running?): {}", e))?;
     let status = resp.status();
@@ -175,14 +197,9 @@ fn http_get(path: &str) -> Result<Value, String> {
 
 fn http_post(path: &str, body: &Value) -> Result<Value, String> {
     let base_url = resolve_base_url();
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = build_http_client(&base_url)?;
     let url = format!("{}{}", base_url, path);
-    let resp = client
-        .post(&url)
-        .json(body)
+    let resp = apply_auth_headers(client.post(&url).json(body))
         .send()
         .map_err(|e| format!("HTTP error (is innoforge running?): {}", e))?;
     let status = resp.status();
@@ -203,6 +220,7 @@ fn call_patent_search(args: &Value) -> Result<String, String> {
     let query = args["query"].as_str().ok_or("Missing 'query'")?;
     let country = args["country"].as_str().map(|s| s.to_string());
     let page = args["page"].as_u64().unwrap_or(1) as usize;
+    let online = args["online"].as_bool().unwrap_or(false);
 
     let body = json!({
         "query": query,
@@ -211,7 +229,11 @@ fn call_patent_search(args: &Value) -> Result<String, String> {
         "country": country,
     });
 
-    let data = http_post("/api/search", &body)?;
+    let data = if online {
+        http_post("/api/search/online", &body)?
+    } else {
+        http_post("/api/search", &body)?
+    };
     let total = data["total"].as_u64().unwrap_or(0);
     let patents = data["patents"].as_array();
     let mut output = format!("Found {} patents (page {})\n\n", total, page);
@@ -235,22 +257,76 @@ fn call_patent_search(args: &Value) -> Result<String, String> {
     Ok(output)
 }
 
-fn call_patent_detail(args: &Value) -> Result<String, String> {
-    let id = args["id"].as_str().ok_or("Missing 'id'")?;
-    let _ = http_get(&format!("/api/patent/enrich/{}", id));
+fn format_patent_detail(p: &Value) -> String {
+    let pn = p["patent_number"].as_str().unwrap_or("N/A");
+    let title = p["title"].as_str().unwrap_or("Untitled");
+    let applicant = p["applicant"].as_str().unwrap_or("N/A");
+    let inventor = p["inventor"].as_str().unwrap_or("N/A");
+    let filing_date = p["filing_date"].as_str().unwrap_or("N/A");
+    let id = p["id"].as_str().unwrap_or("N/A");
+    let abs = p["abstract_text"].as_str().unwrap_or("");
+    let claims = p["claims"].as_str().unwrap_or("");
+    let desc = p["description"].as_str().unwrap_or("");
 
-    let body = json!({"query": id, "page": 1, "page_size": 1});
-    let _search = http_post("/api/search", &body)?;
-
-    let empty = json!({});
-    let p = &empty;
-
-    let output = format!(
-        "Patent: {} - Not found\n\nTry searching for a different patent number or ID.\n",
-        p["patent_number"].as_str().unwrap_or(id)
+    let mut out = format!(
+        "Patent: {}\nID: {}\nTitle: {}\nApplicant: {} | Inventor: {}\nFiling Date: {}\n\nAbstract:\n{}\n",
+        pn,
+        id,
+        title,
+        applicant,
+        inventor,
+        filing_date,
+        if abs.is_empty() { "(empty)" } else { abs }
     );
+    if !claims.is_empty() {
+        out.push_str(&format!("\nClaims:\n{}\n", truncate(claims, 4000)));
+    }
+    if !desc.is_empty() {
+        out.push_str(&format!("\nDescription:\n{}\n", truncate(desc, 4000)));
+    }
+    out
+}
 
-    Ok(output)
+fn call_patent_detail(args: &Value) -> Result<String, String> {
+    let id = args["id"].as_str().ok_or("Missing 'id'")?.trim();
+    if id.is_empty() {
+        return Err("Missing 'id'".to_string());
+    }
+
+    if let Ok(enrich) = http_get(&format!("/api/patent/enrich/{}", id)) {
+        if let Some(p) = enrich.get("patent").filter(|v| v.is_object()) {
+            return Ok(format_patent_detail(p));
+        }
+    }
+
+    let body = json!({"query": id, "page": 1, "page_size": 5});
+    let search = http_post("/api/search", &body)?;
+    if let Some(patents) = search["patents"].as_array() {
+        let best = patents
+            .iter()
+            .find(|p| {
+                p["id"].as_str() == Some(id)
+                    || p["patent_number"]
+                        .as_str()
+                        .is_some_and(|pn| pn.eq_ignore_ascii_case(id))
+            })
+            .or_else(|| patents.first());
+        if let Some(summary) = best {
+            if let Some(matched_id) = summary["id"].as_str().filter(|m| *m != id && !m.is_empty()) {
+                if let Ok(enrich) = http_get(&format!("/api/patent/enrich/{}", matched_id)) {
+                    if let Some(full) = enrich.get("patent").filter(|v| v.is_object()) {
+                        return Ok(format_patent_detail(full));
+                    }
+                }
+            }
+            return Ok(format_patent_detail(summary));
+        }
+    }
+
+    Ok(format!(
+        "Patent: {} - Not found\n\nTry searching for a different patent number or ID.\n",
+        id
+    ))
 }
 
 fn call_patent_analyze(args: &Value) -> Result<String, String> {
@@ -264,16 +340,21 @@ fn call_patent_analyze(args: &Value) -> Result<String, String> {
 }
 
 fn call_patent_compare(args: &Value) -> Result<String, String> {
-    let _ = args["patent_id_1"]
+    let id1 = args["patent_id_1"]
         .as_str()
-        .ok_or("Missing 'patent_id_1'")?;
-    let _ = args["patent_id_2"]
+        .ok_or("Missing 'patent_id_1'")?
+        .trim();
+    let id2 = args["patent_id_2"]
         .as_str()
-        .ok_or("Missing 'patent_id_2'")?;
-    let body = json!({"patent_ids": [
-        args["patent_id_1"].as_str().unwrap_or(""),
-        args["patent_id_2"].as_str().unwrap_or(""),
-    ]});
+        .ok_or("Missing 'patent_id_2'")?
+        .trim();
+    if id1.is_empty() || id2.is_empty() {
+        return Err("patent_id_1 and patent_id_2 must be non-empty".to_string());
+    }
+    let body = json!({
+        "patent_id1": id1,
+        "patent_id2": id2,
+    });
     let data = http_post("/api/ai/compare", &body)?;
     Ok(data["content"]
         .as_str()
@@ -286,13 +367,25 @@ fn call_idea_validate(args: &Value) -> Result<String, String> {
     let description = args["description"]
         .as_str()
         .ok_or("Missing 'description'")?;
+    let analyze = args["analyze"].as_bool().unwrap_or(false);
     let body = json!({"title": title, "description": description});
     let data = http_post("/api/idea/submit", &body)?;
+    let status = data["status"].as_str().unwrap_or("unknown");
+    let idea_id = data["id"].as_str().unwrap_or("");
+    if status != "ok" || idea_id.is_empty() {
+        let msg = data["message"].as_str().unwrap_or("submit failed");
+        return Err(format!("Idea submit failed ({status}): {msg}"));
+    }
 
-    Ok(format!(
-        "Submitted. Status: {}",
-        data["status"].as_str().unwrap_or("unknown")
-    ))
+    if analyze {
+        let analyze_resp = http_post("/api/idea/analyze", &json!({"id": idea_id}))?;
+        let a_status = analyze_resp["status"].as_str().unwrap_or("unknown");
+        return Ok(format!(
+            "Submitted. ID: {idea_id}\nStatus: {status}\nAnalyze Status: {a_status}"
+        ));
+    }
+
+    Ok(format!("Submitted. ID: {idea_id}\nStatus: {status}"))
 }
 
 fn call_patent_chat(args: &Value) -> Result<String, String> {

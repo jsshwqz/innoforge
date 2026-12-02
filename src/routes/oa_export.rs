@@ -520,11 +520,7 @@ mod tests {
 }
 
 fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    crate::docx_export::export::sanitize_xml_text(s)
 }
 
 /// 基于字符级 LCS 对比修改前后文本，生成带 OOXML 修订标记的 `<w:r>` 片段列表。

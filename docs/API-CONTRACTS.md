@@ -52,30 +52,30 @@
 | 20 | POST | `/api/chat/:session_key/save` | `session_key` | 任意 JSON（§20） | — | JSON（§20） | `routes::api_chat_save_message` | `src/routes/chat.rs:53` |
 | 21 | POST | `/api/chat/:session_key/delete` | `session_key` | — | — | JSON（§21） | `routes::api_chat_delete_messages` | `src/routes/chat.rs:90` |
 | 22 | POST | `/api/search` | — | `SearchRequest` | — | JSON SearchResult | `routes::api_search` | `src/routes/search.rs:423` |
-| 23 | POST | `/api/search/stats` | — | `SearchRequest` | — | JSON（§23） | `routes::api_search_stats` | `src/routes/search.rs:2822` |
-| 24 | POST | `/api/search/export` | — | `SearchRequest` | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_csv` | `src/routes/search.rs:2895` |
-| 25 | POST | `/api/search/export/xlsx` | — | `SearchRequest` | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_xlsx` | `src/routes/search.rs:2955` |
+| 23 | POST | `/api/search/stats` | — | `SearchRequest` | — | JSON（§23） | `routes::api_search_stats` | `src/routes/search.rs:2863` |
+| 24 | POST | `/api/search/export` | — | `SearchRequest` | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_csv` | `src/routes/search.rs:2936` |
+| 25 | POST | `/api/search/export/xlsx` | — | `SearchRequest` | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_xlsx` | `src/routes/search.rs:2996` |
 | 26 | POST | `/api/search/online` | — | `SearchRequest` | — | JSON（§26） | `routes::api_search_online` | `src/routes/search.rs:732` |
 | 27 | POST | `/api/search/source` | — | 任意 JSON（§27） | — | JSON（§27） | `routes::api_search_single_source` | `src/routes/search.rs:2012` |
-| 28 | POST | `/api/search/omni` | — | 任意 JSON（§28） | — | JSON（§28） | `routes::api_search_omni` | `src/routes/search.rs:2439` |
+| 28 | POST | `/api/search/omni` | — | 任意 JSON（§28） | — | JSON（§28） | `routes::api_search_omni` | `src/routes/search.rs:2450` |
 | 29 | POST | `/api/search/vector` | — | 任意 JSON（§29） | — | JSON（§29） | `routes::api_search_vector` | `src/routes/search.rs:1600` |
-| 30 | POST | `/api/search/expand-citations` | — | 任意 JSON（§30） | — | JSON（§30） | `routes::api_search_expand_citations` | `src/routes/search.rs:3542` |
+| 30 | POST | `/api/search/expand-citations` | — | 任意 JSON（§30） | — | JSON（§30） | `routes::api_search_expand_citations` | `src/routes/search.rs:3583` |
 | 31 | POST | `/api/search/analyze` | — | 任意 JSON（§31） | — | JSON（§31） | `routes::api_ai_analyze_results` | `src/routes/ai.rs:908` |
 | 32 | POST | `/api/patent/fetch` | — | `FetchPatentRequest` | — | JSON（§32） | `routes::api_fetch_patent` | `src/routes/patent.rs:18` |
 | 33 | GET | `/api/patent/enrich/:id` | `id` | — | — | JSON（§33） | `routes::api_enrich_patent` | `src/routes/patent.rs:39` |
-| 34 | GET | `/api/patent/enrich-free/:id` | `id` | — | — | JSON（§34） | `routes::api_enrich_patent_free` | `src/routes/patent.rs:306` |
-| 35 | POST | `/api/patent/:id/extract-pdf-drawings` | `id` | — | — | JSON（§35） | `routes::api_extract_patent_pdf_drawings` | `src/routes/patent.rs:344` |
-| 36 | GET | `/api/patents/backfill-status` | — | — | — | JSON（§36） | `routes::api_patents_backfill_status` | `src/routes/patent.rs:393` |
-| 37 | POST | `/api/patents/backfill-index` | — | — | — | JSON（§37） | `routes::api_patents_backfill_index` | `src/routes/patent.rs:403` |
-| 38 | GET | `/api/patent/pdf/:id` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_patent_pdf` | `src/routes/patent.rs:1195` |
-| 39 | POST | `/api/patent/pdf/extract-text` | — | — | — | JSON（§39） | `routes::api_patent_pdf_extract_text` | `src/routes/upload.rs:3122` |
-| 40 | GET | `/api/patent/image-proxy` | — | — | 任意键值对（§40） | HTTP 响应（动态，状态码/正文见源码） | `routes::api_patent_image_proxy` | `src/routes/patent.rs:1534` |
-| 41 | GET | `/api/patent/lookup/:number` | `number` | — | 任意键值对（§41） | JSON（§41） | `routes::api_patent_lookup` | `src/routes/patent.rs:559` |
-| 42 | POST | `/api/patent/lookup-or-fetch` | — | 任意 JSON（§42） | — | JSON（§42） | `routes::api_patent_lookup_and_fetch` | `src/routes/patent.rs:730` |
-| 43 | POST | `/api/patent/resolve-chinese-titles` | — | `ResolveTitlesRequest` | — | JSON（§43） | `routes::api_resolve_chinese_titles` | `src/routes/patent.rs:640` |
-| 44 | GET | `/api/patent/similar/:id` | `id` | — | — | JSON（§44） | `routes::api_recommend_similar` | `src/routes/patent.rs:993` |
-| 45 | GET / POST / PATCH | `/api/patent/:id/legal-status` | `id` | `UpdateLegalStatusRequest` | — | JSON（§45） | `routes::api_patent_legal_status`<br>`routes::api_update_patent_legal_status`<br>`routes::api_update_patent_legal_status` | `src/routes/patent.rs:1685`<br>`src/routes/patent.rs:1771`<br>`src/routes/patent.rs:1771` |
-| 46 | GET | `/api/patent/:id/citation-graph` | `id` | — | — | JSON（§46） | `routes::api_patent_citation_graph` | `src/routes/patent.rs:1813` |
+| 34 | GET | `/api/patent/enrich-free/:id` | `id` | — | — | JSON（§34） | `routes::api_enrich_patent_free` | `src/routes/patent.rs:310` |
+| 35 | POST | `/api/patent/:id/extract-pdf-drawings` | `id` | — | — | JSON（§35） | `routes::api_extract_patent_pdf_drawings` | `src/routes/patent.rs:348` |
+| 36 | GET | `/api/patents/backfill-status` | — | — | — | JSON（§36） | `routes::api_patents_backfill_status` | `src/routes/patent.rs:397` |
+| 37 | POST | `/api/patents/backfill-index` | — | — | — | JSON（§37） | `routes::api_patents_backfill_index` | `src/routes/patent.rs:407` |
+| 38 | GET | `/api/patent/pdf/:id` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_patent_pdf` | `src/routes/patent.rs:1199` |
+| 39 | POST | `/api/patent/pdf/extract-text` | — | — | — | JSON（§39） | `routes::api_patent_pdf_extract_text` | `src/routes/upload.rs:3123` |
+| 40 | GET | `/api/patent/image-proxy` | — | — | 任意键值对（§40） | HTTP 响应（动态，状态码/正文见源码） | `routes::api_patent_image_proxy` | `src/routes/patent.rs:1538` |
+| 41 | GET | `/api/patent/lookup/:number` | `number` | — | 任意键值对（§41） | JSON（§41） | `routes::api_patent_lookup` | `src/routes/patent.rs:563` |
+| 42 | POST | `/api/patent/lookup-or-fetch` | — | 任意 JSON（§42） | — | JSON（§42） | `routes::api_patent_lookup_and_fetch` | `src/routes/patent.rs:734` |
+| 43 | POST | `/api/patent/resolve-chinese-titles` | — | `ResolveTitlesRequest` | — | JSON（§43） | `routes::api_resolve_chinese_titles` | `src/routes/patent.rs:644` |
+| 44 | GET | `/api/patent/similar/:id` | `id` | — | — | JSON（§44） | `routes::api_recommend_similar` | `src/routes/patent.rs:997` |
+| 45 | GET / POST / PATCH | `/api/patent/:id/legal-status` | `id` | `UpdateLegalStatusRequest` | — | JSON（§45） | `routes::api_patent_legal_status`<br>`routes::api_update_patent_legal_status`<br>`routes::api_update_patent_legal_status` | `src/routes/patent.rs:1689`<br>`src/routes/patent.rs:1775`<br>`src/routes/patent.rs:1775` |
+| 46 | GET | `/api/patent/:id/citation-graph` | `id` | — | — | JSON（§46） | `routes::api_patent_citation_graph` | `src/routes/patent.rs:1817` |
 | 47 | POST | `/api/ai/chat` | — | `AiChatRequest` | — | JSON AiResponse | `routes::api_ai_chat` | `src/routes/ai.rs:463` |
 | 48 | POST | `/api/ai/chat/stream` | — | `AiChatRequest` | — | SSE 事件流（text/event-stream） | `routes::api_ai_chat_stream` | `src/routes/ai.rs:357` |
 | 49 | POST | `/api/ai/chat/conclusions` | — | 任意 JSON（§49） | — | JSON（§49） | `routes::api_ai_chat_conclusions` | `src/routes/ai.rs:645` |
@@ -119,8 +119,8 @@
 | 87 | GET | `/api/oa/discussions/:patent_number/:discussion_id` | `patent_number`, `discussion_id` | — | — | JSON（§87） | `routes::api_oa_discussion_get` | `src/routes/oa_core.rs:1472` |
 | 88 | POST | `/api/oa/discussions/import` | — | 任意 JSON（§88） | — | JSON（§88） | `routes::api_oa_discussion_import` | `src/routes/oa_core.rs:1494` |
 | 89 | POST | `/api/oa/export-docx` | — | 任意 JSON（§89） | — | JSON（§89） | `routes::api_oa_export_docx` | `src/routes/oa_core.rs:1674` |
-| 90 | POST | `/api/export/docx` | — | 任意 JSON（§90） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_markdown_docx` | `src/routes/oa_export.rs:716` |
-| 91 | GET | `/api/oa/:case_id/export/docx` | `case_id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_oa_case_export_docx` | `src/routes/oa_export.rs:821` |
+| 90 | POST | `/api/export/docx` | — | 任意 JSON（§90） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_markdown_docx` | `src/routes/oa_export.rs:712` |
+| 91 | GET | `/api/oa/:case_id/export/docx` | `case_id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_oa_case_export_docx` | `src/routes/oa_export.rs:817` |
 | 92 | POST | `/api/oa/export` | — | 任意 JSON | — | HTTP 响应（动态，状态码/正文见源码） | `routes::oa_export::api_oa_export_post` | `src/routes/oa_export.rs:314` |
 | 93 | GET | `/api/oa/export/:filename` | `filename` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::oa_export::api_oa_export_get` | `src/routes/oa_export.rs:325` |
 | 94 | GET | `/api/oa/rounds/:patent_id` | `patent_id` | — | — | JSON（§94） | `routes::api_oa_rounds_get` | `src/routes/oa_rounds.rs:15` |
@@ -163,8 +163,8 @@
 | 131 | POST | `/api/ideas/:id/control-prototype` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_control_prototype` | `src/routes/idea_reports.rs:1683` |
 | 132 | POST | `/api/ideas/:id/fto-scan` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_fto_scan` | `src/routes/idea_reports.rs:1723` |
 | 133 | GET | `/api/ideas/:id/archive/zip` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_archive_zip` | `src/routes/idea_reports.rs:1936` |
-| 134 | GET | `/api/ideas/:id/paper/latex-bundle` | `id` | — | `LatexBundleQuery` | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_paper_latex_bundle` | `src/routes/idea_reports.rs:2416` |
-| 135 | GET | `/api/ideas/:id/paper/docx` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_paper_docx` | `src/routes/idea_reports.rs:2455` |
+| 134 | GET | `/api/ideas/:id/paper/latex-bundle` | `id` | — | `LatexBundleQuery` | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_paper_latex_bundle` | `src/routes/idea_reports.rs:2412` |
+| 135 | GET | `/api/ideas/:id/paper/docx` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_paper_docx` | `src/routes/idea_reports.rs:2451` |
 | 136 | GET | `/api/feature-cards/diff` | — | — | `FeatureCardDiffQuery` | HTTP 响应（动态，状态码/正文见源码） | `routes::api_feature_card_diff` | `src/routes/feature_cards.rs:132` |
 | 137 | PUT | `/api/ideas/:id/claims` | `id` | `ReplaceClaimsRequest` | — | impl axum::response::IntoResponse | `routes::api_idea_claims_replace` | `src/routes/idea_ops.rs:261` |
 | 138 | POST | `/api/ideas/:id/claims/validate` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_claims_validate` | `src/routes/idea_ops.rs:617` |
@@ -202,13 +202,13 @@
 | 170 | DELETE | `/api/patents/:id/tags/:tag` | `id`, `tag` | — | — | JSON（§170） | `routes::api_remove_tag` | `src/routes/collections.rs:120` |
 | 171 | GET | `/api/patents/:id/collections` | `id` | — | — | JSON（§171） | `routes::api_get_patent_collections` | `src/routes/collections.rs:153` |
 | 172 | GET | `/api/tags` | — | — | — | JSON（§172） | `routes::api_list_all_tags` | `src/routes/collections.rs:140` |
-| 173 | POST | `/api/upload/compare` | — | — | — | JSON（§173） | `routes::api_upload_compare` | `src/routes/upload.rs:340` |
-| 174 | POST | `/api/upload/ingest-local` | — | 任意 JSON（§174） | — | JSON（§174） | `routes::api_upload_ingest_local` | `src/routes/upload.rs:802` |
-| 175 | POST | `/api/upload/extract` | — | — | — | JSON（§175） | `routes::api_upload_extract` | `src/routes/upload.rs:1105` |
-| 176 | POST | `/api/upload/extract/stream` | — | — | — | SSE 事件流（text/event-stream） | `routes::api_upload_extract_stream` | `src/routes/upload.rs:1333` |
-| 177 | POST | `/api/upload/pdf-store` | — | — | — | JSON（§177） | `routes::api_upload_pdf_store` | `src/routes/upload.rs:275` |
-| 178 | GET | `/api/patent/:id/numeral-check` | `id` | — | — | JSON（§178） | `routes::api_patent_numeral_check` | `src/routes/patent.rs:423` |
-| 179 | POST | `/api/ai/numeral-consistency-check` | — | 任意 JSON（§179） | — | JSON（§179） | `routes::api_ai_numeral_consistency_check` | `src/routes/patent.rs:468` |
+| 173 | POST | `/api/upload/compare` | — | — | — | JSON（§173） | `routes::api_upload_compare` | `src/routes/upload.rs:355` |
+| 174 | POST | `/api/upload/ingest-local` | — | 任意 JSON（§174） | — | JSON（§174） | `routes::api_upload_ingest_local` | `src/routes/upload.rs:817` |
+| 175 | POST | `/api/upload/extract` | — | — | — | JSON（§175） | `routes::api_upload_extract` | `src/routes/upload.rs:1120` |
+| 176 | POST | `/api/upload/extract/stream` | — | — | — | SSE 事件流（text/event-stream） | `routes::api_upload_extract_stream` | `src/routes/upload.rs:1341` |
+| 177 | POST | `/api/upload/pdf-store` | — | — | — | JSON（§177） | `routes::api_upload_pdf_store` | `src/routes/upload.rs:290` |
+| 178 | GET | `/api/patent/:id/numeral-check` | `id` | — | — | JSON（§178） | `routes::api_patent_numeral_check` | `src/routes/patent.rs:427` |
+| 179 | POST | `/api/ai/numeral-consistency-check` | — | 任意 JSON（§179） | — | JSON（§179） | `routes::api_ai_numeral_consistency_check` | `src/routes/patent.rs:472` |
 
 ## 请求 / 查询类型字段
 
@@ -385,7 +385,7 @@
 
 使用该类型的端点：`/api/patents/import`
 
-### `LatexBundleQuery`（查询；定义于 `src/routes/idea_reports.rs:2410`）
+### `LatexBundleQuery`（查询；定义于 `src/routes/idea_reports.rs:2406`）
 
 | 字段（JSON 名） | 类型 | 可省略 |
 | --- | --- | --- |
@@ -443,7 +443,7 @@
 
 使用该类型的端点：`/api/idea/:id/research-state`
 
-### `ResolveTitlesRequest`（请求体；定义于 `src/routes/patent.rs:629`）
+### `ResolveTitlesRequest`（请求体；定义于 `src/routes/patent.rs:633`）
 
 | 字段（JSON 名） | 类型 | 可省略 |
 | --- | --- | --- |
@@ -503,7 +503,7 @@
 
 使用该类型的端点：`/api/patents/sync-folder`
 
-### `UpdateLegalStatusRequest`（请求体；定义于 `src/routes/patent.rs:1766`）
+### `UpdateLegalStatusRequest`（请求体；定义于 `src/routes/patent.rs:1770`）
 
 | 字段（JSON 名） | 类型 | 可省略 |
 | --- | --- | --- |
@@ -629,7 +629,7 @@
 | `score_source` | `Option<String>` | 是 |
 | `matched_fields` | `Option<Vec<String>>` | 是 |
 
-### `ResolveTitleItem`（struct；被 `ResolveTitlesRequest` 引用；定义于 `src/routes/patent.rs:634`）
+### `ResolveTitleItem`（struct；被 `ResolveTitlesRequest` 引用；定义于 `src/routes/patent.rs:638`）
 
 | 字段（JSON 名） | 类型 | 可省略 |
 | --- | --- | --- |
@@ -759,7 +759,7 @@
 
 ### §23 POST `/api/search/stats`
 
-- 源码：`src/routes/search.rs:2822`
+- 源码：`src/routes/search.rs:2863`
 - 请求体：`SearchRequest`（字段见上文类型表）
 - 响应顶层键：`applicants`、`countries`、`total`、`years`
 
@@ -777,7 +777,7 @@
 
 ### §28 POST `/api/search/omni`
 
-- 源码：`src/routes/search.rs:2439`
+- 源码：`src/routes/search.rs:2450`
 - 读取的请求键：`country`、`language`、`page`、`page_size`、`query`、`region`、`scope`
 - 响应顶层键：`ai_expanded_terms`、`attempts`、`craap_scores`、`error`、`ipc_anchors`、`page`、`page_size`、`patents`、`scope`、`source`、`source_breakdown`、`total`
 
@@ -789,7 +789,7 @@
 
 ### §30 POST `/api/search/expand-citations`
 
-- 源码：`src/routes/search.rs:3542`
+- 源码：`src/routes/search.rs:3583`
 - 读取的请求键：`limit`、`query`、`seed_ids`、`seed_numbers`
 - 响应顶层键：`breakdown`、`elapsed_ms`、`error`、`patents`、`seed_count`、`top_ipcs`、`total`
 
@@ -815,83 +815,83 @@
 
 ### §34 GET `/api/patent/enrich-free/:id`
 
-- 源码：`src/routes/patent.rs:306`
+- 源码：`src/routes/patent.rs:310`
 - 响应顶层键：`message`、`patent`、`remaining_secs`、`status`
 - `status` 取值：cooldown / error / ok
 
 ### §35 POST `/api/patent/:id/extract-pdf-drawings`
 
-- 源码：`src/routes/patent.rs:344`
+- 源码：`src/routes/patent.rs:348`
 - 响应顶层键：`count`、`images`、`message`、`pdf_url`、`status`
 - `status` 取值：error / ok
 
 ### §36 GET `/api/patents/backfill-status`
 
-- 源码：`src/routes/patent.rs:393`
+- 源码：`src/routes/patent.rs:397`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error
 
 ### §37 POST `/api/patents/backfill-index`
 
-- 源码：`src/routes/patent.rs:403`
+- 源码：`src/routes/patent.rs:407`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error
 
 ### §39 POST `/api/patent/pdf/extract-text`
 
-- 源码：`src/routes/upload.rs:3122`
+- 源码：`src/routes/upload.rs:3123`
 - 响应顶层键：`char_count`、`error`、`full_text`、`method`、`page`、`page_count`、`pages`、`status`、`text`、`total_chars`
 - `status` 取值：ok
 
 ### §40 GET `/api/patent/image-proxy`
 
-- 源码：`src/routes/patent.rs:1534`
+- 源码：`src/routes/patent.rs:1538`
 - 读取的查询键：`url`
 - 响应顶层键：未抽取到（动态构造或非 JSON 响应）
 
 ### §41 GET `/api/patent/lookup/:number`
 
-- 源码：`src/routes/patent.rs:559`
+- 源码：`src/routes/patent.rs:563`
 - 读取的查询键：`fetch`
 - 响应顶层键：`message`、`patent`、`status`
 - `status` 取值：error / ok
 
 ### §42 POST `/api/patent/lookup-or-fetch`
 
-- 源码：`src/routes/patent.rs:730`
+- 源码：`src/routes/patent.rs:734`
 - 读取的请求键：`patent_number`
 - 响应顶层键：`message`、`patent`、`source`、`status`
 - `status` 取值：error / ok
 
 ### §43 POST `/api/patent/resolve-chinese-titles`
 
-- 源码：`src/routes/patent.rs:640`
+- 源码：`src/routes/patent.rs:644`
 - 请求体：`ResolveTitlesRequest`（字段见上文类型表）
 - 响应顶层键：`status`、`titles`
 - `status` 取值：ok
 
 ### §44 GET `/api/patent/similar/:id`
 
-- 源码：`src/routes/patent.rs:993`
+- 源码：`src/routes/patent.rs:997`
 - 响应顶层键：`error`、`similar`、`source`
 
 ### §45 GET / POST / PATCH `/api/patent/:id/legal-status`
 
-- **GET** `routes::api_patent_legal_status`（`src/routes/patent.rs:1685`）
+- **GET** `routes::api_patent_legal_status`（`src/routes/patent.rs:1689`）
   - 响应顶层键：`message`、`result`、`status`
   - `status` 取值：error / ok
-- **POST** `routes::api_update_patent_legal_status`（`src/routes/patent.rs:1771`）
+- **POST** `routes::api_update_patent_legal_status`（`src/routes/patent.rs:1775`）
   - 请求体：`UpdateLegalStatusRequest`（字段见上文类型表）
   - 响应顶层键：`badge_color`、`legal_status`、`message`、`normalized_status`、`patent_id`、`status`
   - `status` 取值：error / ok
-- **PATCH** `routes::api_update_patent_legal_status`（`src/routes/patent.rs:1771`）
+- **PATCH** `routes::api_update_patent_legal_status`（`src/routes/patent.rs:1775`）
   - 请求体：`UpdateLegalStatusRequest`（字段见上文类型表）
   - 响应顶层键：`badge_color`、`legal_status`、`message`、`normalized_status`、`patent_id`、`status`
   - `status` 取值：error / ok
 
 ### §46 GET `/api/patent/:id/citation-graph`
 
-- 源码：`src/routes/patent.rs:1813`
+- 源码：`src/routes/patent.rs:1817`
 - 响应顶层键：`badge_color`、`cited_patents`、`citing_patents`、`country`、`edges`、`family_id`、`family_patents`、`from`、`id`、`label`、`legal_status`、`message`、`nodes`、`normalized_status`、`patent_number`、`relation`、`role`、`status`、`title`、`to`
 - `status` 取值：error / ok
 
@@ -1155,7 +1155,7 @@
 
 ### §90 POST `/api/export/docx`
 
-- 源码：`src/routes/oa_export.rs:716`
+- 源码：`src/routes/oa_export.rs:712`
 - 读取的请求键：`content`、`filename`、`markdown`、`subtitle`、`title`
 - 响应顶层键：`error`
 
@@ -1633,41 +1633,41 @@
 
 ### §173 POST `/api/upload/compare`
 
-- 源码：`src/routes/upload.rs:340`
+- 源码：`src/routes/upload.rs:355`
 - 响应顶层键：`analysis`、`content_length`、`doc_kind`、`error`、`file_count`、`file_name`、`file_type`、`files`、`success`
 
 ### §174 POST `/api/upload/ingest-local`
 
-- 源码：`src/routes/upload.rs:802`
+- 源码：`src/routes/upload.rs:817`
 - 读取的请求键：`content`、`filename`
 - 响应顶层键：`detail_url`、`doc_kind`、`error`、`id`、`keywords`、`patent_number`、`source`、`status`、`title`
 - `status` 取值：error / ok
 
 ### §175 POST `/api/upload/extract`
 
-- 源码：`src/routes/upload.rs:1105`
+- 源码：`src/routes/upload.rs:1120`
 - 响应顶层键：`char_length`、`file_type`、`length`、`text`、`truncated`
 
 ### §176 POST `/api/upload/extract/stream`
 
-- 源码：`src/routes/upload.rs:1333`
+- 源码：`src/routes/upload.rs:1341`
 - 响应顶层键：`char_length`、`file_type`、`length`、`method`、`text`、`total_pages`、`truncated`
 
 ### §177 POST `/api/upload/pdf-store`
 
-- 源码：`src/routes/upload.rs:275`
+- 源码：`src/routes/upload.rs:290`
 - 响应顶层键：`filename`、`message`、`size`、`status`、`url`
 - `status` 取值：error / ok
 
 ### §178 GET `/api/patent/:id/numeral-check`
 
-- 源码：`src/routes/patent.rs:423`
+- 源码：`src/routes/patent.rs:427`
 - 响应顶层键：`issue_count`、`issues`、`message`、`parts`、`passed`、`patent_id`、`patent_number`、`status`、`summary`、`total_numerals`
 - `status` 取值：error / ok
 
 ### §179 POST `/api/ai/numeral-consistency-check`
 
-- 源码：`src/routes/patent.rs:468`
+- 源码：`src/routes/patent.rs:472`
 - 读取的请求键：`claims_text`、`description_text`、`drawing_parts`
 - 响应顶层键：`insufficient_input`、`issue_count`、`issues`、`message`、`parts`、`passed`、`resolved_patent_number`、`status`、`summary`、`total_numerals`
 - `status` 取值：error / ok

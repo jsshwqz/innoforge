@@ -2434,6 +2434,17 @@ async fn expand_omni_english_query(s: &AppState, query: &str) -> Option<String> 
     glossary_hit
 }
 
+fn omni_timeout_attempt(source: &str, timeout_secs: u64) -> serde_json::Value {
+    json!({
+        "source": source,
+        "ok": false,
+        "status": "timeout",
+        "result_count": 0,
+        "latency_ms": timeout_secs * 1000,
+        "error": format!("检索超时（>{}s）", timeout_secs),
+    })
+}
+
 /// POST /api/search/omni — AI 全域无感混搜（本地知识库 + 全球专利 + 学术论文并行聚合去重）
 /// 支持 `scope = "omni"`（默认，全圈层融合）与 `scope = "academic"`（专搜 OpenAlex / Semantic Scholar / PubMed 学术论文）。
 pub async fn api_search_omni(
@@ -2505,6 +2516,7 @@ pub async fn api_search_omni(
 
     let mut tagged_results: Vec<(PatentSummary, &'static str)> = Vec::new();
     let mut attempts: Vec<serde_json::Value> = Vec::new();
+    let mut local_total_opt: Option<usize> = None;
     let timeout_dur = std::time::Duration::from_secs(10);
 
     if scope == "local" {
@@ -2512,20 +2524,21 @@ pub async fn api_search_omni(
         let local_q = query.to_string();
         let local_en = ai_expanded_en.clone();
         let local_res = tokio::task::spawn_blocking(move || {
-            let mut out = local_db
-                .search_smart(&local_q, None, None, None, None, 1, per_source_limit)
-                .ok()
-                .map(|(list, _, _)| list)
+            let (mut out, smart_total) = local_db
+                .search_smart(&local_q, None, None, None, None, page, page_size)
+                .map(|(list, tot, _)| (list, tot))
                 .unwrap_or_default();
+            let mut db_total = smart_total;
             if out.is_empty()
                 && !matches!(
                     local_db.detect_search_type(&local_q),
                     SearchType::Applicant | SearchType::PatentNumber
                 )
             {
-                if let Ok((like_list, _)) =
-                    local_db.search_like(&local_q, None, None, None, 1, per_source_limit)
+                if let Ok((like_list, like_total)) =
+                    local_db.search_like(&local_q, None, None, None, page, page_size)
                 {
+                    db_total = db_total.max(like_total);
                     out.extend(
                         like_list
                             .into_iter()
@@ -2534,14 +2547,16 @@ pub async fn api_search_omni(
                 }
             }
             if let Some(en_q) = local_en {
-                if let Ok((en_list, _)) = local_db.search_fts(&en_q, 1, per_source_limit) {
+                if let Ok((en_list, en_total)) = local_db.search_fts(&en_q, page, page_size) {
+                    db_total = db_total.max(en_total);
                     out.extend(en_list);
                 }
             }
-            out
+            (out, db_total)
         })
         .await;
-        if let Ok(list) = local_res {
+        if let Ok((list, db_total)) = local_res {
+            local_total_opt = Some(db_total);
             for item in list {
                 tagged_results.push((item, "local"));
             }
@@ -2562,12 +2577,17 @@ pub async fn api_search_omni(
             ("semantic_scholar", s2_res),
             ("pubmed", pm_res),
         ] {
-            if let Ok(outcome) = res {
-                if let Some(arr) = attempts_json(&outcome).as_array() {
-                    attempts.extend(arr.iter().cloned());
+            match res {
+                Ok(outcome) => {
+                    if let Some(arr) = attempts_json(&outcome).as_array() {
+                        attempts.extend(arr.iter().cloned());
+                    }
+                    for item in outcome.summaries() {
+                        tagged_results.push((item, tag));
+                    }
                 }
-                for item in outcome.summaries() {
-                    tagged_results.push((item, tag));
+                Err(_) => {
+                    attempts.push(omni_timeout_attempt(tag, timeout_dur.as_secs()));
                 }
             }
         }
@@ -2579,7 +2599,7 @@ pub async fn api_search_omni(
         let local_fut = tokio::task::spawn_blocking(move || {
             // 优先走 search_smart（公司名自动路由 applicant 倒排索引、专利号自动走规范号索引，避免公司名被 OR 拆成省份噪声）
             let mut out = local_db
-                .search_smart(&local_q, None, None, None, None, 1, per_source_limit)
+                .search_smart(&local_q, None, None, None, None, page, per_source_limit)
                 .ok()
                 .map(|(list, _, _)| list)
                 .unwrap_or_default();
@@ -2590,7 +2610,7 @@ pub async fn api_search_omni(
                 )
             {
                 if let Ok((like_list, _)) =
-                    local_db.search_like(&local_q, None, None, None, 1, per_source_limit)
+                    local_db.search_like(&local_q, None, None, None, page, per_source_limit)
                 {
                     out.extend(
                         like_list
@@ -2600,7 +2620,7 @@ pub async fn api_search_omni(
                 }
             }
             if let Some(en_q) = local_en {
-                if let Ok((en_list, _)) = local_db.search_fts(&en_q, 1, per_source_limit) {
+                if let Ok((en_list, _)) = local_db.search_fts(&en_q, page, per_source_limit) {
                     out.extend(en_list);
                 }
             }
@@ -2647,11 +2667,11 @@ pub async fn api_search_omni(
         let bocha_query = patent_query.clone();
         let bocha_fut = async move {
             let Some(key) = bocha_key_opt else {
-                return Vec::new();
+                return (Vec::new(), false);
             };
             let Ok(provider) = crate::search::providers::bocha::BochaSearchProvider::new(key)
             else {
-                return Vec::new();
+                return (Vec::new(), false);
             };
             match tokio::time::timeout(
                 std::time::Duration::from_secs(12),
@@ -2659,15 +2679,18 @@ pub async fn api_search_omni(
             )
             .await
             {
-                Ok(Ok(hits)) => hits
-                    .into_iter()
-                    .map(|h| h.to_patent_summary())
-                    .collect::<Vec<_>>(),
-                _ => Vec::new(),
+                Ok(Ok(hits)) => (
+                    hits.into_iter()
+                        .map(|h| h.to_patent_summary())
+                        .collect::<Vec<_>>(),
+                    false,
+                ),
+                Ok(Err(_)) => (Vec::new(), false),
+                Err(_) => (Vec::new(), true),
             }
         };
 
-        let (local_res, pat_res, oa_res, s2_res, bocha_list) = tokio::join!(
+        let (local_res, pat_res, oa_res, s2_res, (bocha_list, bocha_timed_out)) = tokio::join!(
             tokio::time::timeout(std::time::Duration::from_secs(8), local_fut),
             tokio::time::timeout(timeout_dur, patent_provider.search(patent_query)),
             tokio::time::timeout(timeout_dur, oa_p.search(academic_query.clone())),
@@ -2675,34 +2698,53 @@ pub async fn api_search_omni(
             bocha_fut,
         );
 
-        if let Ok(Ok(Some(local_list))) = local_res {
-            for item in local_list {
-                tagged_results.push((item, "local"));
+        match local_res {
+            Ok(Ok(Some(local_list))) => {
+                for item in local_list {
+                    tagged_results.push((item, "local"));
+                }
             }
+            Ok(Ok(None)) | Ok(Err(_)) => {}
+            Err(_) => attempts.push(omni_timeout_attempt("local", 8)),
         }
-        if let Ok(outcome) = pat_res {
-            if let Some(arr) = attempts_json(&outcome).as_array() {
-                attempts.extend(arr.iter().cloned());
+        match pat_res {
+            Ok(outcome) => {
+                if let Some(arr) = attempts_json(&outcome).as_array() {
+                    attempts.extend(arr.iter().cloned());
+                }
+                for item in outcome.summaries() {
+                    tagged_results.push((item, patent_tag));
+                }
             }
-            for item in outcome.summaries() {
-                tagged_results.push((item, patent_tag));
-            }
+            Err(_) => attempts.push(omni_timeout_attempt(patent_tag, timeout_dur.as_secs())),
         }
-        if let Ok(outcome) = oa_res {
-            if let Some(arr) = attempts_json(&outcome).as_array() {
-                attempts.extend(arr.iter().cloned());
+        match oa_res {
+            Ok(outcome) => {
+                if let Some(arr) = attempts_json(&outcome).as_array() {
+                    attempts.extend(arr.iter().cloned());
+                }
+                for item in outcome.summaries() {
+                    tagged_results.push((item, "openalex"));
+                }
             }
-            for item in outcome.summaries() {
-                tagged_results.push((item, "openalex"));
-            }
+            Err(_) => attempts.push(omni_timeout_attempt("openalex", timeout_dur.as_secs())),
         }
-        if let Ok(outcome) = s2_res {
-            if let Some(arr) = attempts_json(&outcome).as_array() {
-                attempts.extend(arr.iter().cloned());
+        match s2_res {
+            Ok(outcome) => {
+                if let Some(arr) = attempts_json(&outcome).as_array() {
+                    attempts.extend(arr.iter().cloned());
+                }
+                for item in outcome.summaries() {
+                    tagged_results.push((item, "semantic_scholar"));
+                }
             }
-            for item in outcome.summaries() {
-                tagged_results.push((item, "semantic_scholar"));
-            }
+            Err(_) => attempts.push(omni_timeout_attempt(
+                "semantic_scholar",
+                timeout_dur.as_secs(),
+            )),
+        }
+        if bocha_timed_out {
+            attempts.push(omni_timeout_attempt("bocha_web", 12));
         }
         for item in bocha_list {
             tagged_results.push((item, "bocha_web"));
@@ -2715,16 +2757,13 @@ pub async fn api_search_omni(
         .to_string()
         .parse::<i32>()
         .unwrap_or(2026);
-    let craap_summaries: Vec<PatentSummary> =
-        tagged_results.iter().map(|(s, _)| s.clone()).collect();
-    let craap_scores =
-        craap::score_batch_with_corroboration(&craap_summaries, scope, &[], current_year);
+    let craap_scores = craap::score_tagged_batch_with_corroboration(&tagged_results, current_year);
 
     // 同步推导 IPC 子空间锚点，使全域混搜与在线/本地检索共用一致的 IPC 降噪能力
     // 批量查库（避免循环逐条 N+1 阻塞异步线程，符合 AGENTS.md 工程铁律）
-    let pns: Vec<String> = craap_summaries
+    let pns: Vec<String> = tagged_results
         .iter()
-        .map(|item| item.patent_number.trim().to_string())
+        .map(|(item, _)| item.patent_number.trim().to_string())
         .filter(|pn| !pn.is_empty())
         .collect();
     let ipc_db = s.db.clone();
@@ -2751,7 +2790,9 @@ pub async fn api_search_omni(
 
     let (all_merged, local_cnt, patent_cnt, academic_cnt) =
         dedup_and_merge_omni_items(tagged_results);
-    let total = all_merged.len();
+    let total = local_total_opt
+        .map(|db_t| db_t.max(all_merged.len()))
+        .unwrap_or(all_merged.len());
     let shown: Vec<serde_json::Value> = all_merged.into_iter().take(page_size).collect();
 
     Json(json!({
@@ -3980,5 +4021,64 @@ mod search_dedup_pagination_tests {
             vec!["A61G10"],
             "跨种子共有核心 IPC A61G10(DF=2) 必须独占核心列表并剔除单篇边缘 E04C2(DF=1): {top_ipcs:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn api_search_omni_local_page2_does_not_repeat_page1() {
+        let state = crate::common::init_app_state(":memory:").expect("init app state");
+        for idx in 1..=15 {
+            let p = crate::patent::Patent {
+                id: format!("omni-pg-{idx:02}"),
+                patent_number: format!("CN992026{:04}A", idx),
+                title: format!("固态电池硫化物电解质界面调控方案 #{idx}"),
+                abstract_text: "固态电池负极界面阻挡枝晶穿透结构。".to_string(),
+                country: "CN".to_string(),
+                ..Default::default()
+            };
+            state.db.insert_patent(&p).expect("insert synthetic patent");
+        }
+
+        let res1 = api_search_omni(
+            State(state.clone()),
+            Json(json!({ "query": "固态电池", "scope": "local", "page": 1, "page_size": 5 })),
+        )
+        .await
+        .0;
+        let res2 = api_search_omni(
+            State(state),
+            Json(json!({ "query": "固态电池", "scope": "local", "page": 2, "page_size": 5 })),
+        )
+        .await
+        .0;
+
+        let ids1: Vec<&str> = res1["patents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["id"].as_str())
+            .collect();
+        let ids2: Vec<&str> = res2["patents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["id"].as_str())
+            .collect();
+        assert_eq!(ids1.len(), 5, "第 1 页应返回 5 条: {res1}");
+        assert_eq!(ids2.len(), 5, "第 2 页应返回 5 条: {res2}");
+        for id in &ids2 {
+            assert!(
+                !ids1.contains(id),
+                "第 2 页不得重复返回第 1 页结果 ({id}): p1={ids1:?} p2={ids2:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn omni_timeout_attempt_has_expected_fields() {
+        let att = super::omni_timeout_attempt("openalex", 10);
+        assert_eq!(att["source"], "openalex");
+        assert_eq!(att["ok"], false);
+        assert_eq!(att["status"], "timeout");
+        assert_eq!(att["latency_ms"], 10000);
     }
 }

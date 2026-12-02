@@ -719,23 +719,69 @@ fn build_control_io_spec(ctx: &PipelineContext, bom_items: &[BomItem]) -> String
         );
     }
 
+    let io_range_note = if successful.is_empty() {
+        format!("量程与上下限 {}（严禁估算）", MISSING_CALIBRATION_TAG)
+    } else {
+        let first_metric = safe_truncate_chars(successful[0].metrics.to_string().trim(), 80)
+            .replace('|', "｜")
+            .replace(['\r', '\n'], " ");
+        format!("依据实测基准 metrics={} 设定上下限", first_metric)
+    };
+    let actuator_summary = if control_parts.is_empty() {
+        "标准主控执行/传感节点".to_string()
+    } else {
+        control_parts
+            .iter()
+            .take(3)
+            .copied()
+            .collect::<Vec<_>>()
+            .join("、")
+            .replace('|', "｜")
+    };
+
+    md.push_str("\n| 通道/点位 | 信号类型 | 关联执行器/传感器 | 量程与控制逻辑说明 |\n");
+    md.push_str("| --- | --- | --- | --- |\n");
+    md.push_str("| DI_01 | 数字输入(DI) | 急停按钮 / 安全联锁开关 | 硬件常闭安全回路，触发即进入 SAFE_STOP |\n");
+    md.push_str(
+        "| DI_02 | 数字输入(DI) | 限位 / 到位反馈开关 | INIT 阶段零点标定与机械行程硬限位保护 |\n",
+    );
+    md.push_str(&format!(
+        "| DO_01 | 数字输出(DO) | {} | RUN 状态使能控制，FAULT/SAFE_STOP 毫秒级切断 |\n",
+        actuator_summary
+    ));
+    md.push_str(&format!(
+        "| AI_01 | 模拟/总线反馈(AI) | {} | {} |\n",
+        actuator_summary, io_range_note
+    ));
+    for (idx, part) in control_parts.iter().take(6).enumerate() {
+        let safe_part = part.replace('|', "｜").replace(['\r', '\n'], " ");
+        md.push_str(&format!(
+            "| IO_EXT_{:02} | 控制/采样通道 | {} | {} |\n",
+            idx + 1,
+            safe_part,
+            io_range_note
+        ));
+    }
+
     md
 }
 
 fn build_bench_test_outline(ctx: &PipelineContext) -> String {
     let has_success_exp = ctx.experiment_results.iter().any(|e| e.success);
     let perf_criterion = if has_success_exp {
-        "对照第 2.2 节实测 `metrics` 基准进行台架复现，偏差应在工程允许范围内。"
+        "对照第 2.2 节实测 metrics 基准进行台架复现，偏差应在工程允许范围内。"
     } else {
         "【待台架标定】首次上电记录空载电流、温升与响应延时作为基线。"
     };
 
     format!(
         "## 三、样机台架验收大纲\n\n\
-         1. **静态装配与安全检查**：核对机械 BOM 紧固件扭矩、绝缘阻抗与急停回路 `DI_01` 硬件切断功能。\n\
-         2. **空载 IO 与状态机联调**：验证 `IDLE -> INIT -> RUN -> SAFE_STOP` 状态切换及传感器零点漂移。\n\
-         3. **带载性能与边界工况测试**：{}\n\
-         4. **连续稳定性放行**：连续运行无异常告警、关键结构无干涉或过温即可签署样机放行。\n",
+         | 测试项 | 输入工况 | 目标指标 | 判定标准 |\n\
+         | --- | --- | --- | --- |\n\
+         | 1. 静态装配与安全检查 | 上电前静态检查与模拟急停触发 | 紧固件扭矩、绝缘阻抗与 DI_01 切断响应合格 | 无机械干涉且急停回路硬件可靠切断 |\n\
+         | 2. 空载 IO 与状态机联调 | 空载执行 IDLE -> INIT -> RUN -> SAFE_STOP | 全部状态机迁移有序、传感器零点稳定 | DI/DO/AI 信号采集无丢帧且限位准确 |\n\
+         | 3. 带载性能与边界工况测试 | 额定载荷与边界工况循环加载 | {} | 关键物理量波动满足工程设计与控制容差 |\n\
+         | 4. 连续稳定性放行 | 额定工况连续稳态运行测试 | 无故障停机、无关键部件干涉或过温 | 连续运行指标稳定即可签署样机放行 |\n",
         perf_criterion
     )
 }

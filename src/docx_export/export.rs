@@ -512,11 +512,32 @@ fn format_docx_table_row(cells: &[&str], column_width: usize, is_header: bool) -
     row
 }
 
+/// 清洗并转义 XML 1.0 文本：剔除非法控制字符（仅保留 `\t`、`\n`、`\r` 及 `>= 0x20` 合法字符，排除 `0xFFFE`/`0xFFFF`）并转义 XML 特殊字符。
+pub fn sanitize_xml_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        let valid_xml_char = ch == '\t'
+            || ch == '\n'
+            || ch == '\r'
+            || (ch >= '\u{20}' && !matches!(ch, '\u{FFFE}' | '\u{FFFF}'));
+        if !valid_xml_char {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// 转义 XML 特殊字符
 fn sanitize_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    sanitize_xml_text(s)
 }
 
 #[cfg(test)]
@@ -643,5 +664,33 @@ mod tests {
             xml.matches("<w:t ").count() + xml.matches("<w:t>").count(),
             xml.matches("</w:t>").count()
         );
+    }
+
+    #[test]
+    fn generated_docx_strips_illegal_xml_control_chars() {
+        let params = ExportParams {
+            response_text:
+                "含换页符\x0C与空字节\x00与退格\x08与垂直制表\x0B以及控制符\x1F\t保留制表"
+                    .to_string(),
+            patent_number: "CN99\x00123456A".to_string(),
+            applicant: "申请人\x0C测试".to_string(),
+            oa_type: "一通\x08".to_string(),
+        };
+        let docx = generate_docx(&params).expect("DOCX with control chars should generate cleanly");
+        let mut archive = ZipArchive::new(Cursor::new(docx)).expect("valid zip");
+        let mut doc = archive
+            .by_name("word/document.xml")
+            .expect("word/document.xml");
+        let mut xml = String::new();
+        doc.read_to_string(&mut xml).expect("readable xml");
+
+        for bad in ['\x00', '\x08', '\x0B', '\x0C', '\x1F'] {
+            assert!(
+                !xml.contains(bad),
+                "word/document.xml 不得包含非法 XML 1.0 控制字符 {:?}",
+                bad
+            );
+        }
+        assert!(xml.contains("含换页符与空字节与退格与垂直制表以及控制符\t保留制表"));
     }
 }
