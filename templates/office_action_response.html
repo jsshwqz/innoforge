@@ -1063,6 +1063,11 @@
         return val || null;
     }
 
+    function getSelectedOaType(fallback) {
+        var checked = document.querySelector('input[name="oa_type"]:checked');
+        return (checked && checked.value) ? checked.value : (fallback || 'first_exam');
+    }
+
     // UA1: 从 OA 文本中自动抽取对比文件公开号
 
     // T1: 自动获取对比文献全文
@@ -1198,7 +1203,8 @@
     async function oaHistoryCompare() {
         var patent = getMyPatent();
         var oa = getOA();
-        if (!patent || !patent.id) {
+        var patentId = (patent && typeof patent === 'object' && patent.id) || getCurrentPatentNumber() || (typeof patent === 'string' ? patent : '');
+        if (!patentId) {
             alert('请先选择专利');
             return;
         }
@@ -1209,9 +1215,9 @@
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    patent_id: patent.id,
-                    current_oa_type: document.getElementById('oa-type-select')?.value || 'second_rejection',
-                    current_oa_text: oa ? oa.content : ''
+                    patent_id: patentId,
+                    current_oa_type: getSelectedOaType('second_rejection'),
+                    current_oa_text: oa ? (typeof oa === 'string' ? oa : (oa.content || '')) : ''
                 })
             });
             var data = await resp.json();
@@ -1311,11 +1317,13 @@
     async function recommendStrategy() {
         var patent = getMyPatent();
         var oa = getOA();
-        if (!patent || !patent.content || patent.content.length < 50) {
+        var patentContent = typeof patent === 'string' ? patent : ((patent && patent.content) || '');
+        var oaContent = typeof oa === 'string' ? oa : ((oa && oa.content) || '');
+        if (!patentContent || patentContent.length < 50) {
             alert('请先上传或粘贴专利');
             return;
         }
-        if (!oa || !oa.content || oa.content.length < 50) {
+        if (!oaContent || oaContent.length < 50) {
             alert('请先输入OA文本');
             return;
         }
@@ -1335,10 +1343,10 @@
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    oa_type: document.getElementById('oa-type-select')?.value || 'second_rejection',
-                    my_patent: patent.content,
+                    oa_type: getSelectedOaType('first_exam'),
+                    my_patent: patentContent,
                     refs: refsText,
-                    oa_text: oa.content
+                    oa_text: oaContent
                 })
             });
             var data = await resp.json();
@@ -1418,21 +1426,21 @@
                 for (var st = 0; st < 5; st++) {
                     stars += st < s.priority ? '⭐' : '☆';
                 }
-                html += '<div class="strategy-card" data-name="' + s.name.replace(/"/g, '&quot;') + '" style="margin:8px 0;padding:12px;border:1px solid #30363d;border-radius:8px;background:#161b22;">';
+                html += '<div class="strategy-card" data-name="' + escapeAttr(s.name) + '" style="margin:8px 0;padding:12px;border:1px solid #30363d;border-radius:8px;background:#161b22;">';
                 html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">';
-                html += '<strong style="color:#d29922;font-size:14px;">' + s.name + '</strong>';
-                html += '<button class="btn-strategy-select" onclick="selectStrategy(\'' + s.name.replace(/'/g, "\'") + '\')" style="padding:4px 12px;border:1px solid #d29922;border-radius:4px;background:transparent;color:#d29922;cursor:pointer;font-size:12px;">' + (t('oa.strategy.select') || '采用此策略') + '</button>';
+                html += '<strong style="color:#d29922;font-size:14px;">' + escapeHtml(s.name) + '</strong>';
+                html += '<button type="button" class="btn-strategy-select" data-strategy-name="' + escapeAttr(s.name) + '" style="padding:4px 12px;border:1px solid #d29922;border-radius:4px;background:transparent;color:#d29922;cursor:pointer;font-size:12px;">' + escapeHtml(t('oa.strategy.select') || '采用此策略') + '</button>';
                 html += '</div>';
                 // 概率进度条
-                html += '<div style="margin-bottom:6px;"><span style="color:#8b949e;font-size:12px;">' + (t('oa.strategy.probability') || '成功概率') + ': </span><div style="display:inline-block;width:120px;height:8px;background:#21262d;border-radius:4px;vertical-align:middle;overflow:hidden;"><div style="width:' + s.probability + '%;height:100%;background:' + probColor + ';border-radius:4px;"></div></div> <span style="color:' + probColor + ';font-size:12px;">' + s.probability + '%</span></div>';
+                html += '<div style="margin-bottom:6px;"><span style="color:#8b949e;font-size:12px;">' + escapeHtml(t('oa.strategy.probability') || '成功概率') + ': </span><div style="display:inline-block;width:120px;height:8px;background:#21262d;border-radius:4px;vertical-align:middle;overflow:hidden;"><div style="width:' + s.probability + '%;height:100%;background:' + probColor + ';border-radius:4px;"></div></div> <span style="color:' + probColor + ';font-size:12px;">' + s.probability + '%</span></div>';
                 // 优先级星标
-                html += '<div style="margin-bottom:6px;"><span style="color:#8b949e;font-size:12px;">' + (t('oa.strategy.priority') || '优先级') + ': </span><span style="font-size:14px;">' + stars + '</span></div>';
+                html += '<div style="margin-bottom:6px;"><span style="color:#8b949e;font-size:12px;">' + escapeHtml(t('oa.strategy.priority') || '优先级') + ': </span><span style="font-size:14px;">' + stars + '</span></div>';
                 // 推荐理由
                 if (s.reason) {
-                    html += '<div style="margin-bottom:4px;"><span style="color:#8b949e;font-size:12px;">' + (t('oa.strategy.reason') || '推荐理由') + ': </span><span style="color:#c9d1d9;font-size:13px;">' + s.reason + '</span></div>';
+                    html += '<div style="margin-bottom:4px;"><span style="color:#8b949e;font-size:12px;">' + escapeHtml(t('oa.strategy.reason') || '推荐理由') + ': </span><span style="color:#c9d1d9;font-size:13px;">' + escapeHtml(s.reason) + '</span></div>';
                 }
                 if (s.operation) {
-                    html += '<div style="color:#c9d1d9;font-size:13px;">具体操作: ' + s.operation + '</div>';
+                    html += '<div style="color:#c9d1d9;font-size:13px;">具体操作: ' + escapeHtml(s.operation) + '</div>';
                 }
                 html += '</div>';
             }
@@ -1440,13 +1448,13 @@
 
         // 渲染不推荐策略（灰色折叠）
         if (notRecommended.length > 0) {
-            html += '<details style="margin-top:12px;"><summary style="cursor:pointer;color:#8b949e;font-size:13px;">' + (t('oa.strategy.notRecommended') || '不推荐') + ' (' + notRecommended.length + ')</summary>';
+            html += '<details style="margin-top:12px;"><summary style="cursor:pointer;color:#8b949e;font-size:13px;">' + escapeHtml(t('oa.strategy.notRecommended') || '不推荐') + ' (' + notRecommended.length + ')</summary>';
             for (var ni = 0; ni < notRecommended.length; ni++) {
                 var nr = notRecommended[ni];
                 html += '<div style="margin:6px 0;padding:8px;border:1px solid #21262d;border-radius:4px;background:#0d1117;opacity:0.6;">';
-                html += '<strong style="color:#6e7681;">' + nr.name + '</strong>';
+                html += '<strong style="color:#6e7681;">' + escapeHtml(nr.name) + '</strong>';
                 if (nr.reason) {
-                    html += '<div style="color:#6e7681;font-size:12px;">原因: ' + nr.reason + '</div>';
+                    html += '<div style="color:#6e7681;font-size:12px;">原因: ' + escapeHtml(nr.reason) + '</div>';
                 }
                 html += '</div>';
             }
@@ -1458,7 +1466,13 @@
             html += '<div style="margin-top:12px;padding:12px;border:1px solid #30363d;border-radius:8px;background:#161b22;"><strong style="color:#58a6ff;">综合建议</strong><div style="color:#c9d1d9;font-size:13px;margin-top:6px;">' + DOMPurify.sanitize(renderMarkdown(generalAdvice)) + '</div></div>';
         }
 
-        div.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ['target', 'data-name'] });
+        div.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ['target', 'data-name', 'data-strategy-name'] });
+        div.addEventListener('click', function(evt) {
+            var btn = evt.target && evt.target.closest ? evt.target.closest('.btn-strategy-select') : null;
+            if (!btn) return;
+            var name = btn.getAttribute('data-strategy-name');
+            if (name) selectStrategy(name);
+        });
         result.appendChild(div);
     }
 
@@ -1482,7 +1496,7 @@
         // 更新按钮文字
         var buttons = document.querySelectorAll('.btn-strategy-select');
         for (var i = 0; i < buttons.length; i++) {
-            if (buttons[i].getAttribute('onclick') && buttons[i].getAttribute('onclick').indexOf(strategyName) >= 0) {
+            if (buttons[i].getAttribute('data-strategy-name') === strategyName) {
                 buttons[i].textContent = (t('oa.strategy.selected') || '已选择') + ' ✓';
                 buttons[i].style.background = '#d29922';
                 buttons[i].style.color = '#0d1117';
@@ -1517,11 +1531,16 @@
             if (typeof lastAnalysisRawText !== 'undefined' && lastAnalysisRawText && lastAnalysisRawText.length > 50) {
                 responseText = lastAnalysisRawText;
             } else {
-                alert(t('oa.quality.noResponse') || '请先生成答复文本');
-                return;
+                responseText = (document.querySelector('.result-content') || {}).innerText || '';
             }
         }
-        if (!oa || !oa.content || oa.content.length < 50) {
+        if (!responseText || responseText.trim().length < 50) {
+            alert(t('oa.quality.noResponse') || '请先生成答复文本');
+            return;
+        }
+        var oaContent = typeof oa === 'string' ? oa : ((oa && oa.content) || '');
+        var patentContent = typeof patent === 'string' ? patent : ((patent && patent.content) || '');
+        if (!oaContent || oaContent.length < 50) {
             alert('请先输入OA文本');
             return;
         }
@@ -1534,8 +1553,8 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     response_text: responseText,
-                    oa_text: oa.content,
-                    my_patent: patent ? (patent.content || '') : ''
+                    oa_text: oaContent,
+                    my_patent: patentContent
                 })
             });
             var data = await resp.json();
@@ -1543,15 +1562,15 @@
             var div = document.createElement('div');
             div.style.marginTop = '20px';
             div.id = 'quality-score-result';
-            var html = '<h3 style="color:#58a6ff;">📊 ' + (t('oa.quality.title') || '答复质量评估') + '</h3>';
+            var html = '<h3 style="color:#58a6ff;">📊 ' + escapeHtml(t('oa.quality.title') || '答复质量评估') + '</h3>';
             // #106: Read new contract shape (B approach)
             if (data.parsed === false) {
                 html += '<div style="margin:16px 0;padding:12px;border:1px solid #f85149;border-radius:8px;background:#1c0d0d;color:#c9d1d9;">';
-                html += '<p style="color:#f85149;font-weight:600;">' + (t('oa.quality.parseFailed') || '评分解析失败，无法提取数值评分') + '</p>';
+                html += '<p style="color:#f85149;font-weight:600;">' + escapeHtml(t('oa.quality.parseFailed') || '评分解析失败，无法提取数值评分') + '</p>';
                 if (data.error) { html += '<p style="font-size:13px;margin-top:8px;">' + escapeHtml(data.error) + '</p>'; }
                 if (data.raw) { html += '<details style="margin-top:8px;"><summary style="cursor:pointer;color:#8b949e;">raw</summary><pre style="font-size:12px;white-space:pre-wrap;word-break:break-all;">' + escapeHtml(data.raw) + '</pre></details>'; }
                 html += '</div>';
-                div.innerHTML = html;
+                div.innerHTML = DOMPurify.sanitize(html);
                 result.appendChild(div);
                 return;
             }
@@ -1566,9 +1585,9 @@
             }
             if (scoreNum !== undefined && scoreNum !== null) {
                 html += '<div style="display:flex;gap:24px;align-items:center;margin:16px 0;padding:12px;border:1px solid #30363d;border-radius:8px;">';
-                html += '<div><span style="color:#8b949e;">' + (t('oa.quality.total') || '总分') + ': </span><span style="font-size:28px;font-weight:700;color:#58a6ff;">' + scoreNum + '</span><span style="color:#8b949e;">/' + maxScore + '</span></div>';
+                html += '<div><span style="color:#8b949e;">' + escapeHtml(t('oa.quality.total') || '总分') + ': </span><span style="font-size:28px;font-weight:700;color:#58a6ff;">' + escapeHtml(String(scoreNum)) + '</span><span style="color:#8b949e;">/' + escapeHtml(String(maxScore)) + '</span></div>';
                 if (grade) {
-                    html += '<div><span style="color:#8b949e;">' + (t('oa.quality.grade') || '等级') + ': </span><span style="font-size:28px;font-weight:700;color:' + gradeColor + ';">' + escapeHtml(grade) + '</span></div>';
+                    html += '<div><span style="color:#8b949e;">' + escapeHtml(t('oa.quality.grade') || '等级') + ': </span><span style="font-size:28px;font-weight:700;color:' + gradeColor + ';">' + escapeHtml(grade) + '</span></div>';
                 }
                 html += '</div>';
             }
@@ -1587,22 +1606,22 @@
                     if (val === undefined || val === null) continue;
                     var color = val >= 7 ? '#3fb950' : (val >= 5 ? '#d29922' : '#f85149');
                     html += '<div style="margin-bottom:8px;"><span style="display:inline-block;width:140px;color:#8b949e;">' + escapeHtml(dims[i].label) + '</span>';
-                    html += '<span style="color:' + color + ';font-weight:600;">' + val + '</span>';
+                    html += '<span style="color:' + color + ';font-weight:600;">' + escapeHtml(String(val)) + '</span>';
                     html += '<div style="display:inline-block;width:120px;height:8px;background:#21262d;border-radius:4px;margin-left:8px;vertical-align:middle;overflow:hidden;">';
                     html += '<div style="width:' + (val * 10) + '%;height:100%;background:' + color + ';border-radius:4px;"></div></div></div>';
                 }
                 html += '</div></div>';
             }
             if (data.weaknesses) {
-                html += '<div style="margin:12px 0;"><h4 style="color:#d29922;">' + (t('oa.quality.weaknesses') || '薄弱点') + '</h4><div style="color:#c9d1d9;font-size:13px;line-height:1.8;">' + DOMPurify.sanitize(renderMarkdown(data.weaknesses)) + '</div></div>';
+                html += '<div style="margin:12px 0;"><h4 style="color:#d29922;">' + escapeHtml(t('oa.quality.weaknesses') || '薄弱点') + '</h4><div style="color:#c9d1d9;font-size:13px;line-height:1.8;">' + DOMPurify.sanitize(renderMarkdown(data.weaknesses)) + '</div></div>';
             }
             if (data.suggestions) {
-                html += '<div style="margin:12px 0;"><h4 style="color:#3fb950;">' + (t('oa.quality.suggestions') || '改进建议') + '</h4><div style="color:#c9d1d9;font-size:13px;line-height:1.8;">' + DOMPurify.sanitize(renderMarkdown(data.suggestions)) + '</div></div>';
+                html += '<div style="margin:12px 0;"><h4 style="color:#3fb950;">' + escapeHtml(t('oa.quality.suggestions') || '改进建议') + '</h4><div style="color:#c9d1d9;font-size:13px;line-height:1.8;">' + DOMPurify.sanitize(renderMarkdown(data.suggestions)) + '</div></div>';
             }
             if (data.raw) {
                 html += '<div style="color:#c9d1d9;font-size:13px;line-height:1.8;padding:12px;border:1px solid #30363d;border-radius:8px;">' + DOMPurify.sanitize(renderMarkdown(data.raw)) + '</div>';
             }
-            div.innerHTML = html;
+            div.innerHTML = DOMPurify.sanitize(html, { USE_PROFILES: { html: true, svg: true, svgFilters: false } });
             result.appendChild(div);
         } catch(e) {
             alert((t('oa.quality.scoreError') || '评分失败') + ': ' + e.message);
@@ -1761,121 +1780,6 @@
         }
     }
 
-    // P3-T3: 答复质量量化评估
-    async function qualityScore() {
-        var patent = getMyPatent();
-        var oa = getOA();
-        var responseText = lastAnalysisRawText || (document.querySelector('.result-content') || {}).innerText || '';
-        if (!responseText || responseText.length < 50) {
-            alert(t('oa.quality.noResponse') || '请先生成答复文本');
-            return;
-        }
-        var btn = document.getElementById('btn-quality-score');
-        btn.disabled = true;
-        btn.innerHTML = '⏳ ' + (t('oa.quality.loading') || '评分中...');
-        try {
-            var resp = await fetch('/api/ai/oa-quality-score', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    response_text: responseText,
-                    oa_text: oa ? oa.content : '',
-                    my_patent: patent ? patent.content : ''
-                })
-            });
-            var data = await resp.json();
-            var result = document.getElementById('result');
-            var div = document.createElement('div');
-            div.style.marginTop = '20px';
-            var html = '<h3 style="color:#58a6ff;">📊 ' + (t('oa.quality.title') || '答复质量评估') + '</h3>';
-            // #106: Read new contract shape (B approach)
-            if (data.parsed === false) {
-                html += '<div style="margin:16px 0;padding:12px;border:1px solid #f85149;border-radius:8px;background:#1c0d0d;color:#c9d1d9;">';
-                html += '<p style="color:#f85149;font-weight:600;">' + (t('oa.quality.parseFailed') || '评分解析失败，无法提取数值评分') + '</p>';
-                if (data.error) { html += '<p style="font-size:13px;margin-top:8px;">' + escapeHtml(data.error) + '</p>'; }
-                if (data.raw) { html += '<details style="margin-top:8px;"><summary style="cursor:pointer;color:#8b949e;">raw</summary><pre style="font-size:12px;white-space:pre-wrap;word-break:break-all;">' + escapeHtml(data.raw) + '</pre></details>'; }
-                html += '</div>';
-                div.innerHTML = html;
-                result.appendChild(div);
-                return;
-            }
-            else if (data.error) { alert(data.error); return; }
-            var scoreNum = data.score;
-            var maxScore = data.max || 10;
-            var dimensions = data.dimensions || [];
-            var grade = data.grade || 'N/A';
-            var gradeColor = '#3fb950';
-            if (grade === 'C') gradeColor = '#d29922';
-            if (grade === 'D') gradeColor = '#f85149';
-            if (data.out_of_bounds === true && data.warning) {
-                html += '<div style="margin:8px 0;padding:8px 12px;border:1px solid #d29922;border-radius:6px;background:#1c1a0d;color:#d29922;font-size:13px;">⚠️ ' + escapeHtml(data.warning) + '</div>';
-            }
-            html += '<div style="display:flex;gap:24px;align-items:center;margin-bottom:16px;padding:12px;border:1px solid #30363d;border-radius:8px;background:#0d1117;">';
-            html += '<div style="text-align:center;"><div style="font-size:32px;font-weight:bold;color:#58a6ff;">' + escapeHtml(String(scoreNum !== undefined && scoreNum !== null ? scoreNum : 'N/A')) + '</div><div style="font-size:12px;color:#8b949e;">' + (t('oa.quality.total') || '总分') + '</div></div>';
-            html += '<div style="text-align:center;"><div style="font-size:32px;font-weight:bold;color:' + gradeColor + ';">' + escapeHtml(grade) + '</div><div style="font-size:12px;color:#8b949e;">' + (t('oa.quality.grade') || '等级') + '</div></div>';
-            html += '</div>';
-            if (dimensions.length > 0) {
-                var radarLabels = dimensions.map(function(d) { return d.name; });
-                var radarValues = dimensions.map(function(d) { return parseFloat(d.score || 0); });
-                html += '<div style="margin-bottom:16px;">' + renderRadarChart(radarLabels, radarValues) + '</div>';
-                html += '<div style="margin-bottom:16px;">';
-                for (var i = 0; i < dimensions.length; i++) {
-                    var val = parseFloat(dimensions[i].score || 0);
-                    var barColor = val >= 7 ? '#3fb950' : (val >= 5 ? '#d29922' : '#f85149');
-                    html += '<div style="margin-bottom:8px;">';
-                    html += '<div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px;"><span>' + escapeHtml(dimensions[i].name) + '</span><span style="font-weight:bold;color:' + barColor + ';">' + escapeHtml(String(dimensions[i].score !== undefined ? dimensions[i].score : '-')) + '</span></div>';
-                    html += '<div style="height:6px;background:#21262d;border-radius:3px;overflow:hidden;"><div style="height:100%;width:' + (val * 10) + '%;background:' + barColor + ';border-radius:3px;"></div></div>';
-                    html += '</div>';
-                }
-                html += '</div>';
-            }
-            if (data.weaknesses) {
-                html += '<div style="margin-bottom:12px;padding:10px 14px;border:1px solid #f85149;border-radius:6px;background:#1c0d0d;"><strong style="color:#f85149;">⚠️ ' + (t('oa.quality.weaknesses') || '薄弱点') + '</strong><div style="font-size:13px;line-height:1.6;color:#c9d1d9;margin-top:6px;">' + DOMPurify.sanitize(renderMarkdown(data.weaknesses)) + '</div></div>';
-            }
-            if (data.suggestions) {
-                html += '<div style="margin-bottom:12px;padding:10px 14px;border:1px solid #3fb950;border-radius:6px;background:#0d1c0d;"><strong style="color:#3fb950;">💡 ' + (t('oa.quality.suggestions') || '改进建议') + '</strong><div style="font-size:13px;line-height:1.6;color:#c9d1d9;margin-top:6px;">' + DOMPurify.sanitize(renderMarkdown(data.suggestions)) + '</div></div>';
-            }
-            div.innerHTML = DOMPurify.sanitize(html, { USE_PROFILES: { html: true, svg: true, svgFilters: false } });
-            result.appendChild(div);
-        } catch(e) {
-            alert((t('oa.quality.scoreError') || '评分失败') + ': ' + e.message);
-        } finally {
-            btn.disabled = false;
-            btn.innerHTML = '📊 <span data-i18n="oa.quality.btn">' + (t('oa.quality.btn') || '质量评估') + '</span>';
-        }
-    }
-
-    // 雷达图 SVG 渲染
-    function renderRadarChart(labels, values) {
-        var n = labels.length;
-        if (n < 3) return '';
-        var size = 240, cx = size / 2, cy = size / 2, r = 80;
-        var angle = function(i) { return -Math.PI / 2 + (2 * Math.PI * i / n); };
-        var point = function(i, radius) { return [cx + radius * Math.cos(angle(i)), cy + radius * Math.sin(angle(i))]; };
-        var svg = '<svg width="' + size + '" height="' + size + '" style="display:block;margin:0 auto;">';
-        // 网格
-        for (var g = 1; g <= 5; g++) {
-            var gr = r * g / 5;
-            var pts = [];
-            for (var i = 0; i < n; i++) { var p = point(i, gr); pts.push(p[0] + ',' + p[1]); }
-            svg += '<polygon points="' + pts.join(' ') + '" fill="none" stroke="#30363d" stroke-width="1"/>';
-        }
-        // 轴线 + 标签
-        for (var i = 0; i < n; i++) {
-            var p = point(i, r);
-            svg += '<line x1="' + cx + '" y1="' + cy + '" x2="' + p[0] + '" y2="' + p[1] + '" stroke="#30363d" stroke-width="1"/>';
-            var lp = point(i, r + 18);
-            svg += '<text x="' + lp[0] + '" y="' + lp[1] + '" text-anchor="middle" dominant-baseline="middle" fill="#8b949e" font-size="10">' + escapeHtml(labels[i]) + '</text>';
-        }
-        // 数据多边形
-        var dpts = [];
-        for (var i = 0; i < n; i++) { var p = point(i, r * Math.min(values[i] / 10, 1)); dpts.push(p[0] + ',' + p[1]); }
-        svg += '<polygon points="' + dpts.join(' ') + '" fill="rgba(88,166,255,0.2)" stroke="#58a6ff" stroke-width="2"/>';
-        // 数据点
-        for (var i = 0; i < n; i++) { var p = point(i, r * Math.min(values[i] / 10, 1)); svg += '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="3" fill="#58a6ff"/>'; }
-        svg += '</svg>';
-        return svg;
-    }
     function switchOaPanelTab(idx) {
         if (!window._oaPanelTabs) return;
         for (var i = 0; i < window._oaPanelTabs.length; i++) {
@@ -2463,17 +2367,26 @@
         container.innerHTML = DOMPurify.sanitize('<div class="result-box" style="border-color:#30363d;"><div class="result-content" id="streaming-result" style="padding:16px;font-size:13px;line-height:1.8;color:#c9d1d9;white-space:pre-wrap;word-break:break-word;max-height:70vh;overflow-y:auto;font-family:Consolas,monospace;"><div style="text-align:center;padding:40px 20px;color:#8b949e;"><div style="display:inline-block;width:32px;height:32px;border:3px solid #30363d;border-top-color:#58a6ff;border-radius:50%;animation:oa-spin 0.8s linear infinite;margin-bottom:16px;"></div><div style="font-size:14px;">' + (t('oar.analyzing') || '分析中...') + '</div><div style="font-size:12px;margin-top:8px;color:#6e7681;">' + (t('oar.analyzingHint') || 'AI 正在分析，请耐心等待 1-3 分钟') + '</div></div></div></div>');
 
         // Try non-streaming POST first (DeepSeek 流式返回内容不同)
+        var _nonStreamAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        var _nonStreamTimer = null;
         try {
-            // 非流式请求加 15 秒超时，超时则 fallback 到流式 SSE（隧道/代理兼容）
-            var _fetchTimeout = new Promise(function(_, reject) { setTimeout(function() { reject(new Error('非流式超时，转流式')); }, 15000); });
+            // 非流式请求加 15 秒超时，超时后先中止原非流式请求再 fallback 到流式 SSE（避免双重 LLM 计费）
+            var _fetchTimeout = new Promise(function(_, reject) {
+                _nonStreamTimer = setTimeout(function() {
+                    if (_nonStreamAbort) _nonStreamAbort.abort();
+                    reject(new Error('非流式超时，转流式'));
+                }, 15000);
+            });
             var resp2 = await Promise.race([
                 fetch('/api/ai/office-action-response', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify(body)
+                    body: JSON.stringify(body),
+                    signal: _nonStreamAbort ? _nonStreamAbort.signal : undefined
                 }),
                 _fetchTimeout
             ]);
+            if (_nonStreamTimer) { clearTimeout(_nonStreamTimer); _nonStreamTimer = null; }
             var data2 = await resp2.json();
             if (data2.error) throw new Error(data2.error);
             lastAnalysisRawText = data2.analysis || '';
@@ -2490,6 +2403,10 @@
             showChecklist();
             loadOaHistory();
         } catch (e) {
+            if (_nonStreamTimer) { clearTimeout(_nonStreamTimer); _nonStreamTimer = null; }
+            if (_nonStreamAbort && !_nonStreamAbort.signal.aborted) {
+                _nonStreamAbort.abort();
+            }
             // Fallback: try SSE streaming
             console.warn('Non-streaming POST failed, falling back to SSE streaming:', e.message);
             try {
@@ -2772,7 +2689,7 @@
         html += '</div>';
         html += '<div style="border-top:1px solid #30363d;padding:8px 12px;display:flex;gap:8px;">';
         html += '<input id="oa-discuss-input" type="text" placeholder="' + (t('oar.discussPlaceholder') || '输入讨论内容...') + '" style="flex:1;background:#161b22;border:1px solid #30363d;border-radius:6px;padding:8px 12px;color:#c9d1d9;font-size:13px;" onkeydown="if(event.key===\'Enter\')sendOADiscussion()">';
-        html += '<label style="cursor:pointer;color:#58a6ff;font-size:18px;padding:4px 8px;border-radius:6px;user-select:none;" title="上传截图或文件（PDF / DOCX / OFD / PPTX / XLSX / STEP / STL / LaTeX / 图片）">📎<input type="file" id="oa-discuss-file" accept="image/*,.pdf,.docx,.pptx,.xlsx,.ofd,.step,.stp,.iges,.igs,.stl,.txt,.md,.csv,.tsv,.json,.yaml,.yml,.tex,.bib,.html,.htm,.xml,.rtf,.dxf" style="display:none;" onchange="attachDiscussFile()"></label>';
+        html += '<label style="cursor:pointer;color:#58a6ff;font-size:18px;padding:4px 8px;border-radius:6px;user-select:none;" title="上传截图或文件（PDF / DOCX / OFD / PPTX / XLSX / STEP / STL / LaTeX / 图片）">📎<input type="file" id="oa-discuss-file" accept="image/*,.pdf,.docx,.pptx,.xlsx,.ofd,.step,.stp,.iges,.igs,.stl,.txt,.md,.csv,.tsv,.json,.yaml,.yml,.tex,.bib,.html,.htm,.xml,.rtf,.dxf" style="display:none;"></label>';
         html += '<span id="oa-discuss-file-label" style="color:#8b949e;font-size:12px;padding:8px 0;display:none;align-items:center;gap:6px;"></span>';
         html += '<button onclick="sendOADiscussion()" style="background:#238636;color:#fff;border:none;border-radius:6px;padding:8px 16px;cursor:pointer;font-size:13px;white-space:nowrap;">' + (t('oar.discussSend') || '发送') + '</button>';
         html += '</div>';
@@ -4385,8 +4302,7 @@
             }
             var discussions = data.discussions || [];
             if (discussions.length === 0) {
-                var t = window.__t || function(k) { return k; };
-                listEl.innerHTML = DOMPurify.sanitize('<div style="padding:12px;color:#8b949e;text-align:center;">' + (t('oar.discussHistoryEmpty') || '暂无历史讨论记录') + '</div>');
+                listEl.innerHTML = DOMPurify.sanitize('<div style="padding:12px;color:#8b949e;text-align:center;">' + escapeHtml(t('oar.discussHistoryEmpty') || '暂无历史讨论记录') + '</div>');
                 return;
             }
             var html = '';
@@ -4422,8 +4338,7 @@
         }
         var container = document.getElementById('oa-discuss-messages');
         if (container) {
-            var t = window.__t || function(k) { return k; };
-            container.innerHTML = DOMPurify.sanitize('<div style="color:#8b949e;font-size:13px;padding:8px;text-align:center;">🤖 ' + (t('oar.discussReady') || 'AI 分析已完成，请审阅。有任何疑问可以在此讨论。确认无误后点击下方按钮生成答复书。') + '</div>');
+            container.innerHTML = DOMPurify.sanitize('<div style="color:#8b949e;font-size:13px;padding:8px;text-align:center;">🤖 ' + escapeHtml(t('oar.discussReady') || 'AI 分析已完成，请审阅。有任何疑问可以在此讨论。确认无误后点击下方按钮生成答复书。') + '</div>');
         }
     }
 
@@ -4461,7 +4376,6 @@
                 });
             }
             if (container) container.scrollTop = container.scrollHeight;
-            var t = window.__t || function(k) { return k; };
             var input = document.getElementById('oa-discuss-input');
             if (input) input.placeholder = t('oar.discussRecovered') || '已恢复讨论，继续输入...';
         } catch (e) {
@@ -4560,7 +4474,6 @@
 
     // ========== OA 讨论导入功能 ==========
     function showOADiscussImportDialog() {
-        var t = window.__t || function(k) { return k; };
         var title = t('oar.discussImportTitle') || '导入讨论记录';
         var desc = t('oar.discussImportDesc') || '粘贴已有的讨论内容（纯文本即可），将保存为一条历史讨论';
         var placeholder = t('oar.discussImportPlaceholder') || '在此粘贴讨论文本...';
@@ -4570,19 +4483,19 @@
         dialog.id = 'oa-import-dialog';
         dialog.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.6);z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px;';
 
-        dialog.innerHTML = ''
+        dialog.innerHTML = DOMPurify.sanitize(''
             + '<div style="background:#161b22;border:1px solid #30363d;border-radius:12px;padding:24px;max-width:600px;width:100%;max-height:80vh;display:flex;flex-direction:column;">'
             + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">'
-            + '<h3 style="margin:0;color:#c9d1d9;">' + title + '</h3>'
+            + '<h3 style="margin:0;color:#c9d1d9;">' + escapeHtml(title) + '</h3>'
             + '<button onclick="document.getElementById(\'oa-import-dialog\').remove()" style="background:none;border:none;color:#8b949e;font-size:20px;cursor:pointer;padding:0 4px;">&times;</button>'
             + '</div>'
-            + '<p style="margin:0 0 12px 0;color:#8b949e;font-size:13px;line-height:1.5;">' + desc + '</p>'
-            + '<textarea id="oa-import-textarea" style="width:100%;min-height:200px;flex:1;background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:12px;color:#c9d1d9;font-family:monospace;font-size:13px;resize:vertical;" placeholder="' + placeholder + '"></textarea>'
+            + '<p style="margin:0 0 12px 0;color:#8b949e;font-size:13px;line-height:1.5;">' + escapeHtml(desc) + '</p>'
+            + '<textarea id="oa-import-textarea" style="width:100%;min-height:200px;flex:1;background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:12px;color:#c9d1d9;font-family:monospace;font-size:13px;resize:vertical;" placeholder="' + escapeAttr(placeholder) + '"></textarea>'
             + '<div style="margin-top:16px;display:flex;justify-content:flex-end;gap:8px;">'
             + '<button onclick="document.getElementById(\'oa-import-dialog\').remove()" style="padding:8px 16px;background:#21262d;border:1px solid #30363d;border-radius:6px;color:#c9d1d9;cursor:pointer;font-size:13px;">取消</button>'
-            + '<button onclick="doOADiscussImport()" style="padding:8px 16px;background:#8957e5;border:none;border-radius:6px;color:#fff;cursor:pointer;font-size:13px;">' + btnText + '</button>'
+            + '<button onclick="doOADiscussImport()" style="padding:8px 16px;background:#8957e5;border:none;border-radius:6px;color:#fff;cursor:pointer;font-size:13px;">' + escapeHtml(btnText) + '</button>'
             + '</div>'
-            + '</div>';
+            + '</div>');
 
         document.body.appendChild(dialog);
         document.getElementById('oa-import-textarea').focus();
@@ -4814,6 +4727,7 @@
             var targetRow = null;
             for (let i = 0; i < rows.length; i++) {
                 var rIdx = rows[i].getAttribute('data-idx');
+                if (rows[i].dataset.uploading === '1') continue;
                 if (!uploadedData['ref_' + rIdx] && !rows[i].querySelector('.ref-input').value.trim()) {
                     targetRow = rows[i];
                     break;
@@ -4824,6 +4738,7 @@
                 rows = document.querySelectorAll('.ref-row');
                 targetRow = rows[rows.length - 1];
             }
+            targetRow.dataset.uploading = '1';
             var idx = targetRow.getAttribute('data-idx');
             var existing = targetRow.querySelector('.file-tag-container') || document.createElement('span');
             existing.className = 'file-tag-container';
@@ -4838,9 +4753,23 @@
                 targetRow.querySelector('.ref-input').disabled = true;
             } catch (e) {
                 existing.innerHTML = DOMPurify.sanitize('<span style="color:#f85149;font-size:12px;">' + escapeHtml(e.message) + '</span>');
+            } finally {
+                delete targetRow.dataset.uploading;
             }
         }
         saveOaWorkspaceSnapshot();
+    }
+
+    async function handleDroppedOaFilesBatch(targetType, files) {
+        if (!files || !files.length) return;
+        if (targetType === 'ref') {
+            var fileList = Array.from(files);
+            for (let i = 0; i < fileList.length; i++) {
+                await handleDroppedOaFile('ref', fileList[i]);
+            }
+        } else {
+            await handleDroppedOaFile(targetType, files[0]);
+        }
     }
 
     function bindOaDropZone(selector, targetType) {
@@ -4858,11 +4787,7 @@
             zone.style.outline = '';
             var files = e.dataTransfer && e.dataTransfer.files;
             if (!files || !files.length) return;
-            if (targetType === 'ref') {
-                for (let i = 0; i < files.length; i++) handleDroppedOaFile('ref', files[i]);
-            } else {
-                handleDroppedOaFile(targetType, files[0]);
-            }
+            handleDroppedOaFilesBatch(targetType, files);
         });
     }
 
@@ -5171,22 +5096,38 @@
         const select = document.getElementById('oa-round-select');
         if (!select || !select.value) { updateRoundLabel(); return; }
         updateRoundLabel();
+        const patentNum = getCurrentPatentNumber();
+        if (!patentNum) return;
         try {
-            const resp = await fetch('/api/oa/rounds/' + encodeURIComponent(select.value));
+            const resp = await fetch('/api/oa/rounds/' + encodeURIComponent(patentNum));
             const data = await resp.json();
-            if (data.status !== 'ok' || !data.round) return;
-            const round = data.round;
-            // 如果有 OA 文本，填充到 OA 文本框
+            const rounds = Array.isArray(data.rounds) ? data.rounds : [];
+            const round = rounds.find(function(r) { return String(r.id) === String(select.value); });
+            if (data.status !== 'ok' || !round) return;
+            // 如果有 OA 文本，填充到实际的 #oa-input 并清掉阻塞的手工文件占位
             if (round.oa_text) {
-                const oaTextarea = document.getElementById('oa-text') || document.getElementById('oa_text');
-                if (oaTextarea) oaTextarea.value = round.oa_text;
+                if (typeof uploadedData !== 'undefined') delete uploadedData['oa'];
+                if (typeof uploadedFileObjects !== 'undefined') delete uploadedFileObjects['oa'];
+                const oaTagEl = document.getElementById('oa-file-tag');
+                if (oaTagEl) oaTagEl.innerHTML = '';
+                const oaInput = document.getElementById('oa-input');
+                if (oaInput) {
+                    oaInput.disabled = false;
+                    oaInput.value = round.oa_text;
+                }
+                oaDiscussOAText = round.oa_text;
             }
-            // 如果有答复文本，显示在结果区
+            // 如果有答复文本，安全渲染到实际的 #result 容器
             if (round.response_text) {
-                const resultArea = document.getElementById('analysis-result') || document.getElementById('oa-result');
+                lastAnalysisRawText = round.response_text;
+                const resultArea = document.getElementById('result');
                 if (resultArea) {
                     resultArea.style.display = 'block';
-                    resultArea.innerHTML = '<pre style="white-space: pre-wrap;">' + escapeHtmlOa(round.response_text) + '</pre>';
+                    resultArea.innerHTML = '';
+                    const pre = document.createElement('pre');
+                    pre.style.cssText = 'white-space: pre-wrap; word-break: break-word; padding: 16px; border: 1px solid #30363d; border-radius: 8px; background: #0d1117; color: #c9d1d9; font-size: 13px; line-height: 1.7;';
+                    pre.textContent = round.response_text;
+                    resultArea.appendChild(pre);
                 }
             }
         } catch (e) {
@@ -5865,7 +5806,7 @@
 
     function exportOaWordKit() {
         var myPat = getMyPatent();
-        var oaVal = (document.getElementById('oa-text') && document.getElementById('oa-text').value) || (uploadedData && uploadedData.oa && uploadedData.oa.content) || '';
+        var oaVal = (document.getElementById('oa-input') && document.getElementById('oa-input').value) || (uploadedData && uploadedData.oa && uploadedData.oa.content) || '';
         var claimsEl = document.getElementById('current-claims');
         var newClaims = claimsEl && claimsEl.value ? claimsEl.value : '';
         if (!myPat && !String(oaVal).trim() && !newClaims.trim()) {
@@ -5898,12 +5839,22 @@
         if (idx < 0 || idx >= collectedEvidence.length) return;
         collectedEvidence[idx].used_in_response = checked;
         if (checked) {
-            // Insert evidence into OA text context
+            // Insert evidence into OA input or uploaded OA context
             var ev = collectedEvidence[idx];
-            var oaText = document.getElementById('oa-text');
-            if (oaText) {
-                var note = '\n\n【证据支撑：' + ev.source + '】\n' + ev.content + '\n';
-                oaText.value += note;
+            var note = '\n\n【证据支撑：' + ev.source + '】\n' + ev.content + '\n';
+            var oaInput = document.getElementById('oa-input');
+            var inserted = false;
+            if (typeof uploadedData !== 'undefined' && uploadedData.oa && uploadedData.oa.content != null && (!oaInput || oaInput.disabled)) {
+                uploadedData.oa.content += note;
+                oaDiscussOAText = uploadedData.oa.content;
+                inserted = true;
+            } else if (oaInput) {
+                oaInput.value += note;
+                oaDiscussOAText = oaInput.value;
+                inserted = true;
+            }
+            if (inserted) {
+                saveOaWorkspaceSnapshot();
                 var msg = document.createElement('div');
                 msg.style.cssText = 'position:fixed;top:20px;right:20px;background:#238636;color:#fff;padding:8px 16px;border-radius:8px;z-index:9999;font-size:14px;';
                 msg.textContent = t('oa.evidence.inserted') || '已插入答复上下文';
