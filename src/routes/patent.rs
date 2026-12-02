@@ -87,7 +87,11 @@ pub async fn api_enrich_patent(
         .unwrap_or_else(|e| e.into_inner())
         .next_serpapi_key();
     let Some(ref api_key) = api_key else {
-        return Json(json!({"status":"error","message":"SERPAPI_KEY not configured"}));
+        return Json(json!({
+            "status": "error",
+            "message": "SERPAPI_KEY not configured",
+            "patent": patent
+        }));
     };
 
     let lang = if patent.country == "CN" || patent.patent_number.starts_with("CN") {

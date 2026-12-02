@@ -1994,11 +1994,7 @@ fn sanitize_ascii_id(raw: &str, fallback: &str) -> String {
 }
 
 fn escape_paper_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    crate::docx_export::export::sanitize_xml_text(s)
 }
 
 fn docx_heading_p(style: &str, text: &str) -> String {
@@ -2780,5 +2776,38 @@ mod deliverables_report_tests {
         .expect("read document.xml");
         assert!(doc_xml.contains("专利法》第22条第2款新颖性"));
         assert!(doc_xml.contains("10.1016/j.ymssp.2024.111222"));
+    }
+
+    #[test]
+    fn build_delivery_pack_xlsx_populates_sheet2_and_sheet3_with_real_rows() {
+        let db = Database::init(":memory:").expect("open db");
+        let idea = seed_idea(&db, "idea-xlsx-test");
+        let xlsx_bytes =
+            super::build_delivery_pack_xlsx(&db, &idea).expect("build_delivery_pack_xlsx");
+        let mut archive =
+            zip::ZipArchive::new(std::io::Cursor::new(xlsx_bytes)).expect("valid xlsx zip");
+
+        let read_entry = |arch: &mut zip::ZipArchive<std::io::Cursor<Vec<u8>>>, name: &str| {
+            let mut f = arch.by_name(name).expect(name);
+            let mut s = String::new();
+            std::io::Read::read_to_string(&mut f, &mut s).expect("read entry");
+            s
+        };
+        let sheet2 = read_entry(&mut archive, "xl/worksheets/sheet2.xml");
+        let sheet3 = read_entry(&mut archive, "xl/worksheets/sheet3.xml");
+        let shared = read_entry(&mut archive, "xl/sharedStrings.xml");
+
+        assert!(
+            sheet2.matches("<row ").count() >= 5,
+            "Sheet 2（电气控制IO表）不得只有表头: {sheet2}"
+        );
+        assert!(shared.contains("DI_01") && shared.contains("DO_01") && shared.contains("AI_01"));
+        assert!(
+            sheet3.matches("<row ").count() >= 5,
+            "Sheet 3 必须包含 4 条真实测试行"
+        );
+        assert!(shared.contains("静态装配与安全检查"));
+        assert!(shared.contains("带载性能与边界工况测试"));
+        assert!(!shared.contains("功能与指标验证"));
     }
 }

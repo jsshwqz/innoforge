@@ -28,6 +28,21 @@ const MAX_PDF_STORE_SIZE: usize = 20 * 1024 * 1024; // 20 MB
 pub const ERR_PDF_ENCRYPTED: &str = "ERR_PDF_ENCRYPTED";
 pub const ERR_FILE_CORRUPTED: &str = "ERR_FILE_CORRUPTED";
 pub const ERR_OCR_UNAVAILABLE: &str = "ERR_OCR_UNAVAILABLE";
+
+/// 首选多模态视觉客户端；仅当主通道不支持视觉且未配置任何多模态备选服务商时返回明确错误。
+fn resolve_vision_client(s: &AppState) -> Result<crate::ai::AiClient, String> {
+    let cfg = s.config.read().unwrap_or_else(|e| e.into_inner());
+    if let Some((vision_client, _model)) = cfg.ai_client_vision() {
+        return Ok(vision_client);
+    }
+    if cfg.ai_base_url.to_ascii_lowercase().contains("deepseek") {
+        return Err(
+            "当前主模型为 DeepSeek 且未配置可用的视觉/多模态备选通道（如 Gemini / GPT-4o / 通义 VL / 商汤视觉）"
+                .to_string(),
+        );
+    }
+    Ok(cfg.ai_client())
+}
 pub const ERR_FILE_TOO_LARGE: &str = "ERR_FILE_TOO_LARGE";
 
 /// 结构化文件解析错误（向后兼容旧 `error` 字段，并补充机器可判定的 `error_code` 与排障 `hint`）
@@ -416,11 +431,14 @@ pub async fn api_upload_compare(
         );
 
         let file_content = if is_image {
-            let ai_client = s
-                .config
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .ai_client();
+            let ai_client = match resolve_vision_client(&s) {
+                Ok(c) => c,
+                Err(e) => {
+                    return Json(json!({
+                        "error": format!("图片「{}」识别失败: {}", raw_name, e)
+                    }))
+                }
+            };
             match describe_image_with_fallback(&ai_client, &file_bytes, &ext).await {
                 Ok(description) => description,
                 Err(e) => {
@@ -433,23 +451,17 @@ pub async fn api_upload_compare(
             match extract_pdf_text(&file_bytes).await {
                 Ok(t) if t.trim().len() >= 100 => t,
                 _ => {
-                    let is_deepseek = {
-                        let cfg = s.config.read().unwrap_or_else(|e| e.into_inner());
-                        cfg.ai_base_url.contains("deepseek")
+                    let ai_client = match resolve_vision_client(&s) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            return Json(json!({
+                                "error": format!(
+                                    "PDF「{}」文字提取失败，且{}。\n建议：1) 上传可编辑文本(.txt/.docx) 2) 在设置页配置 Gemini/多模态备选通道 3) 直接粘贴文字内容",
+                                    raw_name, e
+                                )
+                            }));
+                        }
                     };
-                    if is_deepseek {
-                        return Json(json!({
-                            "error": format!(
-                                "PDF「{}」文字提取失败。当前 AI 为 DeepSeek 不支持图片识别，\n建议：1) 上传可编辑文本(.txt/.docx) 2) 在设置页切换至 Gemini 后重试 3) 直接粘贴文字内容",
-                                raw_name
-                            )
-                        }));
-                    }
-                    let ai_client = s
-                        .config
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .ai_client();
                     match extract_pdf_via_ai_vision(&file_bytes, &ai_client).await {
                         Ok(t) => t,
                         Err(e) => {
@@ -598,7 +610,10 @@ pub async fn api_upload_compare(
         })
         .collect();
 
-    match ai_client.chat(&prompt, Some(&system_prompt)).await {
+    match ai_client
+        .chat_with_system(&system_prompt, &prompt, 0.3)
+        .await
+    {
         Ok(response) => {
             let _ =
                 s.db.log_ai_call(&ai_client, "upload-compare-deep", None, None);
@@ -1190,11 +1205,10 @@ pub(crate) async fn extract_universal_text_from_bytes(
     );
 
     let text = if is_image {
-        let ai_client = s
-            .config
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .ai_client();
+        let ai_client = match resolve_vision_client(s) {
+            Ok(c) => c,
+            Err(e) => return Err(StructuredUploadError::ocr_unavailable(e).to_json()),
+        };
         match describe_image_with_fallback(&ai_client, file_bytes, &ext).await {
             Ok(desc) => desc,
             Err(e) => return Err(StructuredUploadError::ocr_unavailable(e).to_json()),
@@ -1204,21 +1218,15 @@ pub(crate) async fn extract_universal_text_from_bytes(
             Ok(t) if t.trim().len() >= 100 => t,
             _ => {
                 // 文字提取失败，用 AI 视觉模型兜底
-                let is_deepseek = {
-                    let cfg = s.config.read().unwrap_or_else(|e| e.into_inner());
-                    cfg.ai_base_url.contains("deepseek")
+                let ai_client = match resolve_vision_client(s) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        return Err(StructuredUploadError::ocr_unavailable(format!(
+                            "本地 Umi-OCR/Tesseract 未命中，且{e}"
+                        ))
+                        .to_json());
+                    }
                 };
-                if is_deepseek {
-                    return Err(StructuredUploadError::ocr_unavailable(
-                        "本地 Umi-OCR/Tesseract 未命中，且当前 AI 为 DeepSeek 不支持图片识别",
-                    )
-                    .to_json());
-                }
-                let ai_client = s
-                    .config
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .ai_client();
                 match extract_pdf_via_ai_vision(file_bytes, &ai_client).await {
                     Ok(t) => t,
                     Err(e) => {
@@ -1401,16 +1409,15 @@ pub async fn api_upload_extract_stream(
         yield Ok(Event::default().event("progress").data(serde_json::to_string(&init_evt).unwrap_or_default()));
 
         let mut method = "text_layer".to_string();
-        let extracted: Result<String, StructuredUploadError> = if is_image {
+        let mut resolved_ext = ext.clone();
+        let extracted: Result<String, serde_json::Value> = if is_image {
             method = "image_ocr".to_string();
-            let ai_client = s
-                .config
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .ai_client();
-            describe_image_with_fallback(&ai_client, &file_bytes, &ext)
-                .await
-                .map_err(StructuredUploadError::ocr_unavailable)
+            match resolve_vision_client(&s) {
+                Ok(ai_client) => describe_image_with_fallback(&ai_client, &file_bytes, &ext)
+                    .await
+                    .map_err(|e| StructuredUploadError::ocr_unavailable(e).to_json()),
+                Err(e) => Err(StructuredUploadError::ocr_unavailable(e).to_json()),
+            }
         } else if ext == "pdf" {
             // 1. 先尝试无 OCR 快速文本层提取
             let quick_text = extract_pdf_text_fast_layers(&file_bytes).await;
@@ -1467,34 +1474,25 @@ pub async fn api_upload_extract_stream(
                                     method = "tesseract".to_string();
                                     Ok(t)
                                 } else {
-                                    Err(StructuredUploadError::ocr_unavailable(umi_err))
+                                    Err(StructuredUploadError::ocr_unavailable(umi_err).to_json())
                                 }
                             } else {
-                                let is_deepseek = {
-                                    let cfg = s.config.read().unwrap_or_else(|e| e.into_inner());
-                                    cfg.ai_base_url.contains("deepseek")
-                                };
-                                if is_deepseek {
-                                    Err(StructuredUploadError::ocr_unavailable(format!(
-                                        "{umi_err}；且 DeepSeek 不支持图片视觉兜底"
-                                    )))
-                                } else {
-                                    let ai_client = s
-                                        .config
-                                        .read()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .ai_client();
-                                    match extract_pdf_via_ai_vision(&file_bytes, &ai_client).await {
+                                match resolve_vision_client(&s) {
+                                    Ok(ai_client) => match extract_pdf_via_ai_vision(&file_bytes, &ai_client).await {
                                         Ok(v) if !v.trim().is_empty() => {
                                             method = "ai_vision".to_string();
                                             Ok(v)
                                         }
-                                        Ok(_) | Err(_) => Err(StructuredUploadError::ocr_unavailable(umi_err)),
-                                    }
+                                        Ok(_) | Err(_) => Err(StructuredUploadError::ocr_unavailable(umi_err).to_json()),
+                                    },
+                                    Err(vision_err) => Err(StructuredUploadError::ocr_unavailable(format!(
+                                        "{umi_err}；{vision_err}"
+                                    ))
+                                    .to_json()),
                                 }
                             }
                         }
-                        _ => Err(StructuredUploadError::ocr_unavailable("Umi-OCR 异步任务异常中止")),
+                        _ => Err(StructuredUploadError::ocr_unavailable("Umi-OCR 异步任务异常中止").to_json()),
                     }
                 }
             } else {
@@ -1529,65 +1527,41 @@ pub async fn api_upload_extract_stream(
                                 method = "tesseract".to_string();
                                 Ok(t)
                             } else {
-                                Err(StructuredUploadError::ocr_unavailable(umi_err))
+                                Err(StructuredUploadError::ocr_unavailable(umi_err).to_json())
                             }
                         } else {
-                            let is_deepseek = {
-                                let cfg = s.config.read().unwrap_or_else(|e| e.into_inner());
-                                cfg.ai_base_url.contains("deepseek")
-                            };
-                            if is_deepseek {
-                                Err(StructuredUploadError::ocr_unavailable(format!(
-                                    "{umi_err}；且 DeepSeek 不支持图片视觉兜底"
-                                )))
-                            } else {
-                                let ai_client = s
-                                    .config
-                                    .read()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .ai_client();
-                                match extract_pdf_via_ai_vision(&file_bytes, &ai_client).await {
+                            match resolve_vision_client(&s) {
+                                Ok(ai_client) => match extract_pdf_via_ai_vision(&file_bytes, &ai_client).await {
                                     Ok(v) if !v.trim().is_empty() => {
                                         method = "ai_vision".to_string();
                                         Ok(v)
                                     }
-                                    Ok(_) | Err(_) => Err(StructuredUploadError::ocr_unavailable(umi_err)),
-                                }
+                                    Ok(_) | Err(_) => Err(StructuredUploadError::ocr_unavailable(umi_err).to_json()),
+                                },
+                                Err(vision_err) => Err(StructuredUploadError::ocr_unavailable(format!(
+                                    "{umi_err}；{vision_err}"
+                                ))
+                                .to_json()),
                             }
                         }
                     }
-                    _ => Err(StructuredUploadError::ocr_unavailable("Umi-OCR 异步任务异常中止")),
+                    _ => Err(StructuredUploadError::ocr_unavailable("Umi-OCR 异步任务异常中止").to_json()),
                 }
             }
-        } else if ext == "docx" {
-            method = "docx_xml".to_string();
-            extract_docx_text(&file_bytes)
-                .map_err(|e| StructuredUploadError::file_corrupted(format!("DOCX 解析失败: {e}")))
-                .and_then(|t| {
-                    if t.trim().is_empty() {
-                        Err(StructuredUploadError::file_corrupted("DOCX 无可提取文字"))
-                    } else {
-                        Ok(t)
-                    }
-                })
-        } else if ext == "doc" {
-            Err(StructuredUploadError::file_corrupted(
-                "暂不支持旧版 .doc 格式，请另存为 .docx 或 .pdf",
-            ))
         } else {
-            method = "plain_text".to_string();
-            match String::from_utf8(file_bytes.clone()) {
-                Ok(t) => Ok(t),
-                Err(_) => {
-                    let (t, _, had_errors) = encoding_rs::GBK.decode(&file_bytes);
-                    if had_errors {
-                        Err(StructuredUploadError::file_corrupted(
-                            "无法识别文件类型，请上传 PDF、DOCX、TXT 或图片文件",
-                        ))
+            // 非图片/非 PDF 格式（DOCX/PPTX/XLSX/OFD/STEP/STL/IGES/HTML/XML/RTF/LaTeX/TXT 等）
+            // 统一委托给全格式解析底座，消除流式与非流式路径能力割裂
+            match extract_universal_text_from_bytes(&s, &file_name, &file_bytes).await {
+                Ok((text, detected_ext)) => {
+                    method = if detected_ext == "docx" {
+                        "docx_xml".to_string()
                     } else {
-                        Ok(t.into_owned())
-                    }
+                        format!("universal_{detected_ext}")
+                    };
+                    resolved_ext = detected_ext;
+                    Ok(text)
                 }
+                Err(err_json) => Err(err_json),
             }
         };
 
@@ -1598,7 +1572,7 @@ pub async fn api_upload_extract_stream(
                 let truncated = total_chars > MAX_EXTRACT_CHARS;
                 let payload = json!({
                     "text": truncate_for_ai(&text, MAX_EXTRACT_CHARS),
-                    "file_type": ext,
+                    "file_type": resolved_ext,
                     "length": text.len(),
                     "char_length": total_chars,
                     "truncated": truncated,
@@ -1607,8 +1581,8 @@ pub async fn api_upload_extract_stream(
                 });
                 yield Ok(Event::default().event("result").data(payload.to_string()));
             }
-            Err(err) => {
-                yield Ok(Event::default().event("error").data(err.to_json().to_string()));
+            Err(err_json) => {
+                yield Ok(Event::default().event("error").data(err_json.to_string()));
             }
         }
         yield Ok(Event::default().event("done").data("[DONE]"));
@@ -2718,6 +2692,28 @@ fn extract_xlsx_text(data: &[u8]) -> Result<String, String> {
     Ok(out.join("\n\n"))
 }
 
+/// 提取 OFD 页面路径的数值页码排序键，避免 `Page_10` 在字典序上排在 `Page_2` 之前。
+fn extract_ofd_page_sort_key(path: &str) -> (usize, String) {
+    let lower = path.to_ascii_lowercase();
+    let num = lower
+        .split(['/', '\\'])
+        .rev()
+        .find_map(|seg| {
+            if seg.contains("page") {
+                let digits: String = seg
+                    .chars()
+                    .skip_while(|c| !c.is_ascii_digit())
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                digits.parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(usize::MAX);
+    (num, lower)
+}
+
 /// 从国产版式文档 OFD（常见于国知局电子发文/专利证书：ZIP 内 `Pages/*/Content.xml` 的 `<ofd:TextCode>`）原生提取文字
 fn extract_ofd_text(data: &[u8]) -> Result<String, String> {
     use std::io::Cursor;
@@ -2736,7 +2732,7 @@ fn extract_ofd_text(data: &[u8]) -> Result<String, String> {
             }
         }
     }
-    page_files.sort();
+    page_files.sort_by_key(|p| extract_ofd_page_sort_key(p));
     if page_files.is_empty() {
         return Err("OFD 中未找到页面内容 XML（Pages/*/Content.xml）".into());
     }
@@ -2757,7 +2753,7 @@ fn extract_ofd_text(data: &[u8]) -> Result<String, String> {
     Ok(pages_out.join("\n\n"))
 }
 
-/// 提取指定 XML 标签对内的文本节点（跳过属性，按 UTF-8 字符边界安全扫描）
+/// 提取指定 XML 标签对内的文本节点（跳过属性与自闭合标签，按 UTF-8 字符边界安全扫描）
 fn extract_xml_tag_texts(xml: &str, tag_names: &[&str]) -> Vec<String> {
     let mut results = Vec::new();
     let mut rest = xml;
@@ -2772,7 +2768,7 @@ fn extract_xml_tag_texts(xml: &str, tag_names: &[&str]) -> Vec<String> {
                 if after_tag
                     .chars()
                     .next()
-                    .is_some_and(|c| c == '>' || c.is_whitespace())
+                    .is_some_and(|c| c == '>' || c == '/' || c.is_whitespace())
                 {
                     matched_tag = Some(tag);
                     break;
@@ -2781,6 +2777,11 @@ fn extract_xml_tag_texts(xml: &str, tag_names: &[&str]) -> Vec<String> {
         }
         if let Some(tag) = matched_tag {
             if let Some(gt) = after_lt.find('>') {
+                let tag_head = after_lt.get(..gt).unwrap_or("");
+                if tag_head.trim_end().ends_with('/') {
+                    rest = after_lt.get(gt + 1..).unwrap_or("");
+                    continue;
+                }
                 let body_start = match after_lt.get(gt + 1..) {
                     Some(s) => s,
                     None => break,
@@ -4177,6 +4178,72 @@ mod umi_ocr_config_tests {
         assert!(
             err.contains("安全上限") || err.contains("ZIP 炸弹"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn extract_ofd_text_sorts_12_pages_numerically() {
+        use std::io::{Cursor, Write};
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let options = zip::write::SimpleFileOptions::default();
+            // Intentional lexicographic disorder insertion (1, 10, 11, 12, 2 .. 9)
+            for page in [1usize, 10, 11, 12, 2, 3, 4, 5, 6, 7, 8, 9] {
+                let name = format!("Doc_0/Pages/Page_{page}/Content.xml");
+                zip.start_file(&name, options).expect("start ofd page");
+                let xml =
+                    format!("<ofd:Page><ofd:TextCode>第{page}页测试</ofd:TextCode></ofd:Page>");
+                zip.write_all(xml.as_bytes()).expect("write ofd xml");
+            }
+            zip.finish().expect("finish ofd zip");
+        }
+        let text = extract_ofd_text(&buf.into_inner()).expect("extract 12-page OFD");
+        let p2 = text.find("第2页测试").expect("第2页测试");
+        let p10 = text.find("第10页测试").expect("第10页测试");
+        let p12 = text.find("第12页测试").expect("第12页测试");
+        assert!(p2 < p10 && p10 < p12, "OFD 页码必须按数值排序:\n{text}");
+    }
+
+    #[test]
+    fn extract_xml_tag_texts_skips_self_closing_tags() {
+        let xlsx_xml = "<si><t xml:space=\"preserve\"/><r><t>真实正文</t></r><t/></si>";
+        let got = extract_xml_tag_texts(xlsx_xml, &["t"]);
+        assert_eq!(got, vec!["真实正文".to_string()]);
+
+        let pptx_xml =
+            "<p:txBody><a:p><a:t lang=\"zh\"/><a:r><a:t>幻灯片内容</a:t></a:r></a:p></p:txBody>";
+        let slide_got = extract_xml_tag_texts(pptx_xml, &["a:t", "t"]);
+        assert_eq!(slide_got, vec!["幻灯片内容".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn resolve_vision_client_allows_multimodal_fallback_when_primary_is_deepseek() {
+        let state = crate::common::init_app_state(":memory:").expect("init in-memory state");
+        {
+            let mut cfg = state.config.write().unwrap();
+            cfg.ai_base_url = "https://api.deepseek.com/v1".to_string();
+            cfg.ai_api_key = "sk-deepseek-test".to_string();
+            cfg.ai_api_key_gemini = "AIza-test-vision-key".to_string();
+            cfg.ai_api_key_openai = String::new();
+            cfg.ai_api_key_qwen = String::new();
+            cfg.ai_api_key_sensetime = String::new();
+            cfg.ai_api_key_xiaomi = String::new();
+            cfg.ai_api_key_openrouter = String::new();
+            cfg.ai_api_key_zhipu = String::new();
+        }
+        assert!(
+            resolve_vision_client(&state).is_ok(),
+            "主模型为 DeepSeek 但配置了 Gemini 时必须放行视觉备选"
+        );
+
+        {
+            let mut cfg = state.config.write().unwrap();
+            cfg.ai_api_key_gemini.clear();
+        }
+        assert!(
+            resolve_vision_client(&state).is_err(),
+            "主模型为 DeepSeek 且零视觉备选时应返回明确提示"
         );
     }
 }
