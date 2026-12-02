@@ -164,6 +164,7 @@ impl CadService {
         let artifact_route = self
             .client
             .get(self.origin.endpoint("/draw/artifact"))
+            .timeout(Duration::from_secs(3))
             .send()
             .await?;
         if artifact_route.status() != reqwest::StatusCode::METHOD_NOT_ALLOWED {
@@ -172,6 +173,7 @@ impl CadService {
         let status: Value = self
             .client
             .get(self.origin.endpoint("/draw/status"))
+            .timeout(Duration::from_secs(3))
             .send()
             .await?
             .error_for_status()?
@@ -189,6 +191,7 @@ impl CadService {
         let _ = self
             .client
             .get(self.origin.endpoint("/draw/view"))
+            .timeout(Duration::from_secs(3))
             .send()
             .await;
         Ok(())
@@ -302,13 +305,28 @@ impl CadService {
         let artifacts = response
             .get("artifacts")
             .context("AionCAD response has no artifacts")?;
-        let preview = required_source_path(artifacts, "preview_path")?;
-        let fcstd = required_source_path(artifacts, "fcstd_path")?;
+        let workspace_guard = self
+            .workspace
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let preview = validate_bridge_source_path(
+            &required_source_path(artifacts, "preview_path")?,
+            &self.cad_root,
+            workspace_guard.as_deref(),
+        )?;
+        let fcstd = validate_bridge_source_path(
+            &required_source_path(artifacts, "fcstd_path")?,
+            &self.cad_root,
+            workspace_guard.as_deref(),
+        )?;
         let step = artifacts
             .get("step_path")
             .and_then(Value::as_str)
             .filter(|path| !path.is_empty())
-            .map(PathBuf::from);
+            .map(PathBuf::from)
+            .map(|p| validate_bridge_source_path(&p, &self.cad_root, workspace_guard.as_deref()))
+            .transpose()?;
         let id = Uuid::new_v4().to_string();
         let target_dir = self.cad_root.join(&id);
         std::fs::create_dir_all(&target_dir)?;
@@ -361,14 +379,51 @@ fn required_source_path(value: &Value, key: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+fn validate_bridge_source_path(
+    path: &Path,
+    cad_root: &Path,
+    workspace: Option<&Path>,
+) -> Result<PathBuf> {
+    let canonical = path.canonicalize().context("invalid CAD artifact path")?;
+    let mut allowed = false;
+    if let Ok(canon_root) = cad_root.canonicalize() {
+        if canonical.starts_with(&canon_root) {
+            allowed = true;
+        }
+    }
+    if !allowed {
+        if let Some(ws) = workspace {
+            if let Ok(canon_ws) = ws.canonicalize() {
+                if canonical.starts_with(&canon_ws) {
+                    allowed = true;
+                }
+            }
+        }
+    }
+    if !allowed {
+        bail!("AionCAD artifact source path escapes allowed CAD root/workspace");
+    }
+    let metadata = std::fs::metadata(&canonical)?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        bail!("AionCAD artifact is empty");
+    }
+    Ok(canonical)
+}
+
 fn atomic_copy(source: &Path, target: &Path) -> Result<()> {
     let temp = target.with_extension(format!("tmp-{}", Uuid::new_v4()));
-    std::fs::copy(source, &temp)?;
-    if std::fs::metadata(&temp)?.len() == 0 {
-        bail!("copied CAD artifact is empty");
+    let res = (|| -> Result<()> {
+        std::fs::copy(source, &temp)?;
+        if std::fs::metadata(&temp)?.len() == 0 {
+            bail!("copied CAD artifact is empty");
+        }
+        std::fs::rename(&temp, target)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
-    std::fs::rename(&temp, target)?;
-    Ok(())
+    res
 }
 
 pub fn resolve_artifact_path(root: &Path, relative: &str) -> Result<PathBuf> {
@@ -437,5 +492,44 @@ mod tests {
         assert!(!startup_retry_blocked(Some(
             Instant::now() - STARTUP_RETRY_COOLDOWN
         )));
+    }
+
+    #[test]
+    fn validate_bridge_source_path_rejects_outside_paths_and_atomic_copy_cleans_tmp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cad_root = dir.path().join("cad_root");
+        let workspace = dir.path().join("workspace");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&cad_root).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let inside_file = cad_root.join("ok.step");
+        let ws_file = workspace.join("ws.step");
+        let outside_file = outside.join("secret.txt");
+        let empty_file = cad_root.join("empty.step");
+        std::fs::write(&inside_file, b"STEP").unwrap();
+        std::fs::write(&ws_file, b"STEP_WS").unwrap();
+        std::fs::write(&outside_file, b"SECRET").unwrap();
+        std::fs::write(&empty_file, b"").unwrap();
+
+        assert!(validate_bridge_source_path(&inside_file, &cad_root, Some(&workspace)).is_ok());
+        assert!(validate_bridge_source_path(&ws_file, &cad_root, Some(&workspace)).is_ok());
+        assert!(
+            validate_bridge_source_path(&outside_file, &cad_root, Some(&workspace)).is_err(),
+            "越权外部路径必须拒绝"
+        );
+
+        let target = cad_root.join("target.step");
+        assert!(atomic_copy(&empty_file, &target).is_err());
+        let leftover_tmp: Vec<_> = std::fs::read_dir(&cad_root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(
+            leftover_tmp.is_empty(),
+            "atomic_copy 失败后不得残留 .tmp-* 文件: {leftover_tmp:?}"
+        );
     }
 }

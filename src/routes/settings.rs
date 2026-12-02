@@ -905,9 +905,13 @@ pub async fn api_save_ai(
         google_client_secret
     };
 
-    // Gemini CLI 模式设置
+    // Gemini CLI 模式设置（find_gemini_cli 涉及同步子进程探测，放到 blocking 池避免阻塞 Tokio worker）
     let gemini_cli_enabled = req["gemini_cli_enabled"].as_bool().unwrap_or(false);
-    let gemini_cli_path = find_gemini_cli().unwrap_or_default();
+    let gemini_cli_path = tokio::task::spawn_blocking(find_gemini_cli)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let gemini_cli_val = if gemini_cli_enabled { "true" } else { "false" };
 
     let settings = [
@@ -968,10 +972,14 @@ pub async fn api_save_ai(
     }
 
     // .env is an optional desktop backup; SQLite remains the source of truth.
-    for (key, value) in settings {
-        if let Err(e) = update_env_file(key, value) {
-            tracing::warn!("Failed to update AI setting .env backup for {}: {}", key, e);
-        }
+    let owned_pairs: Vec<(String, String)> = settings
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    if let Ok(Err(e)) =
+        tokio::task::spawn_blocking(move || update_env_file_batch(&owned_pairs)).await
+    {
+        tracing::warn!("Failed to update AI setting .env backup batch: {}", e);
     }
 
     Ok(Json(json!({"status": "ok"})))
@@ -1126,12 +1134,14 @@ pub async fn api_import_patents(
 
 // api_save_fallbacks 已屏蔽（仅保留 DeepSeek AI，无需备用 AI）
 
-fn update_env_file(key: &str, value: &str) -> Result<(), String> {
-    if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return Err("Invalid env key name".to_string());
-    }
-    if value.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
-        return Err("Invalid control character in env value".to_string());
+fn update_env_file_batch(pairs: &[(String, String)]) -> Result<(), String> {
+    for (key, value) in pairs {
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err("Invalid env key name".to_string());
+        }
+        if value.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
+            return Err("Invalid control character in env value".to_string());
+        }
     }
     let explicit_path = std::env::var("INNOFORGE_ENV_PATH")
         .ok()
@@ -1147,21 +1157,23 @@ fn update_env_file(key: &str, value: &str) -> Result<(), String> {
     let env_path = explicit_path.unwrap_or_else(|| ".env".to_string());
     let content = std::fs::read_to_string(&env_path).unwrap_or_default();
     let mut lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
-    let mut found = false;
 
-    for line in &mut lines {
-        if line.starts_with(&format!("{}=", key)) {
-            *line = format!("{}={}", key, value);
-            found = true;
-            break;
+    for (key, value) in pairs {
+        let prefix = format!("{key}=");
+        let mut found = false;
+        for line in &mut lines {
+            if line.starts_with(&prefix) {
+                *line = format!("{key}={value}");
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            lines.push(format!("{key}={value}"));
         }
     }
 
-    if !found {
-        lines.push(format!("{}={}", key, value));
-    }
-
-    // 原子写入：先写临时文件，再重命名，避免并发写入丢失数据
+    // 原子写入：一次读改、一次落盘重命名，避免循环 8 次同步 IO
     let tmp_path = format!("{}.tmp", env_path);
     std::fs::write(&tmp_path, lines.join("\n"))
         .map_err(|e| format!("Failed to write .env.tmp file: {}", e))?;
@@ -1169,6 +1181,11 @@ fn update_env_file(key: &str, value: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to rename .env.tmp to .env: {}", e))?;
 
     Ok(())
+}
+
+#[allow(dead_code)]
+fn update_env_file(key: &str, value: &str) -> Result<(), String> {
+    update_env_file_batch(&[(key.to_string(), value.to_string())])
 }
 
 /// 从 URL 提取域名用于检测是否切换了服务商
@@ -1961,22 +1978,33 @@ pub async fn api_backup_export(
     let snap_path = crate::common::project_temp_dir()
         .join(format!("innoforge-snap-{}.db", uuid::Uuid::new_v4()));
 
-    if let Err(e) = s.db.vacuum_into_backup(&snap_path) {
-        let _ = tokio::fs::remove_file(&snap_path).await;
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("数据库热备份失败: {e}"),
-        )
-            .into_response();
-    }
-    restrict_snapshot_permissions(&snap_path);
+    let db_for_backup = s.db.clone();
+    let snap_for_backup = snap_path.clone();
+    let backup_res = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        db_for_backup.vacuum_into_backup(&snap_for_backup)?;
+        restrict_snapshot_permissions(&snap_for_backup);
+        if !include_secrets {
+            crate::db::Database::scrub_backup_secrets(&snap_for_backup)?;
+        }
+        Ok(())
+    })
+    .await;
 
-    if !include_secrets {
-        if let Err(e) = crate::db::Database::scrub_backup_secrets(&snap_path) {
+    match backup_res {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
             let _ = tokio::fs::remove_file(&snap_path).await;
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("备份快照敏感密钥脱敏失败: {e}"),
+                format!("数据库热备份或脱敏失败: {e}"),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&snap_path).await;
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("数据库热备份任务异常: {e}"),
             )
                 .into_response();
         }
@@ -2023,14 +2051,18 @@ pub async fn api_backup_check(
                 }));
             }
         };
-        return match crate::db::Database::verify_sqlite_backup(&checked_path) {
-            Ok((ver, size)) => Json(json!({
+        return match tokio::task::spawn_blocking(move || {
+            crate::db::Database::verify_sqlite_backup(&checked_path)
+        })
+        .await
+        {
+            Ok(Ok((ver, size))) => Json(json!({
                 "status": "ok",
                 "valid_sqlite": true,
                 "schema_version": ver,
                 "size_bytes": size
             })),
-            Err(_) => Json(json!({
+            _ => Json(json!({
                 "status": "error",
                 "valid_sqlite": false,
                 "message": "备份校验失败：非有效 SQLite 备份文件"
@@ -2040,22 +2072,34 @@ pub async fn api_backup_check(
 
     let snap = crate::common::project_temp_dir()
         .join(format!("innoforge-verify-{}.db", uuid::Uuid::new_v4()));
-    let res = s.db.vacuum_into_backup(&snap).and_then(|_| {
-        restrict_snapshot_permissions(&snap);
-        crate::db::Database::verify_sqlite_backup(&snap)
-    });
-    let _ = std::fs::remove_file(&snap);
+    let db_for_check = s.db.clone();
+    let snap_for_check = snap.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        db_for_check
+            .vacuum_into_backup(&snap_for_check)
+            .and_then(|_| {
+                restrict_snapshot_permissions(&snap_for_check);
+                crate::db::Database::verify_sqlite_backup(&snap_for_check)
+            })
+    })
+    .await;
+    let _ = tokio::fs::remove_file(&snap).await;
     match res {
-        Ok((ver, size)) => Json(json!({
+        Ok(Ok((ver, size))) => Json(json!({
             "status": "ok",
             "valid_sqlite": true,
             "schema_version": ver,
             "size_bytes": size
         })),
-        Err(e) => Json(json!({
+        Ok(Err(e)) => Json(json!({
             "status": "error",
             "valid_sqlite": false,
             "message": format!("热备份自检失败: {e}")
+        })),
+        Err(e) => Json(json!({
+            "status": "error",
+            "valid_sqlite": false,
+            "message": format!("热备份自检任务异常: {e}")
         })),
     }
 }

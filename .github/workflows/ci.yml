@@ -259,3 +259,27 @@ jobs:
           fi
 
           echo "✅ No bare #NN references in CHANGELOG.md new lines."
+
+  # ── Release metadata guard (issue 270 — 防止 Cargo.toml 升版但 CHANGELOG 漏写导致发版工作流失败) ──
+  release-metadata-guard:
+    name: Release Metadata Guard
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check Cargo version matches CHANGELOG heading
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "//;s/"//')
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "❌ Invalid Cargo.toml version: $VERSION"
+            exit 1
+          fi
+          if ! grep -Fq "## [v${VERSION}]" CHANGELOG.md; then
+            echo "❌ CHANGELOG.md is missing section heading: ## [v${VERSION}]"
+            echo "   Please add '## [v${VERSION}] - YYYY-MM-DD' to CHANGELOG.md before merging."
+            exit 1
+          fi
+          echo "✅ Cargo.toml version v${VERSION} found in CHANGELOG.md"

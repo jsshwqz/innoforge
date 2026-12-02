@@ -93,14 +93,14 @@ const GCLOUD_ADC_CLIENT_SECRET: &str = "d-FL95Q19q7MQmFpd7hHD0Ty";
 
 /// 检测 gcloud CLI 状态
 pub async fn api_gcloud_status(State(s): State<AppState>) -> Json<serde_json::Value> {
-    let gcloud_available = detect_gcloud_cli();
+    let gcloud_available = detect_gcloud_cli().await;
     let adc_path = get_adc_path();
     let adc_exists = adc_path.as_ref().map(|p| p.exists()).unwrap_or(false);
 
     // 尝试解析 ADC 文件以获取更多信息
     let adc_info = if adc_exists {
         if let Some(path) = &adc_path {
-            parse_adc_file(path)
+            parse_adc_file(path).await
         } else {
             None
         }
@@ -135,8 +135,8 @@ struct AdcInfo {
 }
 
 /// 解析 ADC 文件的基本信息
-fn parse_adc_file(path: &std::path::Path) -> Option<AdcInfo> {
-    let content = std::fs::read_to_string(path).ok()?;
+async fn parse_adc_file(path: &std::path::Path) -> Option<AdcInfo> {
+    let content = tokio::fs::read_to_string(path).await.ok()?;
     let v: serde_json::Value = serde_json::from_str(&content).ok()?;
     let cred_type = v["type"].as_str()?.to_string();
     let email = v["client_email"]
@@ -150,8 +150,8 @@ fn parse_adc_file(path: &std::path::Path) -> Option<AdcInfo> {
 /// 通过 gcloud CLI 登录并获取令牌
 pub async fn api_gcloud_login(State(s): State<AppState>) -> Json<serde_json::Value> {
     // 策略 1：尝试运行 gcloud CLI 获取令牌
-    if detect_gcloud_cli() {
-        match get_token_from_gcloud_cli() {
+    if detect_gcloud_cli().await {
+        match get_token_from_gcloud_cli().await {
             Some(token) => {
                 let now = chrono::Utc::now().timestamp();
                 let expiry = now + 3600; // gcloud 令牌通常 1 小时有效
@@ -244,8 +244,8 @@ pub async fn api_gcloud_login(State(s): State<AppState>) -> Json<serde_json::Val
     }))
 }
 
-/// 检测 gcloud CLI 是否可用
-fn find_gcloud() -> Option<&'static str> {
+/// 检测 gcloud CLI 是否可用（异步非阻塞 + 3s 单候选超时）
+async fn find_gcloud() -> Option<&'static str> {
     let candidates = [
         "gcloud",
         "gcloud.cmd",
@@ -253,29 +253,28 @@ fn find_gcloud() -> Option<&'static str> {
         r"C:\Program Files\Google\Cloud SDK\google-cloud-sdk\bin\gcloud.cmd",
         r"C:\Program Files (x86)\Google\Cloud SDK\google-cloud-sdk\bin\gcloud.cmd",
     ];
-    // Use find() for the manual iteration pattern
-    #[allow(clippy::manual_find)]
     for cmd in &candidates {
-        if std::process::Command::new(cmd)
-            .args(["--version"])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        let mut command = tokio::process::Command::new(cmd);
+        command.args(["--version"]).kill_on_drop(true);
+        if let Ok(Ok(o)) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), command.output()).await
         {
-            return Some(cmd);
+            if o.status.success() {
+                return Some(cmd);
+            }
         }
     }
     None
 }
 
-pub(crate) fn detect_gcloud_cli() -> bool {
-    find_gcloud().is_some()
+pub(crate) async fn detect_gcloud_cli() -> bool {
+    find_gcloud().await.is_some()
 }
 
 /// 运行 gcloud CLI 获取访问令牌
-/// 注意：使用 tokio::process::Command 并设置超时，防止在无凭证环境中阻塞 30+ 秒
-fn get_token_from_gcloud_cli() -> Option<String> {
-    let gcloud = find_gcloud()?;
+/// 使用 tokio::process::Command 并设置 10s 超时与 kill_on_drop，防止无凭证环境中阻塞 worker
+async fn get_token_from_gcloud_cli() -> Option<String> {
+    let gcloud = find_gcloud().await?;
 
     // 快速检查：如果没有 ADC 文件，大概率 gcloud 也无凭证，跳过耗时的 metadata server 探测
     if !has_adc_credentials() {
@@ -283,10 +282,22 @@ fn get_token_from_gcloud_cli() -> Option<String> {
         return None;
     }
 
-    let output = std::process::Command::new(gcloud)
+    let mut command = tokio::process::Command::new(gcloud);
+    command
         .args(["auth", "application-default", "print-access-token"])
-        .output()
-        .ok()?;
+        .kill_on_drop(true);
+    let output =
+        match tokio::time::timeout(std::time::Duration::from_secs(10), command.output()).await {
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => {
+                tracing::warn!("gcloud CLI 执行失败: {}", e);
+                return None;
+            }
+            Err(_) => {
+                tracing::warn!("gcloud CLI 获取令牌超时（>10s）");
+                return None;
+            }
+        };
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -308,7 +319,7 @@ fn has_adc_credentials() -> bool {
 
 /// 从 ADC 文件刷新令牌（无需 gcloud CLI）
 async fn refresh_token_from_adc(adc_path: &std::path::Path) -> Option<String> {
-    let content = std::fs::read_to_string(adc_path).ok()?;
+    let content = tokio::fs::read_to_string(adc_path).await.ok()?;
     let v: serde_json::Value = serde_json::from_str(&content).ok()?;
 
     let cred_type = v["type"].as_str()?;
@@ -640,12 +651,8 @@ pub(crate) async fn refresh_google_token_background(
 
     match auth_mode.as_str() {
         "gcloud" => {
-            // 尝试 gcloud CLI（在 blocking 线程池中执行，避免阻塞 tokio worker）
-            if detect_gcloud_cli() {
-                let token = tokio::task::spawn_blocking(get_token_from_gcloud_cli)
-                    .await
-                    .ok()
-                    .flatten();
+            if detect_gcloud_cli().await {
+                let token = get_token_from_gcloud_cli().await;
                 if let Some(token) = token {
                     let expiry = chrono::Utc::now().timestamp() + 3600;
                     if let Err(error) = persist_google_auth_state(db, &token, expiry, None, None) {

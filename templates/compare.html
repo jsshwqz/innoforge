@@ -1357,7 +1357,7 @@
                 refIdxCounter: typeof refIdxCounter === 'number' ? refIdxCounter : 0,
                 refRows: refRows,
                 uploadedData: serializeUploadedDataForSession(),
-                resultHtml: (resEl && resEl.innerHTML.trim() && resEl.textContent.indexOf('⏳') < 0 && resEl.textContent.indexOf('正在') < 0) ? resEl.innerHTML : '',
+                resultHtml: (resEl && resEl.innerHTML.trim() && !resEl.querySelector('.loading, .spinner') && resEl.textContent.indexOf('⏳') < 0 && resEl.textContent.indexOf('正在分析') < 0 && resEl.textContent.indexOf('正在进行') < 0 && resEl.textContent.indexOf('正在提取') < 0) ? resEl.innerHTML : '',
                 lastAnalysisRawText: typeof lastAnalysisRawText === 'string' ? lastAnalysisRawText : '',
                 discussionDraft: discInp ? discInp.value : '',
                 discussionHistory: Array.isArray(discussionHistory) ? discussionHistory : [],
@@ -1473,7 +1473,7 @@
                     if (msgBox) {
                         msgBox.innerHTML = '';
                         discussionHistory.forEach(function(pair) {
-                            if (Array.isArray(pair) && pair.length >= 2) {
+                            if (Array.isArray(pair) && pair.length >= 2 && pair[0] !== 'system') {
                                 renderMsg(pair[0] === 'user' ? 'user' : 'ai', pair[1]);
                             }
                         });
