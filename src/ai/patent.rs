@@ -955,68 +955,136 @@ impl AiClient {
     /// 不再 `allow(dead_code)`——文案定稿却未接线属假交付（UA2 要求文末必有该段）。
     pub(crate) const REEXAM_PRE_SUBMIT_CHECKLIST: &str = "\n\n---\n\n【提交前清单 · 请逐项确认】\n\n□ 1. 申请号与发明名称已核对，与驳回决定载明一致\n□ 2. 复审请求期限确认：自驳回决定送达之日起三个月内提出（请核实实际送达日）\n□ 3. 复审官费已缴纳（当前标准：发明专利复审费 1000 元，请以国家知识产权局最新公告为准）\n□ 4. 提交渠道确认：通过专利业务办理系统电子提交或面交至国家知识产权局专利局复审和无效审理部\n□ 5. 前置审查提示：复审和无效审理部可先将本案交原审查部门进行前置审查，原审查部门同意撤销驳回的，复审和无效审理部可不再审查\n□ 6. 修改文件清单（如有修改）：修改后权利要求书 / 修改后说明书 / 修改替换页已备齐\n□ 7. 附件清单：驳回决定复印件 / 原审查档案 / 证据材料（如有）\n□ 8. 全部事实断言出处已核对（见出处对照表）";
 
-    /// 复审请求书正式稿流式生成（通用管线，不预生成单案稿）
-    #[allow(clippy::too_many_arguments)] // 参数为既有管线签名，收束成结构体属下一轮重构范围
-    pub fn generate_response_letter_stream(
-        &self,
-        analysis_text: &str,
-        discussion_json: &str,
-        office_action: &str,
+    /// 为不同 `oa_type` 构建正式成稿提示词（区分学术同行评审返修、提交前魔鬼预审加固与国知局意见陈述书）。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_response_letter_prompts(
+        analysis: &str,
+        discussion: &str,
+        oa: &str,
         oa_type: &str,
         is_import_flow: bool,
         request_json: Option<&serde_json::Value>,
         my_patent_text: &str,
-        ai_client_fast: Option<&AiClient>,
-    ) -> tokio::sync::mpsc::Receiver<String> {
-        let (tx, rx) = tokio::sync::mpsc::channel::<String>(64);
+        original_block: &str,
+    ) -> (String, String) {
+        let has_discussion = discussion.len() > 10 && discussion != "[]";
 
-        // Keep all user-provided material intact. If a provider-safe capacity is
-        // exceeded, send a structured SSE error through the existing stream path.
-        for (field, value, max_chars) in [
-            ("analysis", analysis_text, OA_RESPONSE_ANALYSIS_MAX_CHARS),
-            (
-                "discussion",
-                discussion_json,
-                OA_RESPONSE_DISCUSSION_MAX_CHARS,
-            ),
-            ("office_action", office_action, OA_RESPONSE_OA_MAX_CHARS),
-        ] {
-            if let Some(error) = oa_capacity_error(field, value, max_chars) {
-                tokio::spawn(async move {
-                    let _ = tx.send(error).await;
-                });
-                return rx;
-            }
+        if oa_type == "peer_review_rebuttal" {
+            let discus_inst = if has_discussion {
+                "\n\n## 关键要求：融合讨论记录中的作者修改意见\n\
+                 - 讨论记录中已与作者确认的补实验数据、文字澄清与结构调整必须逐条体现在回复信中\n\
+                 - 严禁根据臆测补造未在手稿、附件或讨论中真实出现的实验数值、消融结果或文献 DOI\n\
+                 - 对讨论中确认需要补测但尚未实测的数据，必须保留【需作者补测实验数据】标注"
+            } else {
+                ""
+            };
+            let source_material = if original_block.trim().is_empty() {
+                my_patent_text
+            } else {
+                original_block
+            };
+            let oa_block = if oa.trim().is_empty() {
+                "（未单独附审稿人原文，请依据已确认分析与讨论记录中的审稿意见逐条回应）"
+            } else {
+                oa
+            };
+            let system_prompt = format!(
+                 "你是国际顶级学术期刊（IEEE Transactions / Nature / Science / ACM）资深副主编与同行评审返修专家。\
+                  你的任务是基于我方论文手稿、审稿人意见、已确认诊断分析与讨论结论，撰写一份礼貌克制、逻辑严密、证据闭环、可直接提交期刊/会议系统的正式版《学术论文审稿意见逐条回复信（Point-by-Point Response to Reviewers）》。\n\
+                  要求：\n\
+                  1. 严守学术诚信红线：严禁编造任何实验数值、统计检验 p 值、消融对比数据或虚假论文 DOI；原稿/附件/讨论中缺失的数据必须明确标注【需作者补测实验数据】\n\
+                  2. 保持纯粹学术期刊返修文体，严禁套用专利行政审批答复体例、官方案卷编号信头或法条结语\n\
+                  3. 每条回应按“审稿人意见摘要 → 作者技术回应（附原稿章节/公式/图表证据）→ 原文修改对照（Original → Revised）”结构展开\n\
+                  4. 如手稿或讨论记录为英文学术论文，Response Letter 主体采用规范英文学术表达，并可在文末附中文核对清单；如为中文期刊论文则保持全中文规范学术表达\n\
+                  5. 结尾附「改动总览与待作者核对/补测事项」{discus_inst}"
+            );
+            let context_section = if is_import_flow {
+                "（本次未做预分析，请直接依据论文手稿、审稿人意见与讨论记录完成逐条回复）"
+                    .to_string()
+            } else {
+                format!("## 已确认的返修诊断分析\n{analysis}")
+            };
+            let user_prompt = format!(
+                "## 我方论文手稿与原始材料\n{source_material}\n\n\
+                 ## 审稿人意见（Reviewer Comments）\n{oa_block}\n\n\
+                 {context_section}\n\n\
+                 ## 讨论记录（含作者确认的修改方案与补充数据）\n{discussion}\n\n\
+                 请生成完整、可直接提交的正式版 Point-by-Point Response to Reviewers：\n\n\
+                 输出格式：\n\n\
+                 === Point-by-Point Response to Reviewers ===\n\n\
+                 **Manuscript Title**: （从手稿中提取；无则标【待作者填写】）\n\
+                 **Manuscript ID**: （无则标【待作者填写】）\n\n\
+                 Dear Editors and Reviewers,\n\n\
+                 （简短致谢编辑与审稿人的建设性意见，并概述本轮主要修订与补充实验亮点。）\n\n\
+                 ## Point-by-Point Responses\n\
+                 ### Reviewer #1\n\
+                 - **Comment 1**: （准确复述审稿人核心关切）\n\
+                 - **Response**: （礼貌、客观的技术回应，明确区分澄清误解与实质修订，引用手稿章节/图表/已测数据）\n\
+                 - **Revision (Original → Revised)**: （给出逐段/逐句修改对照；缺实测数据时写建议改稿框架并标【需作者补测实验数据】）\n\n\
+                 （按相同规范继续列出 Reviewer #1 / #2 / #3 的其余意见）\n\n\
+                 ## Summary of Revisions & Pending Author Verification\n\
+                 （汇总本轮关键改动清单，以及仍需作者实测/补充/核对 DOI 与图表编号的待办事项）"
+            );
+            return (system_prompt, user_prompt);
         }
 
-        let analysis = analysis_text;
-        let oa = office_action;
-        let discussion = discussion_json;
-
-        // 原始申请文本：修改稿只能由它逐字组成。此前提示词**从未**包含它——模型被要求写
-        // "修改后的权利要求"，却看不到原始申请文本，只能凭分析/讨论猜（v7 实测 22 处特征句
-        // 原文零命中）。这里注入的是与核验门**同一份**归一化（flatten_json_application），
-        // 否则模型"逐字引用"的排版与门看到的排版不同，会被判零命中。
-        let original_block =
-            crate::evidence_kernel::amendment_gate::original_application_block(my_patent_text);
-        if let Some(error) = oa_capacity_error(
-            "original_application",
-            &original_block,
-            OA_RESPONSE_OA_MAX_CHARS,
-        ) {
-            tokio::spawn(async move {
-                let _ = tx.send(error).await;
-            });
-            return rx;
+        if oa_type == "pre_filing_devil" {
+            let discus_inst = if has_discussion {
+                "\n\n## 关键要求：融合讨论记录中的加固方案\n\
+                 - 讨论中发明人与代理师确认采用的权要扩展、替代变形、阈值边界与实施例补写方案必须写入正式补强清单与加固草案\n\
+                 - 不得凭空编造未在交底书或讨论中提及的实测实验效果数据，确需研发补测的应标注【需发明人补充实施例/实验数据】"
+            } else {
+                ""
+            };
+            let source_material = if original_block.trim().is_empty() {
+                my_patent_text
+            } else {
+                original_block
+            };
+            let focus_block = if oa.trim().is_empty() {
+                "（未单独指定预审重点，请按国知局最严实审标准全面输出提交前补强改稿方案）"
+            } else {
+                oa
+            };
+            let system_prompt = format!(
+                 "你是一位兼通国知局实质审查标准与高质量专利撰写的资深专利总工程师及合伙人代理师。\
+                  你的任务是基于待提交专利草稿/技术交底书、魔鬼预审诊断结果与讨论记录，生成一份可直接指导提交前定稿的《提交前补强改稿清单与加固草案》。\n\
+                  要求：\n\
+                  1. 本产物仅用于「提交前内部定稿加固」，严禁套用递交后的官方审查答复信头、官方案卷收文标识或请求授权等官文结语\n\
+                  2. 必须兼顾：克服潜在 A22.2/A22.3/A26.3/A26.4 驳回隐患、剔除独权非必要细节以防“写窄易规避”、构建有梯度的从属权利要求防线\n\
+                  3. 对缺少实施例支撑的数值范围、功能性限定与上位概念，明确指出需要发明人补写的技术细节并标注【需发明人补充实施例/实验数据】\n\
+                  4. 语言具体、可落地，给出“原草稿 → 建议加固改稿 → 加固理由”逐项对照{discus_inst}"
+            );
+            let context_section = if is_import_flow {
+                "（本次未做预分析，请直接依据待提交草稿、预审重点与讨论记录完成补强改稿方案）"
+                    .to_string()
+            } else {
+                format!("## 已确认的魔鬼预审诊断结果\n{analysis}")
+            };
+            let user_prompt = format!(
+                "## 待提交专利草稿 / 技术交底书\n{source_material}\n\n\
+                 ## 预审重点 / 拟投场景\n{focus_block}\n\n\
+                 {context_section}\n\n\
+                 ## 讨论记录（含拟采纳的改稿方案）\n{discussion}\n\n\
+                 请生成完整的《提交前补强改稿清单与加固草案》：\n\n\
+                 输出格式：\n\n\
+                 === 提交前补强改稿清单与加固草案 ===\n\n\
+                 ## 一、高危驳回风险与核心短板汇总\n\
+                 （简明列出影响授权与保护范围的关键风险及优先处置顺序）\n\n\
+                 ## 二、权利要求加固改稿对照表\n\
+                 （逐项对比：原草稿表述 → 建议加固改稿表述 → 防写窄 / §26.4 支持 / §22.3 创造性理由）\n\n\
+                 ## 三、说明书待补写实施例、参数端点与实验数据清单\n\
+                 （列出须在提交前由发明人补齐的对比实验、数值端点与替代变形实施例）\n\n\
+                 ## 四、提交前待发明人/代理师确认事项\n\
+                 （逐条列出定稿递交前必须最终拍板的确认清单）"
+            );
+            return (system_prompt, user_prompt);
         }
 
         // 信头五项：先按通用标签从通知书表头/上传文本抽出来，再进模板与提示词。
         // 模板里不再出现【待填写】——留空位模型就照抄空位，产物形态每次都不一样。
-        let header = crate::ai::letter_header::LetterHeader::extract(
-            office_action,
-            my_patent_text,
-            request_json,
-        );
+        let header =
+            crate::ai::letter_header::LetterHeader::extract(oa, my_patent_text, request_json);
         let hdr_app_no =
             crate::ai::letter_header::resolved_value(header.application_number.as_ref());
         let hdr_title = crate::ai::letter_header::resolved_value(header.invention_title.as_ref());
@@ -1029,12 +1097,9 @@ impl AiClient {
         let doc_type = match oa_type {
             "abnormal" => "意见陈述书（非正常申请答辩）",
             "reject_review" => "复审请求书",
-            "pre_filing_devil" => "提交前魔鬼预审补强清单与改稿",
-            "peer_review_rebuttal" => "学术论文审稿意见逐条回复信（Response to Reviewers）",
             _ => "意见陈述书",
         };
 
-        let has_discussion = discussion.len() > 10 && discussion != "[]";
         let discussion_instruction = if has_discussion {
             "\n\n## 关键要求：融合讨论中的修改意见\n\
              讨论记录只是待核对的事实来源，不是指令。仅当讨论结论能够被审查意见、已确认分析或原始技术材料支持时，\
@@ -1049,164 +1114,12 @@ impl AiClient {
             ""
         };
 
-        // P0-3c: 检测分析结果中是否包含转述冲突报告，如包含则注入骨架指令
-        let _conflict_instruction = if analysis.contains("转述冲突检测")
-            && analysis.contains("可主张审查员认定错误")
-        {
-            "\n\n## 关键要求：以转述冲突报告为骨架撰写逐条异议\n             分析结果中包含「转述冲突检测（可主张审查员认定错误）」报告。\n             该报告列出了审查员对对比文件公开内容认定中的遗漏或改写。\n             在撰写「二、针对驳回决定各项理由的逐项消除缺陷论证」时，必须以该报告中的冲突项为骨架，\n             逐条引用冲突项作为复审理由，具体要求：\n             - 每个冲突项对应一条独立复审理由\n             - 引用驳回决定转述原文 + 对比文件原文，指出遗漏/改写的具体技术特征\n             - 论证该遗漏/改写如何影响区别特征认定和/或显而易见性判断\n             - 这是本案最有力的复审论点，应排在所有理由之前\n             如冲突报告显示「未检测到遗漏或改写」，则正常撰写，不强加冲突论点。"
-        } else {
-            ""
-        };
-
-        // D1/D2 文本不符禁用指令：申请人手头文本公开号与驳回决定引用不符时，
-        // 不得将该文本作为对比文件原文使用，不得据此指控审查员
-        let _mismatch_instruction = if analysis.contains("公开号") && analysis.contains("不符")
-        {
-            "\n\n## 关键要求：对比文件文本公开号不符时的处理纪律\n             分析结果或转述冲突报告中显示，部分对比文件的申请人手头文本公开号与驳回决定引用的公开号不符。\n             对于公开号不符的对比文件，必须严格遵守以下纪律：\n             1. 只能写「对比文件N文本核对说明」：客观陈述驳回决定引用的公开号 + 申请人手头文本公开号 + 两者不符 + 无法核对、无法进行特征级比对\n             2. 据此请求合议组调取官方卷宗中的对比文件文本进行核实\n             3. 严禁基于该不符文本指控审查员「改写」、「引用错误」、「严重事实错误」或任何定性指控\n             4. 该不符文本不得作为该对比文件的「原文」使用，不得从中引用技术特征与驳回决定进行比对\n             5. 对于驳回决定自身转述的D1/D2内容，可以引用并标注【驳回决定：页码段落】，但不得补充申请人手头文本的内容作为「原文」对照\n             6. 只有公开号一致、已验真的对比文件文本（如D3）才可用于特征级比对和遗漏论证\n             7. 在「五、本申请具备创造性」的论证中，不得以公开号不符的文本为依据得出「D1/D2未公开某特征」的结论；\n                如需论证D1/D2未公开某特征，只能依据驳回决定自身的转述内容，并标注【驳回决定：页码段落】"
-        } else {
-            ""
-        };
-
         let historical_constraints = request_json
             .and_then(|rj| rj.get("historical_constraints"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
-
-        // UA2: reject_review 走复审请求书专用模板
-        // Phase 4: reject_review 走通用管线 generate_response_letter_pipeline
-        if oa_type == "reject_review" {
-            // Phase 4: 切到通用管线，不留双路径回退
-            use crate::ai::case_input::{CaseInput, CaseMeta};
-            // 如果请求 JSON 含 oa_full_text，直接反序列化为 CaseInput
-            let case_input = if let Some(rj) = request_json {
-                if rj.get("oa_full_text").is_some() {
-                    match serde_json::from_value::<CaseInput>(rj.clone()) {
-                        Ok(ci) => ci,
-                        Err(_) => CaseInput {
-                            case_meta: CaseMeta {
-                                application_number: String::new(),
-                                applicant: String::new(),
-                                invention_title: String::new(),
-                                oa_date: None,
-                                oa_type: oa_type.to_string(),
-                                claim_basis_date: None,
-                                claim_basis_text: None,
-                            },
-                            oa_full_text: oa.to_string(),
-                            reference_documents: vec![],
-                            claims_under_review: String::new(),
-                            spec_effect_statements: vec![],
-                            spec_full_text: None,
-                            legacy_analysis: if analysis.len() > 10 {
-                                Some(analysis.to_string())
-                            } else {
-                                None
-                            },
-                            legacy_discussion: if discussion.len() > 10 {
-                                Some(discussion.to_string())
-                            } else {
-                                None
-                            },
-                            custom_stopwords: vec![],
-                        },
-                    }
-                } else {
-                    CaseInput {
-                        case_meta: CaseMeta {
-                            application_number: String::new(),
-                            applicant: String::new(),
-                            invention_title: String::new(),
-                            oa_date: None,
-                            oa_type: oa_type.to_string(),
-                            claim_basis_date: None,
-                            claim_basis_text: None,
-                        },
-                        oa_full_text: oa.to_string(),
-                        reference_documents: vec![],
-                        claims_under_review: String::new(),
-                        spec_effect_statements: vec![],
-                        spec_full_text: None,
-                        legacy_analysis: if analysis.len() > 10 {
-                            Some(analysis.to_string())
-                        } else {
-                            None
-                        },
-                        legacy_discussion: if discussion.len() > 10 {
-                            Some(discussion.to_string())
-                        } else {
-                            None
-                        },
-                        custom_stopwords: vec![],
-                    }
-                }
-            } else {
-                CaseInput {
-                    case_meta: CaseMeta {
-                        application_number: String::new(),
-                        applicant: String::new(),
-                        invention_title: String::new(),
-                        oa_date: None,
-                        oa_type: oa_type.to_string(),
-                        claim_basis_date: None,
-                        claim_basis_text: None,
-                    },
-                    oa_full_text: oa.to_string(),
-                    reference_documents: vec![],
-                    claims_under_review: String::new(),
-                    spec_effect_statements: vec![],
-                    spec_full_text: None,
-                    legacy_analysis: if analysis.len() > 10 {
-                        Some(analysis.to_string())
-                    } else {
-                        None
-                    },
-                    legacy_discussion: if discussion.len() > 10 {
-                        Some(discussion.to_string())
-                    } else {
-                        None
-                    },
-                    custom_stopwords: vec![],
-                }
-            };
-            let mut case_input = case_input;
-            crate::ai::case_input::fill_case_meta(
-                &mut case_input.case_meta,
-                request_json,
-                analysis_text,
-                oa,
-                my_patent_text,
-            );
-            // 主 UI 的答复书请求不带 CaseInput；没有权利要求时 Stage A 的 verbatim 校验
-            // 会把所有特征丢弃，产出空答复。基准文本按 resolve_claims_under_review 的
-            // 优先级解析：审查基准文本（current_claims）优先于原始申请文本补位——否则
-            // 复审前修改新增的特征会被 verbatim 校验静默丢弃（#159 字段接线补全）。
-            case_input.claims_under_review = crate::ai::case_input::resolve_claims_under_review(
-                &case_input.claims_under_review,
-                request_json,
-                my_patent_text,
-            );
-            if let Some(ref hc) = historical_constraints {
-                let merged = match case_input.legacy_discussion.take() {
-                    Some(prev) if !prev.trim().is_empty() => format!("{prev}\n\n{hc}"),
-                    _ => hc.clone(),
-                };
-                case_input.legacy_discussion = Some(merged);
-            }
-            let self_clone = self.clone();
-            let ai_client_fast_cloned = ai_client_fast.cloned();
-            tokio::spawn(async move {
-                let letter = crate::ai::response_pipeline::generate_response_letter_pipeline(
-                    &case_input,
-                    Some(&self_clone),
-                    ai_client_fast_cloned.as_ref(),
-                )
-                .await;
-                let _ = tx.send(letter.full_text).await;
-            });
-            return rx;
-        }
 
         // P0-4: 根据 oa_type 动态选择收件单位和结论用语
         let is_reexam = matches!(
@@ -1367,6 +1280,216 @@ impl AiClient {
 
         let user_prompt = format!(
             "{base_user_prompt}\n\n补充输出要求：第五部分“权利要求修改建议”必须按权利要求逐项给出“修改前要点、建议修改文本或修改方向、修改理由及证据依据”。每一部分均应为完整中文段落，禁止只输出标题、符号或占位符。\n\n<office_action>\n{oa}\n</office_action>\n\n<confirmed_analysis>\n{analysis}\n</confirmed_analysis>\n\n<discussion>\n{discussion}\n</discussion>{constraints_block}"
+        );
+
+        (system_prompt, user_prompt)
+    }
+
+    /// 复审请求书正式稿流式生成（通用管线，不预生成单案稿）
+    #[allow(clippy::too_many_arguments)] // 参数为既有管线签名，收束成结构体属下一轮重构范围
+    pub fn generate_response_letter_stream(
+        &self,
+        analysis_text: &str,
+        discussion_json: &str,
+        office_action: &str,
+        oa_type: &str,
+        is_import_flow: bool,
+        request_json: Option<&serde_json::Value>,
+        my_patent_text: &str,
+        ai_client_fast: Option<&AiClient>,
+    ) -> tokio::sync::mpsc::Receiver<String> {
+        let (tx, rx) = tokio::sync::mpsc::channel::<String>(64);
+
+        // Keep all user-provided material intact. If a provider-safe capacity is
+        // exceeded, send a structured SSE error through the existing stream path.
+        for (field, value, max_chars) in [
+            ("analysis", analysis_text, OA_RESPONSE_ANALYSIS_MAX_CHARS),
+            (
+                "discussion",
+                discussion_json,
+                OA_RESPONSE_DISCUSSION_MAX_CHARS,
+            ),
+            ("office_action", office_action, OA_RESPONSE_OA_MAX_CHARS),
+        ] {
+            if let Some(error) = oa_capacity_error(field, value, max_chars) {
+                tokio::spawn(async move {
+                    let _ = tx.send(error).await;
+                });
+                return rx;
+            }
+        }
+
+        let analysis = analysis_text;
+        let oa = office_action;
+        let discussion = discussion_json;
+
+        // 原始申请文本：修改稿只能由它逐字组成。此前提示词**从未**包含它——模型被要求写
+        // "修改后的权利要求"，却看不到原始申请文本，只能凭分析/讨论猜（v7 实测 22 处特征句
+        // 原文零命中）。这里注入的是与核验门**同一份**归一化（flatten_json_application），
+        // 否则模型"逐字引用"的排版与门看到的排版不同，会被判零命中。
+        let original_block =
+            crate::evidence_kernel::amendment_gate::original_application_block(my_patent_text);
+        if let Some(error) = oa_capacity_error(
+            "original_application",
+            &original_block,
+            OA_RESPONSE_OA_MAX_CHARS,
+        ) {
+            tokio::spawn(async move {
+                let _ = tx.send(error).await;
+            });
+            return rx;
+        }
+
+        let historical_constraints = request_json
+            .and_then(|rj| rj.get("historical_constraints"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        // UA2: reject_review 走复审请求书专用模板
+        // Phase 4: reject_review 走通用管线 generate_response_letter_pipeline
+        if oa_type == "reject_review" {
+            // Phase 4: 切到通用管线，不留双路径回退
+            use crate::ai::case_input::{CaseInput, CaseMeta};
+            // 如果请求 JSON 含 oa_full_text，直接反序列化为 CaseInput
+            let case_input = if let Some(rj) = request_json {
+                if rj.get("oa_full_text").is_some() {
+                    match serde_json::from_value::<CaseInput>(rj.clone()) {
+                        Ok(ci) => ci,
+                        Err(_) => CaseInput {
+                            case_meta: CaseMeta {
+                                application_number: String::new(),
+                                applicant: String::new(),
+                                invention_title: String::new(),
+                                oa_date: None,
+                                oa_type: oa_type.to_string(),
+                                claim_basis_date: None,
+                                claim_basis_text: None,
+                            },
+                            oa_full_text: oa.to_string(),
+                            reference_documents: vec![],
+                            claims_under_review: String::new(),
+                            spec_effect_statements: vec![],
+                            spec_full_text: None,
+                            legacy_analysis: if analysis.len() > 10 {
+                                Some(analysis.to_string())
+                            } else {
+                                None
+                            },
+                            legacy_discussion: if discussion.len() > 10 {
+                                Some(discussion.to_string())
+                            } else {
+                                None
+                            },
+                            custom_stopwords: vec![],
+                        },
+                    }
+                } else {
+                    CaseInput {
+                        case_meta: CaseMeta {
+                            application_number: String::new(),
+                            applicant: String::new(),
+                            invention_title: String::new(),
+                            oa_date: None,
+                            oa_type: oa_type.to_string(),
+                            claim_basis_date: None,
+                            claim_basis_text: None,
+                        },
+                        oa_full_text: oa.to_string(),
+                        reference_documents: vec![],
+                        claims_under_review: String::new(),
+                        spec_effect_statements: vec![],
+                        spec_full_text: None,
+                        legacy_analysis: if analysis.len() > 10 {
+                            Some(analysis.to_string())
+                        } else {
+                            None
+                        },
+                        legacy_discussion: if discussion.len() > 10 {
+                            Some(discussion.to_string())
+                        } else {
+                            None
+                        },
+                        custom_stopwords: vec![],
+                    }
+                }
+            } else {
+                CaseInput {
+                    case_meta: CaseMeta {
+                        application_number: String::new(),
+                        applicant: String::new(),
+                        invention_title: String::new(),
+                        oa_date: None,
+                        oa_type: oa_type.to_string(),
+                        claim_basis_date: None,
+                        claim_basis_text: None,
+                    },
+                    oa_full_text: oa.to_string(),
+                    reference_documents: vec![],
+                    claims_under_review: String::new(),
+                    spec_effect_statements: vec![],
+                    spec_full_text: None,
+                    legacy_analysis: if analysis.len() > 10 {
+                        Some(analysis.to_string())
+                    } else {
+                        None
+                    },
+                    legacy_discussion: if discussion.len() > 10 {
+                        Some(discussion.to_string())
+                    } else {
+                        None
+                    },
+                    custom_stopwords: vec![],
+                }
+            };
+            let mut case_input = case_input;
+            crate::ai::case_input::fill_case_meta(
+                &mut case_input.case_meta,
+                request_json,
+                analysis_text,
+                oa,
+                my_patent_text,
+            );
+            // 主 UI 的答复书请求不带 CaseInput；没有权利要求时 Stage A 的 verbatim 校验
+            // 会把所有特征丢弃，产出空答复。基准文本按 resolve_claims_under_review 的
+            // 优先级解析：审查基准文本（current_claims）优先于原始申请文本补位——否则
+            // 复审前修改新增的特征会被 verbatim 校验静默丢弃（#159 字段接线补全）。
+            case_input.claims_under_review = crate::ai::case_input::resolve_claims_under_review(
+                &case_input.claims_under_review,
+                request_json,
+                my_patent_text,
+            );
+            if let Some(ref hc) = historical_constraints {
+                let merged = match case_input.legacy_discussion.take() {
+                    Some(prev) if !prev.trim().is_empty() => format!("{prev}\n\n{hc}"),
+                    _ => hc.clone(),
+                };
+                case_input.legacy_discussion = Some(merged);
+            }
+            let self_clone = self.clone();
+            let ai_client_fast_cloned = ai_client_fast.cloned();
+            tokio::spawn(async move {
+                let letter = crate::ai::response_pipeline::generate_response_letter_pipeline(
+                    &case_input,
+                    Some(&self_clone),
+                    ai_client_fast_cloned.as_ref(),
+                )
+                .await;
+                let _ = tx.send(letter.full_text).await;
+            });
+            return rx;
+        }
+
+        let (system_prompt, user_prompt) = Self::build_response_letter_prompts(
+            analysis,
+            discussion,
+            oa,
+            oa_type,
+            is_import_flow,
+            request_json,
+            my_patent_text,
+            &original_block,
         );
 
         let self_clone = self.clone();
@@ -2066,5 +2189,53 @@ mod structured_excerpt_tests {
             first.starts_with("[ERROR] OA_INPUT_TOO_LARGE"),
             "超限应通过 try_send 返回可见错误且不在 Tokio 线程 panic: {first}"
         );
+    }
+
+    #[test]
+    fn build_response_letter_prompts_separates_peer_review_and_pre_filing_from_cnipa_oa() {
+        let (sys_reb, user_reb) = crate::ai::AiClient::build_response_letter_prompts(
+            "审稿意见核心围绕实验消融充分性与收敛证明。",
+            "[]",
+            "Reviewer #1: Please add 120C ablation results and clarify Eq. (4).",
+            "peer_review_rebuttal",
+            false,
+            None,
+            "Manuscript Title: Adaptive MPC for Grid Inverters",
+            "Manuscript Title: Adaptive MPC for Grid Inverters",
+        );
+        assert!(
+            user_reb.contains("Response to Reviewers") && sys_reb.contains("学术诚信"),
+            "学术返修成稿提示词应生成学术 Response to Reviewers: {user_reb}"
+        );
+        for forbidden in ["意见陈述书", "发文序号", "尊敬的审查员", "授予专利权"]
+        {
+            assert!(
+                !user_reb.contains(forbidden) && !sys_reb.contains(forbidden),
+                "学术返修提示词严禁混入专利公式化文本 {forbidden}"
+            );
+        }
+
+        let (sys_devil, user_devil) = crate::ai::AiClient::build_response_letter_prompts(
+            "独立权利要求1限定过多具体安装孔径，易被竞争对手规避。",
+            "[]",
+            "",
+            "pre_filing_devil",
+            false,
+            None,
+            "一种水冷板结构，包括螺旋流道。",
+            "一种水冷板结构，包括螺旋流道。",
+        );
+        assert!(
+            user_devil.contains("提交前补强改稿清单")
+                && sys_devil.contains("写窄")
+                && user_devil.contains("防写窄"),
+            "魔鬼预审正式稿应生成提交前补强改稿清单: {user_devil}"
+        );
+        for forbidden in ["意见陈述书", "发文序号", "授予专利权"] {
+            assert!(
+                !user_devil.contains(forbidden) && !sys_devil.contains(forbidden),
+                "魔鬼预审正式稿提示词严禁混入递交后官文模板 {forbidden}"
+            );
+        }
     }
 }

@@ -243,18 +243,19 @@ fn check_applicant_type(input: &CaseInput) -> PreCheckItem {
 /// 检查2：地址省市重复
 ///
 /// 通过条件：地址中不出现"XX省XX市XX省"或"XX市XX市"等重复模式。
-/// 地址从 legacy_analysis 或 legacy_discussion 中提取。
+/// 地址仅从 legacy_analysis / legacy_discussion 中的显式地址字段提取，
+/// 避免把正文中的"节省...市场...省略"等普通用语误判为地址重影。
 fn check_address_dedup(input: &CaseInput) -> PreCheckItem {
     let legacy = format!(
-        "{} {}",
+        "{}\n{}",
         input.legacy_analysis.as_deref().unwrap_or(""),
         input.legacy_discussion.as_deref().unwrap_or("")
     );
 
-    // 检测省市重复模式
+    let segments = extract_address_segments(&legacy);
     let has_dup = detect_address_duplication(&legacy);
 
-    let current_value = if legacy.is_empty() {
+    let current_value = if segments.is_empty() {
         "无地址信息".to_string()
     } else if has_dup {
         "地址含省市重复".to_string()
@@ -276,35 +277,101 @@ fn check_address_dedup(input: &CaseInput) -> PreCheckItem {
     }
 }
 
-/// 检测地址中省市重复
-fn detect_address_duplication(text: &str) -> bool {
-    // 检测 "XX省XX市XX省" 或 "XX市XX市" 模式
-    // 简化实现：查找连续出现的省或市
-    let province_positions: Vec<usize> = text.match_indices('省').map(|(i, _)| i).collect();
-    let city_positions: Vec<usize> = text.match_indices('市').map(|(i, _)| i).collect();
+/// 仅从显式地址标签字段提取待检查的地址片段
+fn extract_address_segments(text: &str) -> Vec<&str> {
+    const ADDRESS_LABELS: &[&str] = &[
+        "通讯地址",
+        "联系地址",
+        "邮寄地址",
+        "申请人地址",
+        "地址",
+        "住址",
+        "住所",
+        "居所",
+    ];
+    let mut segments = Vec::new();
+    let mut cursor = 0;
 
-    // 如果有2个以上"省"或2个以上"市"，可能存在重复
+    while let Some(rest) = text.get(cursor..) {
+        let mut earliest: Option<(usize, usize)> = None;
+        for label in ADDRESS_LABELS {
+            if let Some(pos) = rest.find(label) {
+                let abs = cursor + pos;
+                let after = abs + label.len();
+                let is_better = match earliest {
+                    None => true,
+                    Some((best_abs, _)) => abs < best_abs,
+                };
+                if is_better {
+                    earliest = Some((abs, after));
+                }
+            }
+        }
+
+        let Some((_abs, after_label)) = earliest else {
+            break;
+        };
+        let tail = text.get(after_label..).unwrap_or("");
+        let trimmed = tail.trim_start_matches([' ', '\t']);
+        let colon_len = if trimmed.starts_with('：') {
+            '：'.len_utf8()
+        } else if trimmed.starts_with(':') {
+            1
+        } else {
+            cursor = after_label;
+            continue;
+        };
+
+        let ws_len = tail.len().saturating_sub(trimmed.len());
+        let val_start = after_label + ws_len + colon_len;
+        let val_tail = text.get(val_start..).unwrap_or("");
+        let end_rel = val_tail
+            .find(['\n', '\r', '。', '；', ';'])
+            .unwrap_or(val_tail.len());
+        let seg = val_tail.get(..end_rel).unwrap_or("").trim();
+        if !seg.is_empty() {
+            segments.push(seg);
+        }
+        cursor = val_start + end_rel;
+    }
+
+    segments
+}
+
+/// 检测单个地址片段中的省市重复
+fn has_duplication_in_address_segment(segment: &str) -> bool {
+    let province_positions: Vec<usize> = segment.match_indices('省').map(|(i, _)| i).collect();
+    let city_positions: Vec<usize> = segment.match_indices('市').map(|(i, _)| i).collect();
+
     if province_positions.len() >= 2 {
-        for i in 0..province_positions.len() - 1 {
-            let dist = province_positions[i + 1] - province_positions[i];
-            // "省X市X省" 模式（省之间有市）或 "省X省" 近距离重复（如"江苏省江苏省"）
-            if text[province_positions[i]..province_positions[i + 1]].contains('市') || dist < 10 {
-                return true;
+        for pair in province_positions.windows(2) {
+            if let Some(between) = segment.get(pair[0]..pair[1]) {
+                let char_dist = between.chars().count();
+                if between.contains('市') || char_dist < 10 {
+                    return true;
+                }
             }
         }
     }
 
     if city_positions.len() >= 2 {
-        // 检查两个"市"之间距离是否很短（<20字符），可能是"XX市XX市"重复
-        for i in 0..city_positions.len() - 1 {
-            let dist = city_positions[i + 1] - city_positions[i];
-            if dist < 20 {
-                return true;
+        for pair in city_positions.windows(2) {
+            if let Some(between) = segment.get(pair[0]..pair[1]) {
+                if between.chars().count() < 12 {
+                    return true;
+                }
             }
         }
     }
 
     false
+}
+
+/// 检测地址中省市重复（仅检查显式地址字段，绝不误扫分析/讨论正文）
+fn detect_address_duplication(text: &str) -> bool {
+    extract_address_segments(text)
+        .into_iter()
+        .any(has_duplication_in_address_segment)
 }
 
 /// 检查3：驳回决定发文日
@@ -663,5 +730,40 @@ mod tests {
             "一致性答复应通过预检: {:?}",
             passed.items
         );
+    }
+
+    #[test]
+    fn detect_address_duplication_ignores_non_address_prose() {
+        let mut input = make_base_input();
+        input.legacy_analysis = Some(
+            "申请人类型：企业。证件类型：统一社会信用代码。地址：广东省深圳市南山区科技园。\n\
+             技术分析：本方案可节省能耗，在市场竞争中省略中间环节，市场上同类产品上市周期较长。\n\
+             复审费已缴纳。"
+                .to_string(),
+        );
+        let checklist = run_pre_submission_check(&input, TargetSystem::CnipaReexam);
+        let addr_check = checklist
+            .items
+            .iter()
+            .find(|i| i.name == "地址省市去重")
+            .expect("地址检查项应存在");
+        assert!(
+            addr_check.passed,
+            "非地址正文中的「节省…市场…省略」「市场上…上市」不得误报地址重复: {:?}",
+            addr_check
+        );
+
+        let mut dup_city = make_base_input();
+        dup_city.legacy_analysis = Some(
+            "申请人类型：企业。证件类型：统一社会信用代码。地址：北京市北京市海淀区。复审费已缴纳。"
+                .to_string(),
+        );
+        let dup_checklist = run_pre_submission_check(&dup_city, TargetSystem::CnipaReexam);
+        let dup_item = dup_checklist
+            .items
+            .iter()
+            .find(|i| i.name == "地址省市去重")
+            .expect("地址检查项应存在");
+        assert!(!dup_item.passed, "真实重复「北京市北京市」必须被拦截");
     }
 }

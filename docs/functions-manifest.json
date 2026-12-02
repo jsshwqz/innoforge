@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-01T20:53:58.944Z",
+  "generatedAt": "2026-12-02T18:30:33.148Z",
   "pages": {
     "ai.html": {
       "references": [
@@ -333,7 +333,6 @@
     "office_action_response.html": {
       "references": [
         "addRef",
-        "attachDiscussFile",
         "autoFetchRefs",
         "buildOaFeatureMatrix",
         "checkAmendments",
@@ -384,7 +383,6 @@
         "runClaimSimulation",
         "runNumeralConsistencyCheck",
         "scrollToRef",
-        "selectStrategy",
         "sendDiscussionMessage",
         "sendOADiscussion",
         "setArgStatus",
@@ -410,7 +408,6 @@
         "addArgCard",
         "addDiscussionMessage",
         "addRef",
-        "angle",
         "attachDiscussFile",
         "autoDetectPatentFromOA",
         "autoExtractPublicationNumbers",
@@ -481,7 +478,9 @@
         "getRefs",
         "getResponseButtonText",
         "getSection5Title",
+        "getSelectedOaType",
         "handleDroppedOaFile",
+        "handleDroppedOaFilesBatch",
         "handleVisionFigureFiles",
         "hideDiscQuoteBtn",
         "hideDiscussionExportButton",
@@ -513,7 +512,6 @@
         "pasteMyPatent",
         "pasteOA",
         "pasteRef",
-        "point",
         "previewPdfByKey",
         "qualityScore",
         "recommendStrategy",

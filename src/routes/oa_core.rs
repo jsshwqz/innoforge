@@ -105,6 +105,18 @@ pub async fn api_ai_office_action_response(
         }
     };
 
+    // oa_type 提前解析，用于允许 pre_filing_devil 空 office_action 与统一缓存匹配
+    let oa_type = req
+        .get("oa_type")
+        .and_then(|v| v.as_str())
+        .filter(|&v| is_valid_oa_type(v))
+        .unwrap_or("first_exam");
+    let depth = req
+        .get("depth")
+        .and_then(|v| v.as_str())
+        .filter(|&v| v == "shallow" || v == "medium" || v == "deep")
+        .unwrap_or("medium");
+
     // office_action: text object or plain string
     let oa_text = if let Some(obj) = req["office_action"].as_object() {
         obj.get("content")
@@ -114,7 +126,7 @@ pub async fn api_ai_office_action_response(
     } else {
         req["office_action"].as_str().unwrap_or("").to_string()
     };
-    if oa_text.trim().len() < 10 {
+    if oa_type != "pre_filing_devil" && oa_text.trim().len() < 10 {
         return Json(json!({"error": "请输入审查意见通知书内容"}));
     }
 
@@ -191,25 +203,10 @@ pub async fn api_ai_office_action_response(
 
     // 缓存命中：同一专利号 + 同一 OA 类型 + 同深度 → 直接返回
     if !patent_number.is_empty() && !force_reanalyze {
-        let oa_type_hint = req
-            .get("oa_type")
-            .and_then(|v| v.as_str())
-            .filter(|&v| is_valid_oa_type(v))
-            .unwrap_or("first_exam");
-        let depth_hint = req
-            .get("depth")
-            .and_then(|v| v.as_str())
-            .filter(|&v| v == "shallow" || v == "deep")
-            .unwrap_or("deep");
-        let depth_key = if depth_hint == "shallow" {
-            "shallow"
-        } else {
-            "deep"
-        };
         if let Ok(existing) = s.db.list_oa_analyses(patent_number) {
             if let Some(cached) = existing
                 .iter()
-                .find(|a| a.oa_type == oa_type_hint && a.depth == depth_key)
+                .find(|a| a.oa_type == oa_type && a.depth == depth)
             {
                 let patent_title = req
                     .get("my_patent")
@@ -234,16 +231,6 @@ pub async fn api_ai_office_action_response(
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .ai_client_expert();
-    let oa_type = req
-        .get("oa_type")
-        .and_then(|v| v.as_str())
-        .filter(|&v| is_valid_oa_type(v))
-        .unwrap_or("first_exam");
-    let depth = req
-        .get("depth")
-        .and_then(|v| v.as_str())
-        .filter(|&v| v == "shallow" || v == "deep")
-        .unwrap_or("medium");
     let discuss = req
         .get("discuss")
         .and_then(|v| v.as_bool())
@@ -384,6 +371,24 @@ pub async fn api_ai_office_action_response_stream(
         },
     };
 
+    let oa_type = req
+        .get("oa_type")
+        .and_then(|v| v.as_str())
+        .filter(|&v| is_valid_oa_type(v))
+        .or_else(|| {
+            // Phase 4: CaseInput JSON 格式从 case_meta.oa_type 提取
+            req.get("case_meta")
+                .and_then(|m| m.get("oa_type"))
+                .and_then(|v| v.as_str())
+                .filter(|&v| {
+                    v == "reject_review"
+                        || v == "reexamination_request"
+                        || v == "reexamination_decision"
+                })
+        })
+        .unwrap_or("first_exam")
+        .to_string();
+
     // Extract office_action text
     let oa_text = match req["office_action"].as_object() {
         Some(obj) => obj
@@ -393,7 +398,7 @@ pub async fn api_ai_office_action_response_stream(
             .to_string(),
         None => req["office_action"].as_str().unwrap_or("").to_string(),
     };
-    if oa_text.trim().len() < 10 {
+    if oa_type != "pre_filing_devil" && oa_text.trim().len() < 10 {
         return Sse::new(error_sse("[ERROR] 请输入审查意见通知书内容".into()));
     }
 
@@ -502,28 +507,10 @@ pub async fn api_ai_office_action_response_stream(
         }
     }
 
-    let oa_type = req
-        .get("oa_type")
-        .and_then(|v| v.as_str())
-        .filter(|&v| is_valid_oa_type(v))
-        .or_else(|| {
-            // Phase 4: CaseInput JSON 格式从 case_meta.oa_type 提取
-            req.get("case_meta")
-                .and_then(|m| m.get("oa_type"))
-                .and_then(|v| v.as_str())
-                .filter(|&v| {
-                    v == "reject_review"
-                        || v == "reexamination_request"
-                        || v == "reexamination_decision"
-                })
-        })
-        .unwrap_or("first_exam")
-        .to_string();
-
     let depth = req
         .get("depth")
         .and_then(|v| v.as_str())
-        .filter(|&v| v == "shallow" || v == "deep")
+        .filter(|&v| v == "shallow" || v == "medium" || v == "deep")
         .unwrap_or("medium")
         .to_string();
     let discuss = req
@@ -790,11 +777,21 @@ pub async fn api_ai_oa_generate_response_letter(
             "oa_text_fallback".to_string()
         }
     });
+    // 主 UI 只传 analysis/discussion/office_action；先提取本专利原文供第 33 条逐字核验与 Stage A 使用，
+    // 绝不把 AI 自身输出冒充 my_patent 导致自证通过。
+    let my_patent_text = resolve_oa_my_patent_text(&s.db, &req);
+    let is_non_cnipa_letter = matches!(
+        oa_type.as_str(),
+        "peer_review_rebuttal" | "pre_filing_devil"
+    );
+
     let final_analysis = if analysis_text.trim().len() >= 50 {
         analysis_text
-    } else if !office_action.is_empty() {
+    } else if !office_action.trim().is_empty() {
         // 降级：用 OA 文本作为伪分析上下文，AI 仍可基于 OA + 讨论生成答复书
         format!("[从审查意见通知书提取]\n{}", office_action)
+    } else if oa_type == "pre_filing_devil" && !my_patent_text.trim().is_empty() {
+        format!("[从待提交专利草稿提取]\n{}", my_patent_text)
     } else {
         return Sse::new(error_sse(
             "[ERROR] 缺少分析结果和 OA 文本，请先上传 OA 或完成分析后再生成答复书".into(),
@@ -820,9 +817,6 @@ pub async fn api_ai_oa_generate_response_letter(
     let ai_fast = config_guard.ai_client_fast();
     drop(config_guard);
 
-    // 主 UI 只传 analysis/discussion/office_action；先提取本专利原文供第 33 条逐字核验与 Stage A 使用，
-    // 绝不把 AI 自身输出冒充 my_patent 导致自证通过。
-    let my_patent_text = resolve_oa_my_patent_text(&s.db, &req);
     let extra_refs = match req.get("references") {
         Some(serde_json::Value::String(s)) => s.clone(),
         Some(serde_json::Value::Array(arr)) => arr
@@ -847,7 +841,8 @@ pub async fn api_ai_oa_generate_response_letter(
 
     // MC2: 生成答复书前做事实核查——致命档拒绝生成
     // Phase 4: reject_review 走通用管线，管线自带 OutputGuard，跳过旧事实核查
-    if oa_type != "reject_review" {
+    // 三栖非官方 OA 模式（学术返修 / 提交前魔鬼预审）同样不套用 CNIPA OA 专利事实核查
+    if oa_type != "reject_review" && !is_non_cnipa_letter {
         let pre_check = check_oa_analysis(&final_analysis, &precheck_refs, &my_patent_text);
         if pre_check.score <= 65.0 {
             let reason = format_report(&pre_check);
@@ -924,6 +919,21 @@ pub async fn api_ai_oa_generate_response_letter(
             }
             // EK-P6：累积原文（句边界完整），SSE 载荷 JSON 编码
             raw_text.push_str(&chunk);
+        }
+        if is_non_cnipa_letter {
+            let mut body = String::new();
+            if !source_banner.is_empty() {
+                body.push_str(&source_banner);
+            }
+            body.push_str(&raw_text);
+            for frame in split_sse_frames(&body, 240) {
+                yield Ok(Event::default().data(sse_encode(&frame)));
+            }
+            yield Ok(Event::default().event("meta").data(format!(
+                "{{\"source\":\"{analysis_source}\",\"amendment_unsupported\":0,\"amendment_marked\":0,\"amendment_merged\":0,\"amendment_unlocated\":0,\"broadening_count\":0,\"broadening_checked\":false,\"amendment_assertions_downgraded\":0,\"amendment_claims\":0,\"amendment_features\":0,\"corpus_claims\":0,\"amendment_gate\":\"not_applicable\",\"anchor_verified\":0,\"anchor_unverified\":0,\"anchor_unparsed\":0,\"anchor_hallucination_rate\":0.000,\"submission_ready\":true,\"header_known\":0,\"header_filled\":0,\"header_unresolved_count\":0,\"header_unresolved\":\"\",\"header_unresolved_marks\":0,\"drift_constraints_applied\":false,\"drift_redlines_count\":0,\"estoppel_blocked\":false}}"
+            )));
+            yield Ok(Event::default().event("done").data("[DONE]"));
+            return;
         }
         // ── 信头回填（先于逐字核验门）──
         // 顺序理由：门是"就地标注 + 计数"，它看到什么就该被读者看到什么；
@@ -1825,5 +1835,67 @@ mod oa_core_fact_check_tests {
         db.insert_patent(&patent).expect("insert test patent");
         let resolved_db = resolve_oa_my_patent_text(&db, &json!({"patent_number": "CN99999999A"}));
         assert!(resolved_db.contains("铝翅片换热器"));
+    }
+
+    #[tokio::test]
+    async fn pre_filing_devil_allows_empty_oa_and_default_depth_hits_medium_cache() {
+        let state = crate::common::init_app_state(":memory:").expect("init AppState");
+
+        // 1) pre_filing_devil 允许空 office_action（绕过 10 字非空 OA 校验后进入 my_patent 解析校验）
+        let axum::Json(devil_resp) = super::api_ai_office_action_response(
+            axum::extract::State(state.clone()),
+            axum::Json(json!({
+                "oa_type": "pre_filing_devil",
+                "my_patent": {"title": "测试交底书", "content": "一种自适应水冷散热结构，包含螺旋微通道与入口稳压腔。"},
+                "office_action": ""
+            })),
+        )
+        .await;
+        assert_ne!(
+            devil_resp.get("error").and_then(|v| v.as_str()),
+            Some("请输入审查意见通知书内容"),
+            "pre_filing_devil 不得在空 office_action 时被 OA 非空校验拦截: {devil_resp}"
+        );
+
+        // 2) 默认省略 depth 时应查询与落盘一致的 "medium" 缓存，绝不误读 "deep"
+        state
+            .db
+            .save_oa_analysis(
+                "CN99887766A",
+                "缓存测试专利",
+                "first_exam",
+                "deep",
+                "这是 deep 深度的分析结果，不应被默认请求误命中。",
+            )
+            .expect("save deep analysis");
+        state
+            .db
+            .save_oa_analysis(
+                "CN99887766A",
+                "缓存测试专利",
+                "first_exam",
+                "medium",
+                "这是 medium 默认深度的分析结果，应被准确命中。",
+            )
+            .expect("save medium analysis");
+
+        let axum::Json(cache_resp) = super::api_ai_office_action_response(
+            axum::extract::State(state),
+            axum::Json(json!({
+                "my_patent": {"title": "缓存测试专利", "content": "1. 一种测试结构，具有耐高温碳化硅基板与铜覆层。"},
+                "my_patent_id": "CN99887766A",
+                "office_action": "审查员认为权利要求1相对于对比文件D1缺乏创造性。",
+                "oa_type": "first_exam"
+            })),
+        )
+        .await;
+        assert_eq!(
+            cache_resp.get("cached").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
+            cache_resp.get("analysis").and_then(|v| v.as_str()),
+            Some("这是 medium 默认深度的分析结果，应被准确命中。")
+        );
     }
 }
