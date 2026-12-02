@@ -609,7 +609,7 @@
         var records = [];
         for (var i = 0; i < localStorage.length; i++) {
             var key = localStorage.key(i);
-            if (key && key.indexOf('innoforge_oa_') === 0) {
+            if (key && key.indexOf('innoforge_oa_') === 0 && key !== 'innoforge_oa_date') {
                 var data = localStorage.getItem(key);
                 if (data) {
                     try {

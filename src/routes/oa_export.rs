@@ -315,8 +315,14 @@ pub async fn api_oa_export_post(
     State(_s): State<AppState>,
     Json(req): Json<serde_json::Value>,
 ) -> Response {
-    let (status, body) = oa_export_post_logic(&req);
-    (status, Json(body)).into_response()
+    match tokio::task::spawn_blocking(move || oa_export_post_logic(&req)).await {
+        Ok((status, body)) => (status, Json(body)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "status": "error", "error": format!("导出任务异常: {e}") })),
+        )
+            .into_response(),
+    }
 }
 
 /// GET /api/oa/export/:filename
@@ -359,8 +365,8 @@ pub async fn api_oa_export_get(
 
     let file_path = export_dir.join(&filename);
 
-    // canonicalize 检查
-    match file_path.canonicalize() {
+    // canonicalize 检查（异步避免阻塞 worker）
+    match tokio::fs::canonicalize(&file_path).await {
         Ok(canonical) => {
             if !canonical.starts_with(&export_dir) {
                 return (
@@ -375,8 +381,8 @@ pub async fn api_oa_export_get(
         }
     }
 
-    // 读取文件
-    let file_bytes = match fs::read(&file_path) {
+    // 读取文件（异步避免 20MB 读取阻塞 worker）
+    let file_bytes = match tokio::fs::read(&file_path).await {
         Ok(b) => b,
         Err(_) => {
             return (StatusCode::NOT_FOUND, "文件不存在 / File not found").into_response();

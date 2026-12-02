@@ -1942,11 +1942,15 @@ function restoreSearchWorkspaceState() {
                 document.querySelectorAll('.batch-check').forEach(function(cb) {
                     if (set.has(cb.dataset.id)) cb.checked = true;
                 });
+                updateBatchSelectionUI();
             }
         }
         var batchEl = document.getElementById('batch-result');
         if (batchEl && st.batchHtml) {
-            batchEl.innerHTML = DOMPurify.sanitize(st.batchHtml);
+            batchEl.innerHTML = DOMPurify.sanitize(st.batchHtml, {
+                ADD_ATTR: ['data-export-action', 'data-export-title', 'data-export-prefix', 'data-export-markdown']
+            });
+            rebindSearchExportToolbars(batchEl);
         }
         if (typeof st.scrollY === 'number' && st.scrollY > 0) {
             setTimeout(function() { window.scrollTo(0, st.scrollY); }, 80);
@@ -2090,47 +2094,82 @@ async function downloadSearchReportDocx(title, markdownText, filenamePrefix, doc
     }
 }
 
+function attachSearchExportBarHandlers(bar, title, markdownText, filenamePrefix) {
+    var copyBtn = bar.querySelector('[data-export-action="copy"]');
+    if (copyBtn && !copyBtn.dataset.bound) {
+        copyBtn.dataset.bound = '1';
+        copyBtn.addEventListener('click', function() {
+            navigator.clipboard.writeText(markdownText || '').then(function() {
+                copyBtn.textContent = '✅ 已复制';
+                setTimeout(function() { copyBtn.textContent = '📋 复制全文'; }, 1500);
+            });
+        });
+    }
+    var mdBtn = bar.querySelector('[data-export-action="md"]');
+    if (mdBtn && !mdBtn.dataset.bound) {
+        mdBtn.dataset.bound = '1';
+        mdBtn.addEventListener('click', function() {
+            var blob = new Blob([markdownText || ''], { type: 'text/markdown;charset=utf-8' });
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            var ts = new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-');
+            a.download = (filenamePrefix || '调研报告') + '_' + ts + '.md';
+            a.click();
+            URL.revokeObjectURL(a.href);
+        });
+    }
+    var docxBtn = bar.querySelector('[data-export-action="docx"]');
+    if (docxBtn && !docxBtn.dataset.bound) {
+        docxBtn.dataset.bound = '1';
+        docxBtn.addEventListener('click', function() {
+            downloadSearchReportDocx(title, markdownText, filenamePrefix, docxBtn);
+        });
+    }
+}
+
+function rebindSearchExportToolbars(container) {
+    if (!container) return;
+    container.querySelectorAll('.search-export-toolbar').forEach(function(bar) {
+        attachSearchExportBarHandlers(
+            bar,
+            bar.getAttribute('data-export-title') || '调研报告',
+            bar.getAttribute('data-export-markdown') || '',
+            bar.getAttribute('data-export-prefix') || '调研报告'
+        );
+    });
+}
+
 function buildSearchExportToolbar(title, markdownText, filenamePrefix) {
     var bar = document.createElement('div');
+    bar.className = 'search-export-toolbar';
+    bar.setAttribute('data-export-title', title || '调研报告');
+    bar.setAttribute('data-export-prefix', filenamePrefix || '调研报告');
+    bar.setAttribute('data-export-markdown', markdownText || '');
     bar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;';
     var btnStyle = 'padding:5px 11px;font-size:12px;border-radius:6px;border:1px solid #30363d;background:#21262d;color:#c9d1d9;cursor:pointer;';
 
     var copyBtn = document.createElement('button');
     copyBtn.type = 'button';
+    copyBtn.setAttribute('data-export-action', 'copy');
     copyBtn.textContent = '📋 复制全文';
     copyBtn.style.cssText = btnStyle;
-    copyBtn.addEventListener('click', function() {
-        navigator.clipboard.writeText(markdownText || '').then(function() {
-            copyBtn.textContent = '✅ 已复制';
-            setTimeout(function() { copyBtn.textContent = '📋 复制全文'; }, 1500);
-        });
-    });
 
     var mdBtn = document.createElement('button');
     mdBtn.type = 'button';
+    mdBtn.setAttribute('data-export-action', 'md');
     mdBtn.textContent = '📥 导出 Markdown';
     mdBtn.style.cssText = btnStyle;
-    mdBtn.addEventListener('click', function() {
-        var blob = new Blob([markdownText || ''], { type: 'text/markdown;charset=utf-8' });
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        var ts = new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-');
-        a.download = (filenamePrefix || '调研报告') + '_' + ts + '.md';
-        a.click();
-        URL.revokeObjectURL(a.href);
-    });
 
     var docxBtn = document.createElement('button');
     docxBtn.type = 'button';
+    docxBtn.setAttribute('data-export-action', 'docx');
     docxBtn.textContent = '📄 导出 Word (.docx)';
     docxBtn.style.cssText = btnStyle + 'border-color:#1f6feb;color:#58a6ff;';
-    docxBtn.addEventListener('click', function() {
-        downloadSearchReportDocx(title, markdownText, filenamePrefix, docxBtn);
-    });
 
     bar.appendChild(copyBtn);
     bar.appendChild(mdBtn);
     bar.appendChild(docxBtn);
+    attachSearchExportBarHandlers(bar, title, markdownText, filenamePrefix);
     return bar;
 }
 

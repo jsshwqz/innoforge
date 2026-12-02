@@ -328,9 +328,9 @@ pub async fn api_upload_pdf_store(
         }));
     }
 
-    // 确保上传目录存在
+    // 确保上传目录存在（异步非阻塞）
     let upload_dir = "data/uploads";
-    if let Err(e) = std::fs::create_dir_all(upload_dir) {
+    if let Err(e) = tokio::fs::create_dir_all(upload_dir).await {
         return Json(json!({"status": "error", "message": format!("创建上传目录失败: {}", e)}));
     }
 
@@ -339,7 +339,7 @@ pub async fn api_upload_pdf_store(
     let filename = format!("{}.pdf", uuid);
     let filepath = format!("{}/{}", upload_dir, filename);
 
-    if let Err(e) = std::fs::write(&filepath, &file_bytes) {
+    if let Err(e) = tokio::fs::write(&filepath, &file_bytes).await {
         return Json(json!({"status": "error", "message": format!("保存文件失败: {}", e)}));
     }
 
@@ -1763,20 +1763,22 @@ print(limit)
         "python3/python not found in PATH",
     ));
     for py in &python_candidates {
-        match tokio::process::Command::new(py)
+        let mut command = tokio::process::Command::new(py);
+        command
             .args(["-c", CONVERT_PDF_PY, &tmp_pdf_str, &out_prefix_str])
-            .kill_on_drop(true)
-            .output()
-            .await
-        {
-            Ok(o) => {
+            .kill_on_drop(true);
+        match tokio::time::timeout(std::time::Duration::from_secs(60), command.output()).await {
+            Ok(Ok(o)) => {
                 output = Ok(o);
                 break;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => {
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(Err(e)) => {
                 output = Err(e);
                 break;
+            }
+            Err(_) => {
+                return Err("PDF 转图片超时（>60s）".into());
             }
         }
     }
@@ -1807,7 +1809,7 @@ print(limit)
     let mut all_text = String::new();
     for i in 0..page_count {
         let png_path = format!("{}_{}.png", out_prefix_str, i);
-        let png_bytes = match std::fs::read(&png_path) {
+        let png_bytes = match tokio::fs::read(&png_path).await {
             Ok(b) => b,
             Err(_) => continue,
         };
@@ -1952,6 +1954,60 @@ fn extract_pdf_text_by_pages(data: &[u8]) -> Result<String, String> {
     Ok(result)
 }
 
+/// 在阻塞上下文中带硬超时运行外部子进程（双管道后台线程排空防 >64KB 死锁，超时即 kill）
+fn run_sync_command_with_timeout(
+    cmd: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!("子进程执行超时（>{}s）", timeout.as_secs()),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        }
+    };
+
+    Ok(std::process::Output {
+        status,
+        stdout: out_handle.join().unwrap_or_default(),
+        stderr: err_handle.join().unwrap_or_default(),
+    })
+}
+
 /// Fallback: use pdftotext (poppler) to extract text from PDF
 fn extract_pdf_text_pdftotext(data: &[u8]) -> Result<String, String> {
     let mut temp_files = RuntimeTempFiles::new();
@@ -1972,9 +2028,9 @@ fn extract_pdf_text_pdftotext(data: &[u8]) -> Result<String, String> {
         if !std::path::Path::new(pdftotext).exists() {
             continue;
         }
-        let output = std::process::Command::new(pdftotext)
-            .args(["-nopgbrk", "-enc", "UTF-8", &tmp_str, "-"])
-            .output();
+        let mut cmd = std::process::Command::new(pdftotext);
+        cmd.args(["-nopgbrk", "-enc", "UTF-8", &tmp_str, "-"]);
+        let output = run_sync_command_with_timeout(&mut cmd, std::time::Duration::from_secs(30));
 
         match output {
             Ok(o) if o.status.success() => {
@@ -2003,9 +2059,9 @@ fn extract_pdf_text_pymupdf(data: &[u8]) -> Result<String, String> {
     let python = resolve_python_bin();
     let script = "import fitz,sys\nsys.stdout.reconfigure(encoding='utf-8')\ndoc=fitz.open(sys.argv[1])\nfor p in doc:\n print(p.get_text())".to_string();
 
-    let output = std::process::Command::new(python)
-        .args(["-c", &script, &tmp_str])
-        .output();
+    let mut cmd = std::process::Command::new(python);
+    cmd.args(["-c", &script, &tmp_str]);
+    let output = run_sync_command_with_timeout(&mut cmd, std::time::Duration::from_secs(45));
 
     match output {
         Ok(o) if o.status.success() => {
@@ -2016,7 +2072,7 @@ fn extract_pdf_text_pymupdf(data: &[u8]) -> Result<String, String> {
                 Ok(text)
             }
         }
-        Ok(_) | Err(_) => Ok(String::new()), // failed — let caller try next method
+        Ok(_) | Err(_) => Ok(String::new()), // failed or timed out — let caller try next method
     }
 }
 
@@ -2048,10 +2104,10 @@ else:
 "#;
 
     let python = resolve_python_bin();
-    let output = std::process::Command::new(&python)
-        .env("MINERU_API_TOKEN", &token)
-        .args(["-c", MINERU_SCRIPT, &tmp_pdf_str])
-        .output();
+    let mut cmd = std::process::Command::new(&python);
+    cmd.env("MINERU_API_TOKEN", &token)
+        .args(["-c", MINERU_SCRIPT, &tmp_pdf_str]);
+    let output = run_sync_command_with_timeout(&mut cmd, std::time::Duration::from_secs(90));
 
     match output {
         Ok(o) if o.status.success() => {
@@ -2101,9 +2157,9 @@ for page in doc:
     print(text)
 "#;
 
-    let output = std::process::Command::new(&python)
-        .args(["-c", script, &tmp_str])
-        .output();
+    let mut cmd = std::process::Command::new(&python);
+    cmd.args(["-c", script, &tmp_str]);
+    let output = run_sync_command_with_timeout(&mut cmd, std::time::Duration::from_secs(90));
 
     match output {
         Ok(o) if o.status.success() => {

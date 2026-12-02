@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Owner = "jsshwqz",
     [string]$Repo = "innoforge",
     [string]$Tag = "",
@@ -59,8 +59,8 @@ if ($RequireForgeRecord) {
 }
 
 Write-Host "== 本地静态检查 =="
-cargo fmt --all
-Write-Check "cargo fmt" ($LASTEXITCODE -eq 0) "格式检查"
+cargo fmt --check
+Write-Check "cargo fmt --check" ($LASTEXITCODE -eq 0) "格式检查"
 if ($LASTEXITCODE -ne 0) { exit 1 }
 
 cargo test --tests
@@ -71,13 +71,16 @@ cargo clippy --tests -- -D warnings
 Write-Check "cargo clippy" ($LASTEXITCODE -eq 0) "静态检查"
 if ($LASTEXITCODE -ne 0) { exit 1 }
 
+$cargoVersion = (Select-String -Path "Cargo.toml" -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+$hasChangelog = Select-String -Path "CHANGELOG.md" -SimpleMatch "## [v$cargoVersion]" -Quiet
+Write-Check "CHANGELOG contains v$cargoVersion" $hasChangelog "发版日志一致"
+if (-not $hasChangelog) { exit 1 }
+
 Write-Host ""
-Write-Host "== 双端一致性检查 =="
+Write-Host "== 远端一致性检查 =="
 $head = (git rev-parse HEAD).Trim()
 $gh = (git ls-remote origin refs/heads/main).Split("`t")[0]
-$ge = (git ls-remote gitee refs/heads/main).Split("`t")[0]
 Write-Check "HEAD=origin/main" ($head -eq $gh) "$head"
-Write-Check "HEAD=gitee/main" ($head -eq $ge) "$head"
 
 if ($Tag -ne "") {
     Write-Host ""

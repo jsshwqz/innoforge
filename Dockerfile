@@ -3,11 +3,9 @@
 # 拉取钉住的 1.98.0 工具链，与 CI / 本机保持一致。
 FROM rust:1.82-bookworm AS builder
 WORKDIR /app
-# 注意：Cargo.lock 当前被 .gitignore 忽略、未入库，所以这里不能 COPY 它
-# （干净检出里没有这个文件，COPY 不存在的源会让构建直接失败）。
-# cargo build 会自行解析并生成锁文件。发布级可复现构建需要把 Cargo.lock 纳入版本管理，
-# 这一条留给下一轮决定。
+# Cargo.lock 已纳入版本库，复制锁定文件以确保容器发布构建与 CI 完全可复现。
 COPY Cargo.toml build.rs rust-toolchain.toml ./
+COPY Cargo.lock ./
 COPY src/ src/
 # 源目录不带结尾斜杠：把目录本身复制进去，保留 templates/ static/ 层级
 # （build.rs 要遍历 templates/ 计算 sha256；templates 走 include_str!、static 走 rust-embed，
