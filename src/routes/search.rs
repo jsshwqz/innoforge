@@ -1603,407 +1603,384 @@ pub async fn api_search_vector(
 ) -> Json<serde_json::Value> {
     use crate::patent::SearchType;
 
-    let query = req["query"].as_str().unwrap_or("");
+    let query = req["query"].as_str().unwrap_or("").to_string();
     let limit = req["limit"].as_u64().unwrap_or(20) as usize;
     let k = req["rrf_k"].as_u64().unwrap_or(60) as usize;
+    let ipc_raw = req["ipc"].as_str().map(str::to_string);
 
     if query.is_empty() {
         return Json(json!({"error": "查询不能为空"}));
     }
 
-    // 提取查询词元（供精准去噪、真实相关度校准与命中片段摘取）
-    let query_terms: Vec<String> = query
-        .split(|c: char| {
-            c.is_whitespace()
-                || c.is_ascii_punctuation()
-                || matches!(c, '，' | '。' | '；' | '：' | '、' | '（' | '）')
-        })
-        .map(|t| t.trim().to_lowercase())
-        .filter(|t| t.chars().count() >= 2)
-        .collect();
-    let cjk_subterms = extract_cjk_subterms(&query_terms);
-    let cjk_probe_trigrams = extract_cjk_probe_trigrams(&query_terms);
-
-    // 为专利级去重留足候选余量（避免库内多条同号记录把结果截断）
-    let candidate_limit = (limit * 4).clamp(40, 200);
-
-    // BM25 layer
-    let bm25_result: Vec<(String, f64)> = match s.db.search_smart(
-        query,
-        Some(&SearchType::Mixed),
-        None,
-        None,
-        None,
-        1,
-        candidate_limit,
-    ) {
-        Ok((patents, _total, _detected)) => patents
-            .into_iter()
-            .enumerate()
-            .map(|(i, p)| {
-                (
-                    p.id,
-                    (candidate_limit as f64 - i as f64) / candidate_limit as f64,
-                )
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || -> serde_json::Value {
+        // 提取查询词元（供精准去噪、真实相关度校准与命中片段摘取）
+        let query_terms: Vec<String> = query
+            .split(|c: char| {
+                c.is_whitespace()
+                    || c.is_ascii_punctuation()
+                    || matches!(c, '，' | '。' | '；' | '：' | '、' | '（' | '）')
             })
-            .collect(),
-        Err(e) => {
-            tracing::warn!("BM25 search failed: {}", e);
-            vec![]
-        }
-    };
+            .map(|t| t.trim().to_lowercase())
+            .filter(|t| t.chars().count() >= 2)
+            .collect();
+        let cjk_subterms = extract_cjk_subterms(&query_terms);
+        let cjk_probe_trigrams = extract_cjk_probe_trigrams(&query_terms);
 
-    // 当整词 BM25 0 命中且含长中文词时，使用高 IDF 三元字符探针做近词候选补充（后续仍经严格双闸门去噪）
-    let mut fuzzy_bm25_ids: Vec<String> = Vec::new();
-    if bm25_result.is_empty() && !cjk_probe_trigrams.is_empty() {
-        let mut seen_fuzzy = std::collections::HashSet::new();
-        for probe in &cjk_probe_trigrams {
-            if let Ok((patents, _, _)) = s.db.search_smart(
-                probe,
-                Some(&SearchType::Mixed),
-                None,
-                None,
-                None,
-                1,
-                candidate_limit,
-            ) {
-                for p in patents {
-                    if seen_fuzzy.insert(p.id.clone()) {
-                        fuzzy_bm25_ids.push(p.id);
-                    }
-                }
+        // 为专利级去重留足候选余量（避免库内多条同号记录把结果截断）
+        let candidate_limit = (limit * 4).clamp(40, 200);
+
+        // BM25 layer
+        let bm25_result: Vec<(String, f64)> = match db.search_smart(
+            &query,
+            Some(&SearchType::Mixed),
+            None,
+            None,
+            None,
+            1,
+            candidate_limit,
+        ) {
+            Ok((patents, _total, _detected)) => patents
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    (
+                        p.id,
+                        (candidate_limit as f64 - i as f64) / candidate_limit as f64,
+                    )
+                })
+                .collect(),
+            Err(e) => {
+                tracing::warn!("BM25 search failed: {}", e);
+                vec![]
             }
-        }
-    }
+        };
 
-    // Vector layer: compute query embedding and search cached embeddings
-    let mut all_vector_scores: std::collections::HashMap<String, f32> =
-        std::collections::HashMap::new();
-    let vector_results: Vec<(String, f32)> = {
-        let query_embedding = crate::db::vector::compute_tfidf_embedding(query);
-        let count = s.db.count_embeddings().unwrap_or_default();
-        let mut results = Vec::new();
-
-        if count > 0 {
-            if let Ok(mut stmt) =
-                s.db.conn()
-                    .prepare("SELECT patent_id, embedding FROM patents_embedding")
-            {
-                if let Ok(rows) = stmt.query_map(rusqlite::params![], |row: &rusqlite::Row| {
-                    let pid: String = row.get(0)?;
-                    let blob_val: rusqlite::types::Value = row.get(1)?;
-                    match blob_val {
-                        rusqlite::types::Value::Blob(bytes) => {
-                            let mut emb = Vec::with_capacity(bytes.len() / 4);
-                            for i in (0..bytes.len()).step_by(4) {
-                                if i + 3 < bytes.len() {
-                                    let b = [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]];
-                                    emb.push(f32::from_le_bytes(b));
-                                }
-                            }
-                            Ok((pid, emb))
-                        }
-                        _ => Ok((pid, vec![])),
-                    }
-                }) {
-                    for (pid, emb) in rows.flatten() {
-                        let sim = crate::db::vector::cosine_similarity(&query_embedding, &emb);
-                        if sim > 0.01 {
-                            all_vector_scores.insert(pid.clone(), sim);
-                        }
-                        // 短中文查询带单字异体/笔误（如「微压氧仓」→「微压氧舱」）在长专利上余弦集中在 0.10~0.20；
-                        // 放宽候选召回阈值至 0.10，交由下文词项/子词双闸门彻底阻断 512 维哈希碰撞噪声。
-                        if sim >= 0.10 {
-                            results.push((pid, sim));
+        // 当整词 BM25 0 命中且含长中文词时，使用高 IDF 三元字符探针做近词候选补充（后续仍经严格双闸门去噪）
+        let mut fuzzy_bm25_ids: Vec<String> = Vec::new();
+        if bm25_result.is_empty() && !cjk_probe_trigrams.is_empty() {
+            let mut seen_fuzzy = std::collections::HashSet::new();
+            for probe in &cjk_probe_trigrams {
+                if let Ok((patents, _, _)) = db.search_smart(
+                    probe,
+                    Some(&SearchType::Mixed),
+                    None,
+                    None,
+                    None,
+                    1,
+                    candidate_limit,
+                ) {
+                    for p in patents {
+                        if seen_fuzzy.insert(p.id.clone()) {
+                            fuzzy_bm25_ids.push(p.id);
                         }
                     }
                 }
             }
         }
 
-        results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        results.truncate(candidate_limit);
-        results
-    };
+        // Vector layer: compute query embedding and stream-scan cached embeddings with zero per-row Vec allocation
+        // 短中文查询带单字异体/笔误（如「微压氧仓」→「微压氧舱」）在长专利上余弦集中在 0.10~0.20；
+        // 放宽候选召回阈值至 0.10，交由下文词项/子词双闸门彻底阻断 512 维哈希碰撞噪声。
+        let query_embedding = crate::db::vector::compute_tfidf_embedding(&query);
+        let vector_results: Vec<(String, f32)> =
+            match db.top_k_vector_matches(&query_embedding, candidate_limit, 0.10) {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::warn!("Vector search failed: {}", e);
+                    vec![]
+                }
+            };
 
-    let vector_score_map = all_vector_scores;
-
-    // 同步结合分块级 `chunks_fts` 词法命中，补充命中段落标签 `section_tag` 与片段预览
-    let mut chunk_tag_map: std::collections::HashMap<String, (String, String)> =
-        std::collections::HashMap::new();
-    if let Ok(chunk_hits) =
-        s.db.search_embodiment_chunks_lexical(query, candidate_limit)
-    {
-        for hit in chunk_hits {
-            chunk_tag_map
-                .entry(hit.patent_id.clone())
-                .or_insert_with(|| {
-                    let preview: String = hit.content.chars().take(160).collect();
-                    let tag = if hit.section_tag.is_empty() {
-                        "FullText".to_string()
-                    } else {
-                        hit.section_tag
-                    };
-                    (tag, preview)
-                });
-        }
-    }
-
-    // RRF fuse
-    let fused: Vec<(String, f64)> = {
-        use std::collections::HashMap;
-        let mut scores: HashMap<String, f64> = HashMap::new();
-        for (i, (id, _)) in bm25_result.iter().enumerate() {
-            let rank = i + 1;
-            *scores.entry(id.clone()).or_insert(0.0) += 1.0 / (k as f64 + rank as f64);
-        }
-        for (i, id) in fuzzy_bm25_ids.iter().enumerate() {
-            let rank = i + 1;
-            *scores.entry(id.clone()).or_insert(0.0) += 0.6 / (k as f64 + rank as f64);
-        }
-        for (i, (id, _)) in vector_results.iter().enumerate() {
-            let rank = i + 1;
-            *scores.entry(id.clone()).or_insert(0.0) += 1.0 / (k as f64 + rank as f64);
-        }
-        for (i, pid) in chunk_tag_map.keys().enumerate() {
-            let rank = i + 1;
-            *scores.entry(pid.clone()).or_insert(0.0) += 0.5 / (k as f64 + rank as f64);
-        }
-        let mut sorted: Vec<(String, f64)> = scores.into_iter().collect();
-        sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        sorted
-    };
-
-    // 按规范专利号（回退标题）做专利级聚合去重，并计算诚实校准相关度、IPC 子空间过滤与 CRAAP 五维评分
-    let locked_ipcs = ipc_anchor::parse_locked_ipc_prefixes(req["ipc"].as_str());
-    let mut seen_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut dedup_removed = 0usize;
-    let mut ipc_filtered_count = 0usize;
-    let mut observed_ipcs: Vec<String> = Vec::new();
-    let mut scored_candidates: Vec<(f64, serde_json::Value, PatentSummary)> = Vec::new();
-
-    for (id, fused_score) in fused {
-        let Ok(Some(patent)) = s.db.get_patent(&id) else {
-            continue;
-        };
-        let dedup_key = {
-            let ck = crate::patent::canonical_patent_key(&patent.patent_number);
-            if !ck.is_empty() {
-                ck
-            } else {
-                patent.title.trim().to_lowercase()
+        // 同步结合分块级 `chunks_fts` 词法命中，补充命中段落标签 `section_tag` 与片段预览
+        let mut chunk_tag_map: std::collections::HashMap<String, (String, String)> =
+            std::collections::HashMap::new();
+        if let Ok(chunk_hits) = db.search_embodiment_chunks_lexical(&query, candidate_limit) {
+            for hit in chunk_hits {
+                chunk_tag_map
+                    .entry(hit.patent_id.clone())
+                    .or_insert_with(|| {
+                        let preview: String = hit.content.chars().take(160).collect();
+                        let tag = if hit.section_tag.is_empty() {
+                            "FullText".to_string()
+                        } else {
+                            hit.section_tag
+                        };
+                        (tag, preview)
+                    });
             }
+        }
+
+        // RRF fuse
+        let fused: Vec<(String, f64)> = {
+            use std::collections::HashMap;
+            let mut scores: HashMap<String, f64> = HashMap::new();
+            for (i, (id, _)) in bm25_result.iter().enumerate() {
+                let rank = i + 1;
+                *scores.entry(id.clone()).or_insert(0.0) += 1.0 / (k as f64 + rank as f64);
+            }
+            for (i, id) in fuzzy_bm25_ids.iter().enumerate() {
+                let rank = i + 1;
+                *scores.entry(id.clone()).or_insert(0.0) += 0.6 / (k as f64 + rank as f64);
+            }
+            for (i, (id, _)) in vector_results.iter().enumerate() {
+                let rank = i + 1;
+                *scores.entry(id.clone()).or_insert(0.0) += 1.0 / (k as f64 + rank as f64);
+            }
+            for (i, pid) in chunk_tag_map.keys().enumerate() {
+                let rank = i + 1;
+                *scores.entry(pid.clone()).or_insert(0.0) += 0.5 / (k as f64 + rank as f64);
+            }
+            let mut sorted: Vec<(String, f64)> = scores.into_iter().collect();
+            sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            sorted
         };
-        if !dedup_key.is_empty() && !seen_keys.insert(dedup_key) {
-            dedup_removed += 1;
-            continue;
-        }
-        if !patent.ipc_codes.trim().is_empty() {
-            observed_ipcs.push(patent.ipc_codes.clone());
-        }
-        if !locked_ipcs.is_empty() {
-            let text_probe = format!("{} {}", patent.title, patent.abstract_text);
-            if !ipc_anchor::matches_locked_ipc_subspace(
-                &patent.ipc_codes,
-                &text_probe,
-                &locked_ipcs,
-            ) {
-                ipc_filtered_count += 1;
+
+        let fused_ids: Vec<String> = fused.iter().map(|(id, _)| id.clone()).collect();
+        let vector_score_map = db.get_embedding_scores_for_ids(&fused_ids, &query_embedding);
+
+        // 按规范专利号（回退标题）做专利级聚合去重，并计算诚实校准相关度、IPC 子空间过滤与 CRAAP 五维评分
+        let locked_ipcs = ipc_anchor::parse_locked_ipc_prefixes(ipc_raw.as_deref());
+        let mut seen_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut dedup_removed = 0usize;
+        let mut ipc_filtered_count = 0usize;
+        let mut observed_ipcs: Vec<String> = Vec::new();
+        let mut scored_candidates: Vec<(f64, serde_json::Value, PatentSummary)> = Vec::new();
+
+        for (id, fused_score) in fused {
+            let Ok(Some(patent)) = db.get_patent(&id) else {
+                continue;
+            };
+            let dedup_key = {
+                let ck = crate::patent::canonical_patent_key(&patent.patent_number);
+                if !ck.is_empty() {
+                    ck
+                } else {
+                    patent.title.trim().to_lowercase()
+                }
+            };
+            if !dedup_key.is_empty() && !seen_keys.insert(dedup_key) {
+                dedup_removed += 1;
                 continue;
             }
-        }
-
-        let vec_sim = vector_score_map.get(&id).copied().unwrap_or(0.0);
-        let title_lower = patent.title.to_lowercase();
-        let abs_lower = patent.abstract_text.to_lowercase();
-        let claims_lower = patent.claims.to_lowercase();
-        let desc_lower = patent.description.to_lowercase();
-
-        let mut hit_terms = 0usize;
-        let mut title_hits = 0usize;
-        for term in &query_terms {
-            let in_title = title_lower.contains(term.as_str());
-            let in_body = in_title
-                || abs_lower.contains(term.as_str())
-                || claims_lower.contains(term.as_str())
-                || desc_lower.contains(term.as_str());
-            if in_title {
-                title_hits += 1;
+            if !patent.ipc_codes.trim().is_empty() {
+                observed_ipcs.push(patent.ipc_codes.clone());
             }
-            if in_body {
-                hit_terms += 1;
+            if !locked_ipcs.is_empty() {
+                let text_probe = format!("{} {}", patent.title, patent.abstract_text);
+                if !ipc_anchor::matches_locked_ipc_subspace(
+                    &patent.ipc_codes,
+                    &text_probe,
+                    &locked_ipcs,
+                ) {
+                    ipc_filtered_count += 1;
+                    continue;
+                }
             }
-        }
 
-        let mut sub_hit_terms = 0usize;
-        let mut sub_title_hits = 0usize;
-        if hit_terms == 0 && !cjk_subterms.is_empty() {
-            for sub in &cjk_subterms {
-                let in_title = title_lower.contains(sub.as_str());
+            let vec_sim = vector_score_map.get(&id).copied().unwrap_or(0.0);
+            let title_lower = patent.title.to_lowercase();
+            let abs_lower = patent.abstract_text.to_lowercase();
+            let claims_lower = patent.claims.to_lowercase();
+            let desc_lower = patent.description.to_lowercase();
+
+            let mut hit_terms = 0usize;
+            let mut title_hits = 0usize;
+            for term in &query_terms {
+                let in_title = title_lower.contains(term.as_str());
                 let in_body = in_title
-                    || abs_lower.contains(sub.as_str())
-                    || claims_lower.contains(sub.as_str())
-                    || desc_lower.contains(sub.as_str());
+                    || abs_lower.contains(term.as_str())
+                    || claims_lower.contains(term.as_str())
+                    || desc_lower.contains(term.as_str());
                 if in_title {
-                    sub_title_hits += 1;
+                    title_hits += 1;
                 }
                 if in_body {
-                    sub_hit_terms += 1;
+                    hit_terms += 1;
                 }
             }
-        }
-        let sub_coverage = if cjk_subterms.is_empty() {
-            0.0
-        } else {
-            sub_hit_terms as f64 / cjk_subterms.len() as f64
-        };
-        let passes_fuzzy_cjk = !cjk_subterms.is_empty()
-            && sub_hit_terms > 0
-            && (sub_hit_terms >= 2 || sub_coverage >= 0.5)
-            && (vec_sim >= 0.10 || sub_title_hits > 0);
 
-        // 纯向量噪声且既无整词命中也无高覆盖中文专业子词命中、向量相似度又偏低（< 0.24）直接过滤，
-        // 杜绝 512 维哈希碰撞（如“车牌识别”混入散热检索），同时允许单字异体/错别字（如“微压氧仓”→“微压氧舱”）被稳定召回
-        if !query_terms.is_empty() && hit_terms == 0 && !passes_fuzzy_cjk && vec_sim < 0.24 {
-            continue;
-        }
+            let mut sub_hit_terms = 0usize;
+            let mut sub_title_hits = 0usize;
+            if hit_terms == 0 && !cjk_subterms.is_empty() {
+                for sub in &cjk_subterms {
+                    let in_title = title_lower.contains(sub.as_str());
+                    let in_body = in_title
+                        || abs_lower.contains(sub.as_str())
+                        || claims_lower.contains(sub.as_str())
+                        || desc_lower.contains(sub.as_str());
+                    if in_title {
+                        sub_title_hits += 1;
+                    }
+                    if in_body {
+                        sub_hit_terms += 1;
+                    }
+                }
+            }
+            let sub_coverage = if cjk_subterms.is_empty() {
+                0.0
+            } else {
+                sub_hit_terms as f64 / cjk_subterms.len() as f64
+            };
+            let passes_fuzzy_cjk = !cjk_subterms.is_empty()
+                && sub_hit_terms > 0
+                && (sub_hit_terms >= 2 || sub_coverage >= 0.5)
+                && (vec_sim >= 0.10 || sub_title_hits > 0);
 
-        let (term_ratio, title_bonus) = if hit_terms > 0 && !query_terms.is_empty() {
-            (
-                hit_terms as f64 / query_terms.len() as f64,
-                (title_hits as f64 / query_terms.len() as f64) * 18.0,
-            )
-        } else if passes_fuzzy_cjk {
-            (
-                sub_coverage * 0.72,
-                (sub_title_hits as f64 / cjk_subterms.len() as f64) * 12.0,
-            )
-        } else {
-            (0.0, 0.0)
-        };
-        // 诚实校准分：词项覆盖(最高55分) + 标题命中加成(最高18分) + 向量余弦(最高27分)，绝不虚高到 100%
-        let calibrated_score = (term_ratio * 55.0 + title_bonus + (vec_sim as f64) * 45.0)
-            .clamp(5.0, 99.0)
-            .round();
+            // 纯向量噪声且既无整词命中也无高覆盖中文专业子词命中、向量相似度又偏低（< 0.24）直接过滤，
+            // 杜绝 512 维哈希碰撞（如“车牌识别”混入散热检索），同时允许单字异体/错别字（如“微压氧仓”→“微压氧舱”）被稳定召回
+            if !query_terms.is_empty() && hit_terms == 0 && !passes_fuzzy_cjk && vec_sim < 0.24 {
+                continue;
+            }
 
-        // 提取真实命中段落标签与含查询词的上下文片段（杜绝全标 [Abstract] 且 snippet 为空）
-        let snippet_terms = if hit_terms == 0 && !cjk_subterms.is_empty() {
-            &cjk_subterms
-        } else {
-            &query_terms
-        };
-        let (section_tag, matched_snippet) = if let Some((tag, snip)) = chunk_tag_map.get(&id) {
-            if !snip.trim().is_empty() && !tag.starts_with("Meta:") {
-                (tag.clone(), snip.clone())
+            let (term_ratio, title_bonus) = if hit_terms > 0 && !query_terms.is_empty() {
+                (
+                    hit_terms as f64 / query_terms.len() as f64,
+                    (title_hits as f64 / query_terms.len() as f64) * 18.0,
+                )
+            } else if passes_fuzzy_cjk {
+                (
+                    sub_coverage * 0.72,
+                    (sub_title_hits as f64 / cjk_subterms.len() as f64) * 12.0,
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            // 诚实校准分：词项覆盖(最高55分) + 标题命中加成(最高18分) + 向量余弦(最高27分)，绝不虚高到 100%
+            let calibrated_score = (term_ratio * 55.0 + title_bonus + (vec_sim as f64) * 45.0)
+                .clamp(5.0, 99.0)
+                .round();
+
+            // 提取真实命中段落标签与含查询词的上下文片段（杜绝全标 [Abstract] 且 snippet 为空）
+            let snippet_terms = if hit_terms == 0 && !cjk_subterms.is_empty() {
+                &cjk_subterms
+            } else {
+                &query_terms
+            };
+            let (section_tag, matched_snippet) = if let Some((tag, snip)) = chunk_tag_map.get(&id) {
+                if !snip.trim().is_empty() && !tag.starts_with("Meta:") {
+                    (tag.clone(), snip.clone())
+                } else {
+                    extract_best_matched_snippet(&patent, snippet_terms)
+                }
             } else {
                 extract_best_matched_snippet(&patent, snippet_terms)
-            }
-        } else {
-            extract_best_matched_snippet(&patent, snippet_terms)
-        };
+            };
 
-        let score_source = if hit_terms > 0 && !query_terms.is_empty() {
-            format!(
-                "词项 {}/{} · 向量 {:.0}% · [{}]",
-                hit_terms,
-                query_terms.len(),
-                vec_sim * 100.0,
-                section_tag
-            )
-        } else if passes_fuzzy_cjk {
-            format!(
-                "近词 {}/{} · 向量 {:.0}% · [{}]",
-                sub_hit_terms,
-                cjk_subterms.len(),
-                vec_sim * 100.0,
-                section_tag
-            )
-        } else if !query_terms.is_empty() {
-            format!(
-                "词项 0/{} · 向量 {:.0}% · [{}]",
-                query_terms.len(),
-                vec_sim * 100.0,
-                section_tag
-            )
-        } else {
-            format!("向量 {:.0}% · [{}]", vec_sim * 100.0, section_tag)
-        };
+            let score_source = if hit_terms > 0 && !query_terms.is_empty() {
+                format!(
+                    "词项 {}/{} · 向量 {:.0}% · [{}]",
+                    hit_terms,
+                    query_terms.len(),
+                    vec_sim * 100.0,
+                    section_tag
+                )
+            } else if passes_fuzzy_cjk {
+                format!(
+                    "近词 {}/{} · 向量 {:.0}% · [{}]",
+                    sub_hit_terms,
+                    cjk_subterms.len(),
+                    vec_sim * 100.0,
+                    section_tag
+                )
+            } else if !query_terms.is_empty() {
+                format!(
+                    "词项 0/{} · 向量 {:.0}% · [{}]",
+                    query_terms.len(),
+                    vec_sim * 100.0,
+                    section_tag
+                )
+            } else {
+                format!("向量 {:.0}% · [{}]", vec_sim * 100.0, section_tag)
+            };
 
-        let rank_key = calibrated_score + fused_score * 50.0;
-        let summary_for_craap = PatentSummary {
-            id: patent.id.clone(),
-            patent_number: patent.patent_number.clone(),
-            title: patent.title.clone(),
-            abstract_text: patent.abstract_text.clone(),
-            applicant: patent.applicant.clone(),
-            inventor: patent.inventor.clone(),
-            filing_date: patent.filing_date.clone(),
-            country: patent.country.clone(),
-            relevance_score: Some(calibrated_score),
-            score_source: Some(score_source.clone()),
-            matched_fields: None,
-        };
-        scored_candidates.push((
-            rank_key,
-            json!({
-                "id": patent.id,
-                "patent_number": patent.patent_number,
-                "title": patent.title,
-                "abstract_text": patent.abstract_text,
-                "applicant": patent.applicant,
-                "inventor": patent.inventor,
-                "filing_date": patent.filing_date,
-                "publication_date": patent.publication_date,
-                "country": patent.country,
-                "ipc_codes": patent.ipc_codes,
-                "relevance_score": calibrated_score,
-                "fused_score": fused_score,
-                "vector_score": vec_sim,
-                "matched_section_tag": section_tag,
-                "matched_snippet": matched_snippet,
-                "score_source": score_source,
-            }),
-            summary_for_craap,
-        ));
+            let rank_key = calibrated_score + fused_score * 50.0;
+            let summary_for_craap = PatentSummary {
+                id: patent.id.clone(),
+                patent_number: patent.patent_number.clone(),
+                title: patent.title.clone(),
+                abstract_text: patent.abstract_text.clone(),
+                applicant: patent.applicant.clone(),
+                inventor: patent.inventor.clone(),
+                filing_date: patent.filing_date.clone(),
+                country: patent.country.clone(),
+                relevance_score: Some(calibrated_score),
+                score_source: Some(score_source.clone()),
+                matched_fields: None,
+            };
+            scored_candidates.push((
+                rank_key,
+                json!({
+                    "id": patent.id,
+                    "patent_number": patent.patent_number,
+                    "title": patent.title,
+                    "abstract_text": patent.abstract_text,
+                    "applicant": patent.applicant,
+                    "inventor": patent.inventor,
+                    "filing_date": patent.filing_date,
+                    "publication_date": patent.publication_date,
+                    "country": patent.country,
+                    "ipc_codes": patent.ipc_codes,
+                    "relevance_score": calibrated_score,
+                    "fused_score": fused_score,
+                    "vector_score": vec_sim,
+                    "matched_section_tag": section_tag,
+                    "matched_snippet": matched_snippet,
+                    "score_source": score_source,
+                }),
+                summary_for_craap,
+            ));
+        }
+
+        scored_candidates
+            .sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut top_patents: Vec<serde_json::Value> = Vec::new();
+        let mut top_summaries: Vec<PatentSummary> = Vec::new();
+        for (_, val, sum) in scored_candidates.into_iter().take(limit) {
+            top_patents.push(val);
+            top_summaries.push(sum);
+        }
+
+        let ipc_anchors = ipc_anchor::derive_ipc_anchors(&query, &observed_ipcs, 3);
+        let current_year = chrono::Utc::now()
+            .format("%Y")
+            .to_string()
+            .parse::<i32>()
+            .unwrap_or(2026);
+        let craap_scores = craap::score_batch_with_corroboration(
+            &top_summaries,
+            "local_hybrid",
+            &[],
+            current_year,
+        );
+
+        let index_status = db.get_backfill_index_status().unwrap_or_else(|_| json!({}));
+
+        json!({
+            "patents": top_patents,
+            "total": top_patents.len(),
+            "page": 1,
+            "page_size": limit,
+            "source": "hybrid",
+            "method": "rrf",
+            "rrf_k": k,
+            "bm25_count": bm25_result.len(),
+            "vector_count": vector_results.len(),
+            "dedup_removed": dedup_removed,
+            "ipc_anchors": ipc_anchors,
+            "ipc_filtered_count": ipc_filtered_count,
+            "craap_scores": craap_scores,
+            "index_status": index_status,
+        })
+    })
+    .await
+    {
+        Ok(payload) => Json(payload),
+        Err(e) => {
+            tracing::error!("api_search_vector task join failed: {}", e);
+            Json(json!({"error": "检索服务内部异常"}))
+        }
     }
-
-    scored_candidates.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    let mut top_patents: Vec<serde_json::Value> = Vec::new();
-    let mut top_summaries: Vec<PatentSummary> = Vec::new();
-    for (_, val, sum) in scored_candidates.into_iter().take(limit) {
-        top_patents.push(val);
-        top_summaries.push(sum);
-    }
-
-    let ipc_anchors = ipc_anchor::derive_ipc_anchors(query, &observed_ipcs, 3);
-    let current_year = chrono::Utc::now()
-        .format("%Y")
-        .to_string()
-        .parse::<i32>()
-        .unwrap_or(2026);
-    let craap_scores =
-        craap::score_batch_with_corroboration(&top_summaries, "local_hybrid", &[], current_year);
-
-    let index_status =
-        s.db.get_backfill_index_status()
-            .unwrap_or_else(|_| json!({}));
-
-    Json(json!({
-        "patents": top_patents,
-        "total": top_patents.len(),
-        "page": 1,
-        "page_size": limit,
-        "source": "hybrid",
-        "method": "rrf",
-        "rrf_k": k,
-        "bm25_count": bm25_result.len(),
-        "vector_count": vector_results.len(),
-        "dedup_removed": dedup_removed,
-        "ipc_anchors": ipc_anchors,
-        "ipc_filtered_count": ipc_filtered_count,
-        "craap_scores": craap_scores,
-        "index_status": index_status,
-    }))
 }
 
 /// v0.9.67：检索空间透明化面板「一键单源补搜」端点（`POST /api/search/source`）。

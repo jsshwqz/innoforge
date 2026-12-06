@@ -483,15 +483,25 @@ fn extract_json_array(raw: &str) -> &str {
 /// 逐对象扫描 ordinal/feature_name/oa_tag/attributed_ref/oa_excerpt。
 fn parse_features_regex(text: &str) -> Result<Vec<serde_json::Value>, ()> {
     use regex::Regex;
-    let mut results = Vec::new();
+    use std::sync::OnceLock;
 
-    // 匹配 "feature_name": "..." — 取引号后到下一个 "ordinal" 或 "oa_tag" 或 } 之前的内容
-    let feature_re = Regex::new(r#""feature_name"\s*:\s*"(.*?)""#).unwrap();
-    let ordinal_re = Regex::new(r#""ordinal"\s*:\s*(\d+)"#).unwrap();
-    let tag_re = Regex::new(r#""oa_tag"\s*:\s*"(.*?)""#).unwrap();
-    let ref_re = Regex::new(r#""attributed_ref"\s*:\s*"(.*?)""#).unwrap();
-    // oa_excerpt 的值可能含未转义引号，取 "oa_excerpt": " 到下一个 \n  + "  或 } 之前
-    let excerpt_re = Regex::new(r#""oa_excerpt"\s*:\s*"(.*?)"\s*[,}\n]"#).unwrap();
+    type FeatureRegexes = (Regex, Regex, Regex, Regex, Regex);
+    static FEATURE_REGEXES: OnceLock<Option<FeatureRegexes>> = OnceLock::new();
+    let (feature_re, ordinal_re, tag_re, ref_re, excerpt_re) = FEATURE_REGEXES
+        .get_or_init(|| {
+            Some((
+                Regex::new(r#""feature_name"\s*:\s*"(.*?)""#).ok()?,
+                Regex::new(r#""ordinal"\s*:\s*(\d+)"#).ok()?,
+                Regex::new(r#""oa_tag"\s*:\s*"(.*?)""#).ok()?,
+                Regex::new(r#""attributed_ref"\s*:\s*"(.*?)""#).ok()?,
+                // oa_excerpt 的值可能含未转义引号，取 "oa_excerpt": " 到下一个 \n  + "  或 } 之前
+                Regex::new(r#""oa_excerpt"\s*:\s*"(.*?)"\s*[,}\n]"#).ok()?,
+            ))
+        })
+        .as_ref()
+        .ok_or(())?;
+
+    let mut results = Vec::new();
 
     // 按 } 分割为对象块
     for block in text.split('}') {

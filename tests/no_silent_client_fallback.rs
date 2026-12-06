@@ -25,6 +25,7 @@ const FORBIDDEN_PATTERNS: &[&str] = &[
     "unwrap_or_else(|_| Client::new())",
     "unwrap_or_else(|_| reqwest::Client::new())",
     "Client::new()",
+    "build().unwrap_or_default()",
 ];
 
 fn walk(dir: &Path, hits: &mut Vec<String>) {

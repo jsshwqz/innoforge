@@ -4,6 +4,16 @@
 All notable changes are documented here. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ---
+## [v0.9.95] - 2026-12-06
+
+### 低内存 `Vmmem` 与 SQLite 并发优化、异步卸载收口与前端 DOM/XSS 加固 / Low-Vmmem & SQLite Concurrency, Async Offloading & Frontend XSS Hardening
+
+- **WSL2 `Vmmem` 内存降载与 4.2GB SQLite 并发优化**：`top_k_vector_matches` 有界堆 + 零逐行堆分配 BLOB 解码、`get_settings_subset` 精准子集读取、`temp_store=FILE` + `mmap_size=0`、`BulkPatentWriter` 缓存上限收敛至 `64 MB`；
+- **高并发异步卸载、超时防护与零 panic 收口**：`api_search_vector` / `api_recommend_similar` / `api_patent_pdf` / `collections` 全量下沉 `spawn_blocking`、远端同步异步写盘 `tokio::fs`、补齐 `.connect_timeout(5s)` 并移除 `.unwrap()`/`.unwrap_or_default()` 隐患；
+- **前端 DOM/XSS 安全加固**：`ai.html`、`idea.html`、`office_action_response.html`、`search.html` 改用 `DOMPurify.sanitize` 与安全 DOM 节点构造；
+- **补齐近期合入累计记录（[PR 310](../pull/310)–[PR 321](../pull/321)）**：国知局检索伴侣插件、流式万能上传（OFD/DOCX/XLSX）、三栖抗辩模板隔离、沙箱密钥隔离与发版元数据守卫。
+
+---
 ## [v0.9.94] - 2026-11-26
 
 ### 开放式行业调研模式、全域检索提速、SQLite v26、一键登录与全站实盘 QA 集中修复 / Landscape Survey Mode, Omni Speedup, SQLite v26 & Full-App QA Batch

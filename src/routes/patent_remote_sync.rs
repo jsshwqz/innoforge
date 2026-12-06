@@ -21,11 +21,11 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
 
 const SETTING_REMOTE_MODE: &str = "patent_remote_sync_mode";
 const SETTING_REMOTE_URL: &str = "patent_remote_sync_url";
@@ -837,8 +837,9 @@ async fn stream_download_to_temp(
         uuid::Uuid::new_v4().simple(),
         safe_suffix
     ));
-    let mut file =
-        std::fs::File::create(&tmp_path).map_err(|e| format!("创建临时下载文件失败: {e}"))?;
+    let mut file = tokio::fs::File::create(&tmp_path)
+        .await
+        .map_err(|e| format!("创建临时下载文件失败: {e}"))?;
     let guard = TempFileGuard { path: tmp_path };
 
     let mut downloaded = 0u64;
@@ -856,10 +857,13 @@ async fn stream_download_to_temp(
             ));
         }
         file.write_all(&chunk)
+            .await
             .map_err(|e| format!("写入临时文件失败: {e}"))?;
         on_bytes(chunk.len() as u64);
     }
-    file.flush().map_err(|e| format!("刷新临时文件失败: {e}"))?;
+    file.flush()
+        .await
+        .map_err(|e| format!("刷新临时文件失败: {e}"))?;
     Ok((guard, downloaded))
 }
 

@@ -254,6 +254,14 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     (dot / (norm_a * norm_b)).clamp(0.0, 1.0)
 }
 
+/// 将小端 `f32` 字节切片解码到可复用缓冲区，避免流式向量检索逐行分配 `Vec<f32>`。
+fn decode_f32_le_into(bytes: &[u8], emb_buf: &mut Vec<f32>) {
+    emb_buf.clear();
+    for &chunk in bytes.as_chunks::<4>().0 {
+        emb_buf.push(f32::from_le_bytes(chunk));
+    }
+}
+
 /// Try to compute and persist an embedding for a patent.
 pub fn try_compute_and_save_embedding(db: &Database, patent_id: &str, text: &str) {
     if text.trim().is_empty() {
@@ -351,6 +359,85 @@ impl Database {
             |row| row.get(0),
         )?;
         Ok(count)
+    }
+
+    /// 流式扫描 `patents_embedding` 表，复用单一 `Vec<f32>` 缓冲区计算余弦相似度，仅保留前 `candidate_limit` 条高分候选。
+    pub fn top_k_vector_matches(
+        &self,
+        query_embedding: &[f32],
+        candidate_limit: usize,
+        min_sim: f32,
+    ) -> anyhow::Result<Vec<(String, f32)>> {
+        if candidate_limit == 0 || query_embedding.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.with_read_conn(|c| {
+            let mut stmt = c.prepare("SELECT patent_id, embedding FROM patents_embedding")?;
+            let mut rows = stmt.query([])?;
+            let mut emb_buf = Vec::with_capacity(EMBEDDING_DIM);
+            let prune_threshold = candidate_limit.saturating_mul(4).max(16);
+            let mut results: Vec<(String, f32)> = Vec::with_capacity(prune_threshold + 1);
+
+            while let Some(row) = rows.next()? {
+                let bytes = match row.get_ref(1)? {
+                    rusqlite::types::ValueRef::Blob(b) => b,
+                    _ => continue,
+                };
+                decode_f32_le_into(bytes, &mut emb_buf);
+                let sim = cosine_similarity(query_embedding, &emb_buf);
+                if sim >= min_sim {
+                    let pid: String = row.get(0)?;
+                    results.push((pid, sim));
+                    if results.len() >= prune_threshold {
+                        results.sort_by(|a, b| {
+                            b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                        results.truncate(candidate_limit);
+                    }
+                }
+            }
+
+            results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            results.truncate(candidate_limit);
+            Ok(results)
+        })
+    }
+
+    /// 针对融合后的候选专利 ID 列表按需回查向量相似度（仅保留 `sim > 0.01`）。
+    pub fn get_embedding_scores_for_ids(
+        &self,
+        ids: &[String],
+        query_embedding: &[f32],
+    ) -> HashMap<String, f32> {
+        if ids.is_empty() || query_embedding.is_empty() {
+            return HashMap::new();
+        }
+        let res: anyhow::Result<HashMap<String, f32>> = self.with_read_conn(|c| {
+            let mut stmt =
+                c.prepare("SELECT embedding FROM patents_embedding WHERE patent_id = ?1")?;
+            let mut emb_buf = Vec::with_capacity(EMBEDDING_DIM);
+            let mut scores = HashMap::with_capacity(ids.len());
+            for id in ids {
+                let mut rows = stmt.query(rusqlite::params![id])?;
+                if let Some(row) = rows.next()? {
+                    if let rusqlite::types::ValueRef::Blob(bytes) = row.get_ref(0)? {
+                        decode_f32_le_into(bytes, &mut emb_buf);
+                        let sim = cosine_similarity(query_embedding, &emb_buf);
+                        if sim > 0.01 {
+                            scores.insert(id.clone(), sim);
+                        }
+                    }
+                }
+            }
+            Ok(scores)
+        });
+        match res {
+            Ok(map) => map,
+            Err(e) => {
+                tracing::warn!("get_embedding_scores_for_ids failed: {}", e);
+                HashMap::new()
+            }
+        }
     }
 
     /// 通过 `idx_patents_source_id` 覆盖索引做 `GROUP BY source` 分类统计，零表体（heap）扫描。
@@ -769,5 +856,57 @@ mod tests {
             joined2.contains("idx_patents_source_id"),
             "needing_work 查询必须走 idx_patents_source_id 覆盖索引: {joined2}"
         );
+    }
+
+    #[test]
+    fn top_k_vector_matches_and_scores_for_ids_respect_threshold_limit_and_order() {
+        let db = Database::init(":memory:").expect("init db");
+        let query_text = "硫化物固态电池快离子导体复合隔热结构";
+        let query_emb = compute_tfidf_embedding(query_text);
+
+        let docs = [
+            ("CN990901A", "硫化物固态电池快离子导体复合隔热结构及热防护"),
+            ("CN990902A", "固态电池快离子导体隔热片"),
+            ("CN990903A", "折叠屏手机铰链旋转定位机构"),
+        ];
+        for (pid, text) in docs {
+            let p = crate::patent::Patent {
+                id: pid.to_string(),
+                patent_number: pid.to_string(),
+                title: text.to_string(),
+                ..Default::default()
+            };
+            db.insert_patent(&p).expect("insert patent");
+            try_compute_and_save_embedding(&db, pid, text);
+        }
+
+        let top = db
+            .top_k_vector_matches(&query_emb, 1, 0.15)
+            .expect("top_k_vector_matches");
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].0, "CN990901A");
+        assert!(top[0].1 >= 0.15);
+
+        let top_all = db
+            .top_k_vector_matches(&query_emb, 10, 0.15)
+            .expect("top_k_vector_matches all");
+        assert!(top_all.len() >= 2);
+        assert!(top_all[0].1 >= top_all[1].1);
+        assert!(top_all
+            .iter()
+            .all(|(id, sim)| id != "CN990903A" && *sim >= 0.15));
+
+        let empty_scores = db.get_embedding_scores_for_ids(&[], &query_emb);
+        assert!(empty_scores.is_empty());
+
+        let ids = vec![
+            "CN990901A".to_string(),
+            "CN990902A".to_string(),
+            "CN990999A".to_string(),
+        ];
+        let scores = db.get_embedding_scores_for_ids(&ids, &query_emb);
+        assert!(scores.get("CN990901A").copied().unwrap_or(0.0) > 0.5);
+        assert!(scores.get("CN990902A").copied().unwrap_or(0.0) > 0.1);
+        assert!(!scores.contains_key("CN990999A"));
     }
 }
