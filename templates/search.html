@@ -1121,7 +1121,7 @@ function renderResults(data, page, pageSize) {
     // Show dedup info
     if (data.dedup_removed && data.dedup_removed > 0) {
         html = `<div style="padding:8px 12px;margin-bottom:12px;background:#1c2128;border-radius:6px;color:#8b949e;font-size:0.85em;">
-            🔄 已合并 ${data.dedup_removed} 条重复专利（同族不同版本）
+            🔄 已合并 ${Number(data.dedup_removed) || 0} 条重复专利（同族不同版本）
         </div>` + html;
     }
 
@@ -1132,7 +1132,7 @@ function renderResults(data, page, pageSize) {
         catHtml += '<div style="display:flex;flex-wrap:wrap;gap:8px;">';
         data.categories.forEach(function(cat) {
             catHtml += '<span style="padding:4px 10px;background:#21262d;border-radius:12px;font-size:0.8em;color:#c9d1d9;">'
-                + escapeHtml(cat.label) + ' <strong style="color:#58a6ff;">' + cat.count + '</strong></span>';
+                + escapeHtml(cat.label) + ' <strong style="color:#58a6ff;">' + (Number(cat.count) || 0) + '</strong></span>';
         });
         catHtml += '</div></div>';
         html = catHtml + html;

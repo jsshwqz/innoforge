@@ -2515,7 +2515,14 @@ pub fn spawn_folder_auto_sync_loop(db: Arc<crate::db::Database>) {
             }
             let db_check = db.clone();
             let cfg_res = tokio::task::spawn_blocking(move || {
-                let all = db_check.get_all_settings().unwrap_or_default();
+                let all = db_check
+                    .get_settings_subset(&[
+                        SETTING_SYNC_AUTO_INTERVAL_MINS,
+                        SETTING_SYNC_FOLDER,
+                        SETTING_SYNC_IPC_PREFIX,
+                        SETTING_SYNC_LIGHTWEIGHT,
+                    ])
+                    .unwrap_or_default();
                 let interval_mins = all
                     .get(SETTING_SYNC_AUTO_INTERVAL_MINS)
                     .and_then(|v| v.trim().parse::<u64>().ok())
@@ -2723,9 +2730,20 @@ fn scan_folder_summary_cached(folder_for_scan: &str) -> FolderScanSummary {
 /// GET `/api/patents/sync-folder` — 获取当前已配置的本地/网盘专利同步目录状态（含后台任务实时快照）
 pub async fn api_get_patent_sync_folder(State(s): State<AppState>) -> Json<Value> {
     let db_cfg = s.db.clone();
-    let all = tokio::task::spawn_blocking(move || db_cfg.get_all_settings().unwrap_or_default())
-        .await
-        .unwrap_or_default();
+    let all = tokio::task::spawn_blocking(move || {
+        db_cfg
+            .get_settings_subset(&[
+                SETTING_SYNC_FOLDER,
+                SETTING_SYNC_IPC_PREFIX,
+                SETTING_SYNC_LIGHTWEIGHT,
+                SETTING_SYNC_LAST_AT,
+                SETTING_SYNC_LAST_SUMMARY,
+                SETTING_SYNC_AUTO_INTERVAL_MINS,
+            ])
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
     let folder_path = all.get(SETTING_SYNC_FOLDER).cloned().unwrap_or_default();
     let ipc_prefix = all
         .get(SETTING_SYNC_IPC_PREFIX)

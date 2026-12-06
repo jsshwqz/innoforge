@@ -61,6 +61,33 @@ impl super::Database {
         })
     }
 
+    /// 按需读取指定键集合的设置项（避免拉取无关的大体积设置值），文件库走无锁 WAL 并发只读连接
+    pub fn get_settings_subset(
+        &self,
+        keys: &[&str],
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        if keys.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        self.with_read_conn(|c| {
+            let placeholders = (1..=keys.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!("SELECT key, value FROM app_settings WHERE key IN ({placeholders})");
+            let mut stmt = c.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(keys.iter().copied()), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            let mut map = std::collections::HashMap::with_capacity(keys.len());
+            for row in rows {
+                let (k, v) = row?;
+                map.insert(k, v);
+            }
+            Ok(map)
+        })
+    }
+
     // ── 搜索结果缓存 / Search Cache ──
 
     /// 查询缓存（未过期才返回）/ Get cached search results if not expired
@@ -136,5 +163,39 @@ mod tests {
                 .expect("saved setting should be readable"),
             Some("true".to_string())
         );
+    }
+
+    #[test]
+    fn get_settings_subset_fetches_requested_keys_and_skips_unrelated() {
+        let db = Database::init(":memory:").expect("test database should initialize");
+        let large_blob = "x".repeat(65_536);
+        db.set_settings_batch(&[
+            ("AI_BASE_URL", "https://api.example.com"),
+            ("AI_MODEL", "example-model"),
+            ("UNRELATED_LARGE_HISTORY", &large_blob),
+            ("OTHER_KEY", "ignored"),
+        ])
+        .expect("settings batch should save");
+
+        let empty = db
+            .get_settings_subset(&[])
+            .expect("empty subset should succeed");
+        assert!(empty.is_empty());
+
+        let subset = db
+            .get_settings_subset(&["AI_BASE_URL", "AI_MODEL", "MISSING_KEY"])
+            .expect("subset query should succeed");
+        assert_eq!(subset.len(), 2);
+        assert_eq!(
+            subset.get("AI_BASE_URL").map(String::as_str),
+            Some("https://api.example.com")
+        );
+        assert_eq!(
+            subset.get("AI_MODEL").map(String::as_str),
+            Some("example-model")
+        );
+        assert!(!subset.contains_key("UNRELATED_LARGE_HISTORY"));
+        assert!(!subset.contains_key("OTHER_KEY"));
+        assert!(!subset.contains_key("MISSING_KEY"));
     }
 }

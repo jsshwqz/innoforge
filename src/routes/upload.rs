@@ -2960,7 +2960,7 @@ pub(crate) async fn extract_pdf_text_umi_ocr_with_progress(
         tokio::net::TcpStream::connect(&probe_addr),
     )
     .await;
-    if probe.is_err() || probe.unwrap().is_err() {
+    if !matches!(probe, Ok(Ok(_))) {
         return Err(format!(
             "Umi-OCR 未运行（{probe_addr} 不可达）。需要启动 Umi-OCR 或改用可复制文本的 PDF"
         ));
@@ -2980,6 +2980,7 @@ pub(crate) async fn extract_pdf_text_umi_ocr_with_progress(
     }
 
     let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(UMI_OCR_TIMEOUT_SECS))
         .build()
         .map_err(|e| format!("Umi-OCR 客户端创建失败: {}", e))?;
@@ -3116,6 +3117,7 @@ async fn extract_image_text_umi_ocr(image_bytes: &[u8], _ext: &str) -> Result<St
     let b64 = base64::engine::general_purpose::STANDARD.encode(image_bytes);
 
     let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(UMI_OCR_TIMEOUT_SECS))
         .build()
         .map_err(|e| format!("Umi-OCR 客户端创建失败: {}", e))?;
@@ -3521,6 +3523,7 @@ pub(crate) async fn download_pdf(raw_url: &str) -> Result<Vec<u8>, String> {
     let addresses = resolve_public_pdf_host(&host).await?;
 
     let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(30))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

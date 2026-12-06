@@ -998,13 +998,26 @@ pub async fn api_recommend_similar(
     Path(id): Path<String>,
     State(s): State<AppState>,
 ) -> Json<serde_json::Value> {
-    let patent = match s.db.get_patent(&id) {
-        Ok(Some(p)) => p,
-        _ => return Json(json!({"error": "专利不存在"})),
+    let db = s.db.clone();
+    let id_clone = id.clone();
+    let local_res = tokio::task::spawn_blocking(move || {
+        let patent = match db.get_patent(&id_clone) {
+            Ok(Some(p)) => p,
+            _ => return None,
+        };
+        // 1) 本地库优先：毫秒级召回同技术词 + 同 IPC 小类相似专利，彻底消除每次打开详情页 40~60s 阻塞与外网配额消耗
+        let similar = find_local_similar_patents(&db, &patent, 5);
+        Some((patent, similar))
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let (patent, mut similar) = match local_res {
+        Some(res) => res,
+        None => return Json(json!({"error": "专利不存在"})),
     };
 
-    // 1) 本地库优先：毫秒级召回同技术词 + 同 IPC 小类相似专利，彻底消除每次打开详情页 40~60s 阻塞与外网配额消耗
-    let mut similar = find_local_similar_patents(&s.db, &patent, 5);
     if similar.len() >= 3 {
         return Json(json!({ "similar": similar, "source": "local" }));
     }
@@ -1200,8 +1213,10 @@ pub async fn api_patent_pdf(
     Path(id): Path<String>,
     State(s): State<AppState>,
 ) -> impl IntoResponse {
-    let mut patent = match s.db.get_patent(&id) {
-        Ok(Some(p)) => p,
+    let db_get = s.db.clone();
+    let id_get = id.clone();
+    let mut patent = match tokio::task::spawn_blocking(move || db_get.get_patent(&id_get)).await {
+        Ok(Ok(Some(p))) => p,
         _ => {
             return (
                 StatusCode::NOT_FOUND,
@@ -1221,7 +1236,11 @@ pub async fn api_patent_pdf(
         // MB2: 调用统一富化核心（合并第三份复制实现）
         let _ = crate::search::enrichment::enrich_patent_free(&s.db, &id).await;
         // 重新读取富化后的专利
-        if let Ok(Some(p)) = s.db.get_patent(&id) {
+        let db_reget = s.db.clone();
+        let id_reget = id.clone();
+        if let Ok(Ok(Some(p))) =
+            tokio::task::spawn_blocking(move || db_reget.get_patent(&id_reget)).await
+        {
             patent = p;
         }
 
@@ -1242,56 +1261,66 @@ pub async fn api_patent_pdf(
                 "https://serpapi.com/search.json?engine=google_patents_details&patent_id={}&api_key={}",
                 urlencoding::encode(&patent_id_param), api_key
             );
-            let client = reqwest::Client::builder()
+            if let Ok(client) = reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
                 .timeout(std::time::Duration::from_secs(20))
                 .build()
-                .unwrap_or_default();
-            if let Ok(resp) = client.get(&url).send().await {
-                if let Ok(body) = resp.text().await {
-                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
-                        if json.get("error").is_none() {
-                            let desc = json["description"].as_str().unwrap_or("");
-                            if !desc.is_empty() {
-                                patent.description = desc.to_string();
-                            }
-                            let abs = json["abstract"].as_str().unwrap_or("");
-                            if !abs.is_empty() && patent.abstract_text.is_empty() {
-                                patent.abstract_text = abs.to_string();
-                            }
-                            if let Some(claims_arr) = json["claims"].as_array() {
-                                let claims = claims_arr
-                                    .iter()
-                                    .filter_map(|v| v.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("\n\n");
-                                if !claims.is_empty() {
-                                    patent.claims = claims;
+            {
+                if let Ok(resp) = client.get(&url).send().await {
+                    if let Ok(body) = resp.text().await {
+                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                            if json.get("error").is_none() {
+                                let desc = json["description"].as_str().unwrap_or("");
+                                if !desc.is_empty() {
+                                    patent.description = desc.to_string();
                                 }
-                            }
-                            if let Some(images) = json["images"].as_array() {
-                                let img_urls: Vec<&str> =
-                                    images.iter().filter_map(|v| v.as_str()).collect();
-                                if !img_urls.is_empty() {
-                                    patent.images =
-                                        serde_json::to_string(&img_urls).unwrap_or_default();
+                                let abs = json["abstract"].as_str().unwrap_or("");
+                                if !abs.is_empty() && patent.abstract_text.is_empty() {
+                                    patent.abstract_text = abs.to_string();
                                 }
-                            }
-                            if let Some(pdf) = json["pdf"].as_str() {
-                                patent.pdf_url = pdf.to_string();
-                            }
-                            // Save enriched data
-                            if let Ok(id) = s.db.insert_patent(&patent) {
-                                crate::db::vector::try_compute_and_save_embedding(
-                                    &s.db,
-                                    &id,
-                                    &format!("{} {}", patent.title, patent.abstract_text),
+                                if let Some(claims_arr) = json["claims"].as_array() {
+                                    let claims = claims_arr
+                                        .iter()
+                                        .filter_map(|v| v.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n\n");
+                                    if !claims.is_empty() {
+                                        patent.claims = claims;
+                                    }
+                                }
+                                if let Some(images) = json["images"].as_array() {
+                                    let img_urls: Vec<&str> =
+                                        images.iter().filter_map(|v| v.as_str()).collect();
+                                    if !img_urls.is_empty() {
+                                        patent.images =
+                                            serde_json::to_string(&img_urls).unwrap_or_default();
+                                    }
+                                }
+                                if let Some(pdf) = json["pdf"].as_str() {
+                                    patent.pdf_url = pdf.to_string();
+                                }
+                                // Save enriched data
+                                let db_save = s.db.clone();
+                                let patent_save = patent.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    if let Ok(id) = db_save.insert_patent(&patent_save) {
+                                        crate::db::vector::try_compute_and_save_embedding(
+                                            &db_save,
+                                            &id,
+                                            &format!(
+                                                "{} {}",
+                                                patent_save.title, patent_save.abstract_text
+                                            ),
+                                        );
+                                    }
+                                })
+                                .await;
+                                println!(
+                                    "[PDF] Enriched: desc={} claims={}",
+                                    patent.description.len(),
+                                    patent.claims.len()
                                 );
                             }
-                            println!(
-                                "[PDF] Enriched: desc={} claims={}",
-                                patent.description.len(),
-                                patent.claims.len()
-                            );
                         }
                     }
                 }
@@ -1961,6 +1990,7 @@ async fn fetch_legal_from_google_patents(
     };
 
     let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(15))
         .build()?;
 
@@ -2022,6 +2052,7 @@ async fn fetch_legal_from_google_patents(
 async fn fetch_legal_from_sogou(patent_number: &str) -> anyhow::Result<LegalStatusResult> {
     // 搜狗必须直连（不走代理），否则触发反爬虫
     let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(15))
         .no_proxy()
         .build()?;

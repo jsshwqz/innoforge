@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-02T18:30:33.148Z",
+  "generatedAt": "2026-12-05T19:53:44.659Z",
   "pages": {
     "ai.html": {
       "references": [
@@ -8,7 +8,6 @@
         "clearAiChat",
         "exportConclusions",
         "handleChatFiles",
-        "removeImage",
         "retrySend",
         "scrollChatToBottom",
         "sendChat",
@@ -344,7 +343,6 @@
         "closePdfPreview",
         "collectEvidence",
         "confirmPaste",
-        "copyAdversarialFinal",
         "copyResultText",
         "createOaRoundFromPage",
         "defenseAnalysis",
@@ -624,6 +622,7 @@
         "analyzeClaims",
         "applyDetailI18n",
         "applyEnrichedData",
+        "attachPatentExportBarHandlers",
         "buildPatentExportToolbar",
         "cancelAnalyzeClaims",
         "cleanInlineLatex",
@@ -669,6 +668,7 @@
         "openCnipaForFullText",
         "openOriginalPatentPdf",
         "polishDetailMeta",
+        "rebindPatentExportToolbars",
         "removeTag",
         "removeUploadCompareFile",
         "renderDeepAnalysisMarkdown",
@@ -748,6 +748,7 @@
         "addSearchItemToCompare",
         "analyzeSearchResults",
         "applyRemoteSyncPreset",
+        "attachSearchExportBarHandlers",
         "batchSummarize",
         "buildRemoteSyncPayload",
         "buildRequest",
@@ -796,6 +797,7 @@
         "pollRemoteSyncProgressOnce",
         "previewPdfContent",
         "quickSearchLocalAfterImport",
+        "rebindSearchExportToolbars",
         "refreshCnipaQuery",
         "removePdfFile",
         "renderBarList",

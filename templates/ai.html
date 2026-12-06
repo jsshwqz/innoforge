@@ -601,10 +601,19 @@
         }
         area.style.display = 'flex';
         for (let i = 0; i < pastedImages.length; i++) {
-            var thumb = document.createElement('div');
+            const thumb = document.createElement('div');
             thumb.className = 'image-preview-thumb';
-            thumb.innerHTML = '<img src="' + pastedImages[i] + '">'
-                + '<span class="image-preview-remove" onclick="removeImage(' + i + ')">&times;</span>';
+            const src = String(pastedImages[i] || '');
+            if (src.indexOf('data:image/') === 0 || src.indexOf('blob:') === 0 || src.indexOf('/api/') === 0) {
+                const imgEl = document.createElement('img');
+                imgEl.src = src;
+                thumb.appendChild(imgEl);
+            }
+            const rmImg = document.createElement('span');
+            rmImg.className = 'image-preview-remove';
+            rmImg.textContent = '×';
+            (function(idx) { rmImg.onclick = function() { removeImage(idx); }; })(i);
+            thumb.appendChild(rmImg);
             area.appendChild(thumb);
         }
         for (let j = 0; j < attachedFiles.length; j++) {

@@ -84,9 +84,9 @@ impl Database {
         // busy_timeout：并发启动/并行读写时不要立刻 SQLITE_BUSY（#77）；
         // synchronous=NORMAL：WAL 下足以保证崩溃一致性，同时少一次 fsync；
         // journal_size_limit=32MB + wal_autocheckpoint=1000：硬限制 WAL 文件体积上限，杜绝 GB 级批量导入后 WAL 膨胀至数百 MB 拖慢读写与重启恢复；
-        // cache_size=-16000 / temp_store=MEMORY：给覆盖索引与排序常驻 16MB 内存缓存，避免主表重复扫盘。
+        // cache_size=-16000 / temp_store=FILE / mmap_size=0：给覆盖索引常驻 16MB 缓存，临时表落盘并禁用 mmap，避免占用过多 Vmmem 内存。
         conn.execute_batch(
-            "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=1000; PRAGMA journal_size_limit=33554432; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;",
+            "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=1000; PRAGMA journal_size_limit=33554432; PRAGMA temp_store=FILE; PRAGMA mmap_size=0; PRAGMA cache_size=-16000;",
         )?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);",
@@ -141,7 +141,7 @@ impl Database {
             match Connection::open(&db_path) {
                 Ok(conn) => {
                     let _ = conn.execute_batch(
-                        "PRAGMA busy_timeout=10000; PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=33554432;",
+                        "PRAGMA busy_timeout=10000; PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=33554432; PRAGMA temp_store=FILE; PRAGMA cache_size=-8000; PRAGMA mmap_size=0;",
                     );
                     match conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
                         Ok((
@@ -223,7 +223,7 @@ impl Database {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags).ok()?;
         let _ = conn.execute_batch(
-            "PRAGMA query_only=ON; PRAGMA busy_timeout=15000; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;",
+            "PRAGMA query_only=ON; PRAGMA busy_timeout=15000; PRAGMA temp_store=FILE; PRAGMA mmap_size=0; PRAGMA cache_size=-16000;",
         );
         Some(conn)
     }

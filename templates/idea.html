@@ -1512,7 +1512,19 @@
             var isImage = f.type.indexOf('image/') === 0;
             if (isImage) {
                 var reader = new FileReader();
-                reader.onload = function(e) { ideaImages.push(e.target.result); if (preview) { preview.style.display = 'flex'; preview.innerHTML += '<img src="' + e.target.result + '" style="max-width:80px;max-height:60px;border-radius:4px;">'; } };
+                reader.onload = function(e) {
+                    ideaImages.push(e.target.result);
+                    if (preview) {
+                        preview.style.display = 'flex';
+                        var imgEl = document.createElement('img');
+                        var src = String(e.target.result || '');
+                        if (src.indexOf('data:image/') === 0) {
+                            imgEl.src = src;
+                            imgEl.style.cssText = 'max-width:80px;max-height:60px;border-radius:4px;';
+                            preview.appendChild(imgEl);
+                        }
+                    }
+                };
                 reader.readAsDataURL(f);
             } else {
                 // 所有非图片格式统一走后端全格式解析（PDF/DOCX/PPTX/XLSX/OFD/STEP/STL/IGES/LaTeX/HTML/RTF/TXT 等）
@@ -1578,7 +1590,16 @@
                         reader.onload = function(ev) {
                             ideaImages.push(ev.target.result);
                             var preview = document.getElementById('idea-image-preview-area');
-                            if (preview) { preview.style.display = 'flex'; preview.innerHTML += '<img src="' + ev.target.result + '" style="max-width:80px;max-height:60px;border-radius:4px;">'; }
+                            if (preview) {
+                                preview.style.display = 'flex';
+                                var imgEl = document.createElement('img');
+                                var src = String(ev.target.result || '');
+                                if (src.indexOf('data:image/') === 0) {
+                                    imgEl.src = src;
+                                    imgEl.style.cssText = 'max-width:80px;max-height:60px;border-radius:4px;';
+                                    preview.appendChild(imgEl);
+                                }
+                            }
                         };
                         reader.readAsDataURL(file);
                         break;

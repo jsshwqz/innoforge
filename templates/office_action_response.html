@@ -1903,7 +1903,18 @@
             // 插入绿色提示条（不覆盖已有内容）
             var notice = document.createElement('div');
             notice.style.cssText = 'background:#0d2818;color:#3fb950;padding:8px 12px;margin:8px 0;border-radius:4px;font-size:12px;';
-            notice.innerHTML = '✅ 已导出到服务端: ' + escapeHtml(result.path) + ' <a href="' + result.url + '" download="' + escapeHtml(result.filename) + '" style="color:#58a6ff;">下载</a>';
+            var prefixSpan = document.createElement('span');
+            prefixSpan.textContent = '✅ 已导出到服务端: ' + (result.path || '') + ' ';
+            notice.appendChild(prefixSpan);
+            var linkEl = document.createElement('a');
+            var rawUrl = String(result.url || '');
+            if (rawUrl.indexOf('/') === 0 || rawUrl.indexOf('https://') === 0 || rawUrl.indexOf('http://') === 0) {
+                linkEl.href = rawUrl;
+            }
+            linkEl.download = String(result.filename || '');
+            linkEl.style.color = '#58a6ff';
+            linkEl.textContent = '下载';
+            notice.appendChild(linkEl);
             container.insertBefore(notice, container.firstChild);
         } else {
             // 退回浏览器 blob 下载
@@ -2188,7 +2199,24 @@
             var resultEl = document.getElementById('result');
             var notice = document.createElement('div');
             notice.style.cssText = 'background:#0d2818;color:#3fb950;padding:8px 12px;margin:8px 0;border-radius:4px;font-size:12px;';
-            notice.innerHTML = '✅ 已导出到服务端: ' + escapeHtml(result.path) + ' <a href="' + result.url + '" download="' + escapeHtml(result.filename) + '" style="color:#58a6ff;">下载</a> <button onclick="copyResultText()" style="background:#238636;color:#fff;border:none;border-radius:3px;padding:2px 8px;cursor:pointer;font-size:11px;margin-left:6px;">📋 复制全文</button>';
+            var prefixSpan = document.createElement('span');
+            prefixSpan.textContent = '✅ 已导出到服务端: ' + (result.path || '') + ' ';
+            notice.appendChild(prefixSpan);
+            var linkEl = document.createElement('a');
+            var rawUrl = String(result.url || '');
+            if (rawUrl.indexOf('/') === 0 || rawUrl.indexOf('https://') === 0 || rawUrl.indexOf('http://') === 0) {
+                linkEl.href = rawUrl;
+            }
+            linkEl.download = String(result.filename || '');
+            linkEl.style.color = '#58a6ff';
+            linkEl.textContent = '下载';
+            notice.appendChild(linkEl);
+            var copyBtn = document.createElement('button');
+            copyBtn.type = 'button';
+            copyBtn.style.cssText = 'background:#238636;color:#fff;border:none;border-radius:3px;padding:2px 8px;cursor:pointer;font-size:11px;margin-left:6px;';
+            copyBtn.textContent = '📋 复制全文';
+            copyBtn.addEventListener('click', copyResultText);
+            notice.appendChild(copyBtn);
             resultEl.insertBefore(notice, resultEl.firstChild);
         } else {
             // 退回浏览器 blob 下载，延后 30s revokeObjectURL
@@ -4881,10 +4909,18 @@
             const resp = await fetch('/api/oa/rounds/' + encodeURIComponent(patentNum));
             const data = await resp.json();
             if (data.status !== 'ok' || !data.rounds || data.rounds.length === 0) {
-                select.innerHTML = '<option value="">--</option>';
+                select.textContent = '';
+                const emptyOpt = document.createElement('option');
+                emptyOpt.value = '';
+                emptyOpt.textContent = '--';
+                select.appendChild(emptyOpt);
                 return;
             }
-            let options = '<option value="">--</option>';
+            select.textContent = '';
+            const defaultOpt = document.createElement('option');
+            defaultOpt.value = '';
+            defaultOpt.textContent = '--';
+            select.appendChild(defaultOpt);
             data.rounds.forEach(function(round) {
                 const typeLabel = {
                     'first_rejection': '一审驳回',
@@ -4892,9 +4928,11 @@
                     'reexamination': '复审',
                     'office_action': '审查意见'
                 }[round.round_type] || round.round_type;
-                options += '<option value="' + round.id + '">第' + round.round_number + '轮 · ' + typeLabel + '</option>';
+                const opt = document.createElement('option');
+                opt.value = String(round.id == null ? '' : round.id);
+                opt.textContent = '第' + (round.round_number || '') + '轮 · ' + (typeLabel || '');
+                select.appendChild(opt);
             });
-            select.innerHTML = options;
             updateRoundLabel();
             loadOaRoundDrift(false);
         } catch (e) {
@@ -5332,18 +5370,18 @@
                 var sevColor = r.examiner.severity === 'high' ? '#f85149' : (r.examiner.severity === 'medium' ? '#d29922' : '#3fb950');
                 var sevText = t('oa.adversarial.severity.' + r.examiner.severity) || r.examiner.severity;
                 html += '<div style="margin-top:12px;border:1px solid #30363d;border-radius:6px;overflow:hidden;">';
-                html += '<div style="background:#161b22;padding:8px 12px;border-bottom:1px solid #30363d;font-size:12px;color:#8b949e;">' + (t('oa.adversarial.rounds') || '轮次') + ' ' + r.round + '</div>';
+                html += '<div style="background:#161b22;padding:8px 12px;border-bottom:1px solid #30363d;font-size:12px;color:#8b949e;">' + (t('oa.adversarial.rounds') || '轮次') + ' ' + escapeHtmlOa(String(r.round || '')) + '</div>';
 
                 // 审查员
                 html += '<div style="padding:8px 12px;border-left:3px solid ' + sevColor + ';">';
-                html += '<div style="font-size:13px;font-weight:600;color:' + sevColor + ';">🔴 ' + (t('oa.adversarial.examiner') || '审查员质疑') + ' <span style="font-size:11px;">[' + sevText + ']</span></div>';
+                html += '<div style="font-size:13px;font-weight:600;color:' + sevColor + ';">🔴 ' + (t('oa.adversarial.examiner') || '审查员质疑') + ' <span style="font-size:11px;">[' + escapeHtmlOa(sevText) + ']</span></div>';
                 html += '<div style="font-size:12px;line-height:1.6;color:#c9d1d9;margin-top:4px;white-space:pre-wrap;">' + DOMPurify.sanitize(renderMarkdown(r.examiner.content || '')) + '</div>';
                 html += '</div>';
 
                 // 代理师
                 var confColor = r.agent.confidence > 0.7 ? '#3fb950' : (r.agent.confidence > 0.4 ? '#d29922' : '#f85149');
                 html += '<div style="padding:8px 12px;border-left:3px solid ' + confColor + ';border-top:1px solid #30363d;">';
-                html += '<div style="font-size:13px;font-weight:600;color:#3fb950;">🟢 ' + (t('oa.adversarial.agent') || '代理师回应') + ' <span style="font-size:11px;color:' + confColor + ';">' + (t('oa.adversarial.confidence') || '信心度') + ': ' + Math.round(r.agent.confidence * 100) + '%</span></div>';
+                html += '<div style="font-size:13px;font-weight:600;color:#3fb950;">🟢 ' + (t('oa.adversarial.agent') || '代理师回应') + ' <span style="font-size:11px;color:' + confColor + ';">' + (t('oa.adversarial.confidence') || '信心度') + ': ' + escapeHtmlOa(String(Math.round(r.agent.confidence * 100))) + '%</span></div>';
                 html += '<div style="font-size:12px;line-height:1.6;color:#c9d1d9;margin-top:4px;white-space:pre-wrap;">' + DOMPurify.sanitize(renderMarkdown(r.agent.content || '')) + '</div>';
                 html += '</div>';
 
@@ -5358,8 +5396,8 @@
         var goalText = data.goal_achieved ? '🎯 目标达成' : '🎯 目标未达成';
         var goalColor = data.goal_achieved ? '#3fb950' : '#d29922';
         var thresholdPct = Math.round((data.goal_threshold || 0.85) * 100);
-        html += '<div style="font-size:14px;font-weight:600;color:#58a6ff;">' + convIcon + ' ' + (t('oa.adversarial.final') || '终稿答复书') + ' — ' + (t('oa.adversarial.confidence') || '信心度') + ': ' + Math.round(data.confidence_score * 100) + '% — ' + convText + '</div>';
-        html += '<div style="font-size:12px;color:' + goalColor + ';margin-top:4px;">' + goalText + '（阈值' + thresholdPct + '%，实际' + Math.round(data.confidence_score * 100) + '%，' + data.rounds_completed + '轮）</div>';
+        html += '<div style="font-size:14px;font-weight:600;color:#58a6ff;">' + convIcon + ' ' + (t('oa.adversarial.final') || '终稿答复书') + ' — ' + (t('oa.adversarial.confidence') || '信心度') + ': ' + Math.round(data.confidence_score * 100) + '% — ' + escapeHtmlOa(convText) + '</div>';
+        html += '<div style="font-size:12px;color:' + goalColor + ';margin-top:4px;">' + escapeHtmlOa(goalText) + '（阈值' + thresholdPct + '%，实际' + Math.round(data.confidence_score * 100) + '%，' + escapeHtmlOa(String(data.rounds_completed || 0)) + '轮）</div>';
         html += '<div style="font-size:13px;line-height:1.8;color:#c9d1d9;margin-top:8px;white-space:pre-wrap;">' + DOMPurify.sanitize(renderMarkdown(data.final_response || '')) + '</div>';
 
         // 风险点
@@ -5373,10 +5411,12 @@
         }
 
         // 复制按钮
-        html += '<div style="margin-top:8px;"><button class="btn-secondary" onclick="copyAdversarialFinal()" style="margin-right:8px;">📋 ' + (t('oa.adversarial.copy') || '复制终稿') + '</button></div>';
+        html += '<div style="margin-top:8px;"><button type="button" class="btn-secondary btn-copy-adv-final" style="margin-right:8px;">📋 ' + escapeHtmlOa(t('oa.adversarial.copy') || '复制终稿') + '</button></div>';
         html += '</div>';
 
-        div.innerHTML = html;
+        div.innerHTML = DOMPurify.sanitize(html);
+        var copyAdvBtn = div.querySelector('.btn-copy-adv-final');
+        if (copyAdvBtn) copyAdvBtn.addEventListener('click', copyAdversarialFinal);
 
         var container = document.getElementById('oa-analysis-result') || document.querySelector('.analysis-result');
         if (container) {

@@ -51,9 +51,9 @@ fn is_sqlite_busy_or_locked(err: &rusqlite::Error) -> bool {
 
 /// 批量导入写连接页缓存下限 / 上限（KiB）。
 const BULK_CACHE_MIN_KIB: u64 = 16_000;
-const BULK_CACHE_MAX_KIB: u64 = 256 * 1024;
-/// 无法读取可用内存（非 Linux）时的保守默认值（64 MB）。
-const BULK_CACHE_FALLBACK_KIB: u64 = 64 * 1024;
+const BULK_CACHE_MAX_KIB: u64 = 64 * 1024;
+/// 无法读取可用内存（非 Linux）时的保守默认值（32 MB）。
+const BULK_CACHE_FALLBACK_KIB: u64 = 32 * 1024;
 
 /// 读取 `/proc/meminfo` 的 `MemAvailable`（KiB），非 Linux 或读取失败返回 `None`。
 fn read_mem_available_kib() -> Option<u64> {
@@ -64,7 +64,7 @@ fn read_mem_available_kib() -> Option<u64> {
         .and_then(|n| n.parse::<u64>().ok())
 }
 
-/// 按可用内存自适应决定批量写连接缓存：取可用内存的 1/8，夹在 [16 MB, 256 MB]，防止挤占宿主机内存。
+/// 按可用内存自适应决定批量写连接缓存：取可用内存的 1/8，夹在 [16 MB, 64 MB]，防止挤占宿主机内存。
 fn bulk_writer_cache_kib(mem_available_kib: Option<u64>) -> u64 {
     match mem_available_kib {
         Some(avail) => (avail / 8).clamp(BULK_CACHE_MIN_KIB, BULK_CACHE_MAX_KIB),
@@ -254,7 +254,7 @@ impl Database {
     ) -> Result<rusqlite::Connection, rusqlite::Error> {
         let conn = rusqlite::Connection::open(db_path)?;
         conn.execute_batch(
-            "PRAGMA busy_timeout=60000; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=33554432; PRAGMA temp_store=MEMORY;",
+            "PRAGMA busy_timeout=60000; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=33554432; PRAGMA temp_store=FILE; PRAGMA mmap_size=0;",
         )?;
         // 批量导入专用大页缓存：WSL2 9P (/mnt/d) 上每次缓存未命中都是一次跨系统往返（实测 ~6ms/页），
         // 16MB 缓存下每插入一行需随机回读 ~24 个索引页，吞吐跌至个位数行/秒；放大缓存让索引热页常驻内存。
@@ -1589,11 +1589,17 @@ mod tests {
     fn bulk_writer_cache_kib_clamps_and_falls_back() {
         assert_eq!(bulk_writer_cache_kib(None), BULK_CACHE_FALLBACK_KIB);
         assert_eq!(bulk_writer_cache_kib(Some(64 * 1024)), BULK_CACHE_MIN_KIB);
-        assert_eq!(bulk_writer_cache_kib(Some(1024 * 1024)), 128 * 1024);
-        assert_eq!(bulk_writer_cache_kib(Some(2 * 1024 * 1024)), 256 * 1024);
+        assert_eq!(bulk_writer_cache_kib(Some(256 * 1024)), 32 * 1024);
+        assert_eq!(bulk_writer_cache_kib(Some(1024 * 1024)), BULK_CACHE_MAX_KIB);
         assert_eq!(
             bulk_writer_cache_kib(Some(8 * 1024 * 1024)),
             BULK_CACHE_MAX_KIB
         );
+    }
+
+    #[test]
+    fn bulk_writer_cache_kib_caps_at_64mb_and_falls_back_to_32mb() {
+        assert_eq!(bulk_writer_cache_kib(Some(8 * 1024 * 1024)), 64 * 1024);
+        assert_eq!(bulk_writer_cache_kib(None), 32 * 1024);
     }
 }

@@ -9,19 +9,27 @@ pub async fn api_create_collection(
     State(s): State<AppState>,
     Json(req): Json<serde_json::Value>,
 ) -> Json<serde_json::Value> {
-    let name = req["name"].as_str().unwrap_or("").trim();
-    let description = req["description"].as_str().unwrap_or("").trim();
+    let name = req["name"].as_str().unwrap_or("").trim().to_string();
+    let description = req["description"].as_str().unwrap_or("").trim().to_string();
 
     if name.is_empty() || name.len() > 100 {
         return Json(json!({"error": "Collection name is required (max 100 chars)"}));
     }
 
     let id = uuid::Uuid::new_v4().to_string();
-    match s.db.create_collection(&id, name, description) {
-        Ok(()) => Json(json!({"status": "ok", "id": id, "name": name})),
-        Err(e) => Json(json!({
+    let db = s.db.clone();
+    let id_clone = id.clone();
+    let name_clone = name.clone();
+    match tokio::task::spawn_blocking(move || {
+        db.create_collection(&id_clone, &name_clone, &description)
+    })
+    .await
+    {
+        Ok(Ok(())) => Json(json!({"status": "ok", "id": id, "name": name})),
+        Ok(Err(e)) => Json(json!({
             "error": format!("Failed to create collection: {}", e)
         })),
+        Err(e) => Json(json!({ "error": format!("task join error: {}", e) })),
     }
 }
 
@@ -52,9 +60,11 @@ pub async fn api_delete_collection(
     State(s): State<AppState>,
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
-    match s.db.delete_collection(&id) {
-        Ok(()) => Json(json!({"status": "ok"})),
-        Err(e) => Json(json!({ "error": format!("{}", e) })),
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || db.delete_collection(&id)).await {
+        Ok(Ok(())) => Json(json!({"status": "ok"})),
+        Ok(Err(e)) => Json(json!({ "error": format!("{}", e) })),
+        Err(e) => Json(json!({ "error": format!("task join error: {}", e) })),
     }
 }
 
@@ -63,21 +73,29 @@ pub async fn api_add_to_collection(
     Path(collection_id): Path<String>,
     Json(req): Json<serde_json::Value>,
 ) -> Json<serde_json::Value> {
-    let patent_id = req["patent_id"].as_str().unwrap_or("").trim();
+    let patent_id = req["patent_id"].as_str().unwrap_or("").trim().to_string();
     if patent_id.is_empty() {
         return Json(json!({"error": "patent_id is required"}));
     }
 
-    // 验证专利 ID 是否存在
-    match s.db.get_patent(patent_id) {
-        Ok(None) => return Json(json!({"error": "专利不存在"})),
-        Err(_) => return Json(json!({"error": "查询专利失败"})),
-        Ok(Some(_)) => {}
-    }
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || -> serde_json::Value {
+        // 验证专利 ID 是否存在
+        match db.get_patent(&patent_id) {
+            Ok(None) => return json!({"error": "专利不存在"}),
+            Err(_) => return json!({"error": "查询专利失败"}),
+            Ok(Some(_)) => {}
+        }
 
-    match s.db.add_to_collection(patent_id, &collection_id) {
-        Ok(()) => Json(json!({"status": "ok"})),
-        Err(e) => Json(json!({ "error": format!("{}", e) })),
+        match db.add_to_collection(&patent_id, &collection_id) {
+            Ok(()) => json!({"status": "ok"}),
+            Err(e) => json!({ "error": format!("{}", e) }),
+        }
+    })
+    .await
+    {
+        Ok(payload) => Json(payload),
+        Err(e) => Json(json!({ "error": format!("task join error: {}", e) })),
     }
 }
 
@@ -85,9 +103,13 @@ pub async fn api_remove_from_collection(
     State(s): State<AppState>,
     Path((collection_id, patent_id)): Path<(String, String)>,
 ) -> Json<serde_json::Value> {
-    match s.db.remove_from_collection(&patent_id, &collection_id) {
-        Ok(()) => Json(json!({"status": "ok"})),
-        Err(e) => Json(json!({ "error": format!("{}", e) })),
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || db.remove_from_collection(&patent_id, &collection_id))
+        .await
+    {
+        Ok(Ok(())) => Json(json!({"status": "ok"})),
+        Ok(Err(e)) => Json(json!({ "error": format!("{}", e) })),
+        Err(e) => Json(json!({ "error": format!("task join error: {}", e) })),
     }
 }
 
@@ -95,9 +117,11 @@ pub async fn api_get_collection_patents(
     State(s): State<AppState>,
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
-    match s.db.get_collection_patents(&id) {
-        Ok(patents) => Json(json!({ "patents": patents })),
-        Err(e) => Json(json!({ "error": format!("{}", e) })),
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || db.get_collection_patents(&id)).await {
+        Ok(Ok(patents)) => Json(json!({ "patents": patents })),
+        Ok(Err(e)) => Json(json!({ "error": format!("{}", e) })),
+        Err(e) => Json(json!({ "error": format!("task join error: {}", e) })),
     }
 }
 
@@ -106,14 +130,16 @@ pub async fn api_add_tag(
     Path(patent_id): Path<String>,
     Json(req): Json<serde_json::Value>,
 ) -> Json<serde_json::Value> {
-    let tag = req["tag"].as_str().unwrap_or("").trim();
+    let tag = req["tag"].as_str().unwrap_or("").trim().to_string();
     if tag.is_empty() || tag.len() > 50 {
         return Json(json!({"error": "Tag is required (max 50 chars)"}));
     }
 
-    match s.db.add_tag(&patent_id, tag) {
-        Ok(()) => Json(json!({"status": "ok"})),
-        Err(e) => Json(json!({ "error": format!("{}", e) })),
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || db.add_tag(&patent_id, &tag)).await {
+        Ok(Ok(())) => Json(json!({"status": "ok"})),
+        Ok(Err(e)) => Json(json!({ "error": format!("{}", e) })),
+        Err(e) => Json(json!({ "error": format!("task join error: {}", e) })),
     }
 }
 
@@ -121,9 +147,11 @@ pub async fn api_remove_tag(
     State(s): State<AppState>,
     Path((patent_id, tag)): Path<(String, String)>,
 ) -> Json<serde_json::Value> {
-    match s.db.remove_tag(&patent_id, &tag) {
-        Ok(()) => Json(json!({"status": "ok"})),
-        Err(e) => Json(json!({ "error": format!("{}", e) })),
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || db.remove_tag(&patent_id, &tag)).await {
+        Ok(Ok(())) => Json(json!({"status": "ok"})),
+        Ok(Err(e)) => Json(json!({ "error": format!("{}", e) })),
+        Err(e) => Json(json!({ "error": format!("task join error: {}", e) })),
     }
 }
 
@@ -131,22 +159,26 @@ pub async fn api_get_patent_tags(
     State(s): State<AppState>,
     Path(patent_id): Path<String>,
 ) -> Json<serde_json::Value> {
-    match s.db.get_patent_tags(&patent_id) {
-        Ok(tags) => Json(json!({ "tags": tags })),
-        Err(e) => Json(json!({ "error": format!("{}", e) })),
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || db.get_patent_tags(&patent_id)).await {
+        Ok(Ok(tags)) => Json(json!({ "tags": tags })),
+        Ok(Err(e)) => Json(json!({ "error": format!("{}", e) })),
+        Err(e) => Json(json!({ "error": format!("task join error: {}", e) })),
     }
 }
 
 pub async fn api_list_all_tags(State(s): State<AppState>) -> Json<serde_json::Value> {
-    match s.db.list_all_tags() {
-        Ok(tags) => {
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || db.list_all_tags()).await {
+        Ok(Ok(tags)) => {
             let list: Vec<serde_json::Value> = tags
                 .into_iter()
                 .map(|(tag, count)| json!({"tag": tag, "count": count}))
                 .collect();
             Json(json!({ "tags": list }))
         }
-        Err(e) => Json(json!({ "error": format!("{}", e) })),
+        Ok(Err(e)) => Json(json!({ "error": format!("{}", e) })),
+        Err(e) => Json(json!({ "error": format!("task join error: {}", e) })),
     }
 }
 
@@ -154,9 +186,11 @@ pub async fn api_get_patent_collections(
     State(s): State<AppState>,
     Path(patent_id): Path<String>,
 ) -> Json<serde_json::Value> {
-    match s.db.get_patent_collections(&patent_id) {
-        Ok(collection_ids) => Json(json!({ "collection_ids": collection_ids })),
-        Err(e) => Json(json!({ "error": format!("{}", e) })),
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || db.get_patent_collections(&patent_id)).await {
+        Ok(Ok(collection_ids)) => Json(json!({ "collection_ids": collection_ids })),
+        Ok(Err(e)) => Json(json!({ "error": format!("{}", e) })),
+        Err(e) => Json(json!({ "error": format!("task join error: {}", e) })),
     }
 }
 

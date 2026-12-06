@@ -27,16 +27,14 @@ pub struct BochaWebHit {
     pub patent_number: Option<String>,
 }
 
-fn patent_num_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)\b((?:CN|US|EP|WO|JP|KR)\s*\d{6,13}\s*[A-Z]\d?)\b")
-            .unwrap_or_else(|_| Regex::new("CN\\d+[A-Z]").unwrap())
-    })
+fn patent_num_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\b((?:CN|US|EP|WO|JP|KR)\s*\d{6,13}\s*[A-Z]\d?)\b").ok())
+        .as_ref()
 }
 
 pub fn extract_patent_number_from_text(text: &str) -> Option<String> {
-    patent_num_regex().captures(text).and_then(|caps| {
+    patent_num_regex()?.captures(text).and_then(|caps| {
         caps.get(1).map(|m| {
             m.as_str()
                 .chars()
