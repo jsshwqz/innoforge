@@ -890,3 +890,253 @@ fn fresh_install_schema_matches_migrated_schema() {
         "v25 回填后应通过 chunks_fts 召回存量切片: {hits:?}"
     );
 }
+
+// ============================================================================
+// #324 v0.9.96 中文 FTS 回归（patents_fts_bi / BM25 7 列 / update/replace 孤儿）
+// ============================================================================
+
+fn cjk_sample(id: &str, pn: &str, title: &str, applicant: &str) -> Patent {
+    let mut p = sample_patent(id, title, "2024-06-01");
+    p.patent_number = pn.to_string();
+    p.applicant = applicant.to_string();
+    // 摘要/权利要求不复制标题，避免改标题后旧词仍从摘要命中干扰断言
+    p.abstract_text = "测试摘要".to_string();
+    p.claims = "1. 测试权利要求".to_string();
+    p
+}
+
+#[test]
+fn v28_bi_index_hits_chinese_compound_words_and_applicant_substring() {
+    let db = Database::init(":memory:").expect("init db");
+    db.insert_patent(&cjk_sample(
+        "cn-bi-1",
+        "CN880001A",
+        "一种全固态硫化物锂电池正极复合材料",
+        "深圳新能源材料有限公司",
+    ))
+    .expect("insert");
+    // 干扰项：只共享单字、不同领域，确保不是「任意单字命中」
+    db.insert_patent(&cjk_sample(
+        "cn-bi-2",
+        "CN880002A",
+        "一种混凝土电杆固定底座",
+        "江苏电力器材厂",
+    ))
+    .expect("insert");
+
+    // 题名中「固态」与「电池」不连续（中间隔着「硫化物锂」），旧 unicode61 整串 token 查不到
+    let (rows, total) = db.search_fts("固态电池", 1, 10).expect("search 固态电池");
+    assert!(total >= 1, "固态电池 应命中复合词的标题");
+    assert_eq!(rows[0].id, "cn-bi-1");
+    let (rows2, _) = db.search_fts("硫化物", 1, 10).expect("search 硫化物");
+    assert_eq!(rows2[0].id, "cn-bi-1");
+    let (_, t3) = db.search_fts("混凝土电杆", 1, 10).expect("search noise");
+    assert!(t3 >= 1, "干扰项自身应可被检索");
+
+    // 申请人子串（非前缀）「新能源」必须命中
+    let (rows_a, _) = db.search_fts("新能源", 1, 10).expect("search 新能源");
+    assert!(
+        rows_a.iter().any(|r| r.id == "cn-bi-1"),
+        "申请人子串应命中: {rows_a:?}"
+    );
+
+    // 字段限定：applicant 列过滤不应把仅标题含词的干扰项算进来
+    let expr = crate::db::rag::fts_bi_query_expr("新能源", Some("applicant"), false);
+    let hit: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM patents_fts_bi WHERE patents_fts_bi MATCH ?1",
+            rusqlite::params![expr],
+            |r| r.get(0),
+        )
+        .expect("field scope query");
+    assert_eq!(hit, 1);
+}
+
+#[test]
+fn v28_update_title_removes_old_terms_and_indexes_new_terms() {
+    let db = Database::init(":memory:").expect("init db");
+    db.insert_patent(&cjk_sample(
+        "cn-upd-1",
+        "CN880010A",
+        "一种全固态硫化物锂电池正极复合材料",
+        "测试申请人",
+    ))
+    .expect("insert");
+    assert!(db
+        .update_patent_title("cn-upd-1", "一种钠离子电池硬碳负极材料")
+        .expect("update title"));
+
+    let old_total: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM patents_fts_bi WHERE patents_fts_bi MATCH ?1",
+            rusqlite::params![crate::db::rag::fts_bi_query_expr("固态电池", None, false)],
+            |r| r.get(0),
+        )
+        .expect("old query");
+    assert_eq!(old_total, 0, "旧标题倒排项必须被真正删除，不能残留孤儿");
+    let (rows, _) = db.search_fts("钠离子", 1, 10).expect("new query");
+    assert_eq!(rows.first().map(|r| r.id.as_str()), Some("cn-upd-1"));
+    let got = db.get_patent("cn-upd-1").expect("get").expect("exists");
+    assert_eq!(got.title, "一种钠离子电池硬碳负极材料");
+
+    // 纯拉丁标题走旧 patents_fts：验证外部内容表旧词也被清掉
+    let mut en = sample_patent("en-upd-1", "Alpha graphene anode", "2024-06-01");
+    en.patent_number = "CN880011A".into();
+    en.abstract_text = "test abstract".into();
+    en.claims = "1. test claim".into();
+    db.insert_patent(&en).expect("insert en");
+    assert!(db
+        .update_patent_title("en-upd-1", "Beta silicon cathode")
+        .expect("update en"));
+    let alpha: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM patents_fts WHERE patents_fts MATCH '\"Alpha\"'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("alpha query");
+    assert_eq!(
+        alpha, 0,
+        "旧英文标题 token 不应残留: 旧代码 UPDATE patents_fts 从不生效"
+    );
+    let beta: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM patents_fts WHERE patents_fts MATCH '\"Beta\"'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("beta query");
+    assert_eq!(beta, 1, "新英文标题必须可检索");
+}
+
+#[test]
+fn v28_bi_backfill_is_incremental_idempotent_and_sees_legacy_rows() {
+    let conn = rusqlite::Connection::open_in_memory().expect("open");
+    conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+        .expect("create schema_version");
+    crate::db::migrations::run(&conn, 0, Database::SCHEMA_VERSION).expect("migrate to v28");
+    // 绕过新写入同步路径，模拟升级前已存在的存量行（无 patents_fts_bi 条目）
+    conn.execute_batch(
+        "INSERT INTO patents (id, patent_number, title, applicant) VALUES
+           ('legacy-1', 'CN770001A', '一种全固态硫化物锂电池正极复合材料', '深圳新能源材料有限公司'),
+           ('legacy-2', 'CN770002A', '一种混凝土电杆固定底座', '江苏电力器材厂');",
+    )
+    .expect("raw insert legacy");
+    let before: i64 = conn
+        .query_row("SELECT COUNT(*) FROM patents_fts_bi", [], |r| r.get(0))
+        .expect("count before");
+    assert_eq!(before, 0, "迁移本身只建空表，不阻塞启动");
+
+    let n = crate::db::rag::backfill_patents_fts_bi_all(&conn).expect("backfill");
+    assert_eq!(n, 2);
+    let q = crate::db::rag::fts_bi_query_expr("固态电池", None, false);
+    let hits: Vec<i64> = {
+        let mut st = conn
+            .prepare(
+                "SELECT rowid FROM patents_fts_bi WHERE patents_fts_bi MATCH ?1 ORDER BY rowid",
+            )
+            .unwrap();
+        let v = st
+            .query_map(rusqlite::params![q], |r| r.get(0))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect();
+        v
+    };
+    assert!(!hits.is_empty(), "回填后存量中文标题应可被「固态电池」命中");
+    // 幂等重放不重复写入
+    assert_eq!(
+        crate::db::rag::backfill_patents_fts_bi_all(&conn).expect("again"),
+        0
+    );
+    // 新增一行后只增量回填新行
+    conn.execute(
+        "INSERT INTO patents (id, patent_number, title) VALUES ('legacy-3', 'CN770003A', '一种固态电解质隔膜')",
+        [],
+    )
+    .unwrap();
+    let (n2, last) =
+        crate::db::rag::backfill_patents_fts_bi_batch(&conn, 100).expect("incremental");
+    assert_eq!(n2, 1);
+    assert!(last > 0);
+}
+
+#[test]
+fn v28_large_db_gt_25000_rows_hits_chinese_midphrase_via_bi_index() {
+    // 准出硬验收：MAX(rowid) > 25,000 时 LIKE 被保护性关闭，句中间词仍必须经 patents_fts_bi 命中
+    let db = Database::init(":memory:").expect("init db");
+    {
+        let c = db.conn();
+        c.execute_batch(
+            "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 25000)
+             INSERT INTO patents (id, patent_number, title, applicant)
+             SELECT 'bulk-' || n, 'CNB' || n, '通用占位标题', '占位申请人' FROM seq;",
+        )
+        .expect("bulk insert 25k");
+        c.execute(
+            "INSERT INTO patents (id, patent_number, title, abstract_text, claims, applicant) VALUES ('target-1', 'CN880999A', '一种全固态硫化物锂电池正极复合材料', '摘要', '权利要求', '深圳新能源材料有限公司')",
+            [],
+        )
+        .expect("insert target");
+        let max_rowid: i64 = c
+            .query_row("SELECT MAX(rowid) FROM patents", [], |r| r.get(0))
+            .expect("max rowid");
+        assert!(
+            max_rowid > 25_000,
+            "MAX(rowid) 必须 >25000，实际 {max_rowid}"
+        );
+        // 模拟从旧版本升级后的初始状态：存量行尚未进 patents_fts_bi，回填进度未追平
+        c.execute(
+            "UPDATE patents_fts_bi_progress SET last_rowid = 0, done = 0 WHERE id = 1",
+            [],
+        )
+        .expect("reset progress");
+        assert!(
+            !crate::db::rag::patents_fts_bi_backfill_complete(&c),
+            "回填未追平前必须判定为未完成"
+        );
+    }
+
+    // 回填窗口期（升级后后台回填还没跑完）：大库中文检索必须回退旧路径（patents_fts/LIKE），
+    // 绝不允许因为 patents_fts_bi 还是空表就全站 0 命中。
+    let (rows_pre, total_pre) = db
+        .search_like("固态电池", None, None, None, 1, 10)
+        .expect("pre-backfill large-db search_like");
+    assert!(
+        total_pre >= 1,
+        "回填窗口期 大库句中间词 固态电池 绝不 0 命中"
+    );
+    assert_eq!(rows_pre.first().map(|r| r.id.as_str()), Some("target-1"));
+    let (rows_fts_pre, total_fts_pre) = db
+        .search_fts("固态电池", 1, 10)
+        .expect("pre-backfill search_fts");
+    assert!(
+        total_fts_pre >= 1 && rows_fts_pre.iter().any(|r| r.id == "target-1"),
+        "回填窗口期 search_fts 也必须能回退命中，而不是 0 命中"
+    );
+
+    {
+        let c = db.conn();
+        let filled = crate::db::rag::backfill_patents_fts_bi_all(&c).expect("backfill");
+        assert_eq!(filled, 25_001);
+        assert!(
+            crate::db::rag::patents_fts_bi_backfill_complete(&c),
+            "回填追平后必须判定完成并恢复 bi 快路径"
+        );
+    }
+
+    // 该路径与 search_like 大库分支一致：>=20,000 行关闭 LIKE，走 FTS
+    let (rows, total) = db
+        .search_like("固态电池", None, None, None, 1, 10)
+        .expect("large-db search_like");
+    assert!(total >= 1, "大库句中间词 固态电池 不应 0 命中");
+    assert_eq!(rows.first().map(|r| r.id.as_str()), Some("target-1"));
+    let (rows2, _) = db
+        .search_like("硫化物", None, None, None, 1, 10)
+        .expect("search 2");
+    assert_eq!(rows2.first().map(|r| r.id.as_str()), Some("target-1"));
+}

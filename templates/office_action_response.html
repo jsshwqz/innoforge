@@ -411,6 +411,7 @@
     var refIdxCounter = 0;
     var lastAnalysisRawText = '';
     var discussionHistory = [];
+    var discussionContext = '';
     var discussionAbortController = null;
     var discussionSending = false;
     function oaCadContextId() {
@@ -3587,15 +3588,15 @@
     }
 
     async function extractArgConclusions() {
-        if (discussionHistory.length < 2) return;
+        if (discussionHistory.length < 1) return;
         var btn = document.getElementById('btn-extract-args');
         btn.textContent = '⏳ ' + t('oar.extracting');
         btn.style.pointerEvents = 'none';
         try {
             // 调用已有 /api/ai/chat，让 AI 总结讨论中的核心论点
             var messages = [];
-            for (let i = 1; i < discussionHistory.length; i++) {
-                messages.push({ role: discussionHistory[i][0], content: discussionHistory[i][1] });
+            for (let i = 0; i < discussionHistory.length; i++) {
+                messages.push([discussionHistory[i][0], discussionHistory[i][1]]);
             }
             var conclusionPrompt = '请总结以上讨论中的核心论点和结论。请用以下格式输出：\n✅ 确认的论点：（具体描述）\n⚠️ 有风险或需关注的点：（具体描述）\n📌 建议或待办：（具体描述）';
             var resp = await fetch('/api/ai/chat', {
@@ -3603,7 +3604,8 @@
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({
                     history: messages,
-                    message: conclusionPrompt
+                    message: conclusionPrompt,
+                    discussion_context: discussionContext
                 })
             });
             var data = await resp.json();
@@ -3845,7 +3847,9 @@
             ctx += '\n== 当前分析结果 ==\n';
             ctx += lastAnalysisRawText + '\n';
         }
-        discussionHistory = [['system', ctx, new Date().toISOString()]];
+        // 上下文走独立 discussion_context 字段（后端 <user_input> 隔离），history 只含 user/assistant。
+        discussionContext = ctx;
+        discussionHistory = [];
         var panel = document.getElementById('discussion-panel');
         panel.classList.remove('hidden');
         document.getElementById('discussion-messages').innerHTML =
@@ -3919,7 +3923,8 @@
                     message: messageWithContext,
                     patent_id: null,
                     history: apiHistory,
-                    web_search: false
+                    web_search: false,
+                    discussion_context: discussionContext
                 }),
                 signal: controller.signal
             });
@@ -3988,7 +3993,7 @@
         for (let i = 0; i < buttonIds.length; i++) {
             var btn = document.getElementById(buttonIds[i]);
             if (!btn) continue;
-            if (discussionHistory.length > 1) {
+            if (discussionHistory.length > 0) {
                 btn.disabled = false;
                 btn.style.opacity = '';
                 btn.style.cursor = '';
@@ -4034,7 +4039,6 @@
 
     function buildDiscussionTranscript() {
         var exportedAt = new Date().toISOString();
-        var systemEntry = discussionHistory[0] || ['system', '', ''];
         var lines = [
             '# ' + t('oar.transcriptTitle'),
             '',
@@ -4044,15 +4048,14 @@
             '',
             '## ' + t('oar.transcriptContext'),
             '',
-            '### ' + discussionTranscriptRoleLabel(systemEntry[0]),
-            '- ' + t('oar.transcriptTime') + ': ' + discussionTranscriptTime(systemEntry),
+            '### ' + discussionTranscriptRoleLabel('system') + ' · ' + t('oar.transcriptContext'),
             '',
-            discussionTranscriptCodeBlock(systemEntry[1]),
+            discussionTranscriptCodeBlock(discussionContext),
             '',
             '## ' + t('oar.transcriptMessages')
         ];
 
-        for (let i = 1; i < discussionHistory.length; i++) {
+        for (let i = 0; i < discussionHistory.length; i++) {
             var entry = discussionHistory[i];
             lines.push(
                 '',
@@ -4066,7 +4069,7 @@
     }
 
     function exportDiscussionTranscript() {
-        if (discussionHistory.length < 2) { hideDiscussionExportButton(); return; }
+        if (discussionHistory.length < 1) { hideDiscussionExportButton(); return; }
         var transcript = buildDiscussionTranscript();
         var blob = new Blob([transcript], { type: 'text/markdown;charset=utf-8' });
         var url = URL.createObjectURL(blob);
@@ -4081,14 +4084,14 @@
     }
 
     async function exportDiscussionConclusions() {
-        if (discussionHistory.length < 2) { hideDiscussionExportButton(); return; }
+        if (discussionHistory.length < 1) { hideDiscussionExportButton(); return; }
         var btn = document.getElementById('discussion-export-btn');
         btn.textContent = t('oar.exporting');
         btn.disabled = true;
         try {
             var messages = [];
-            for (let i = 1; i < discussionHistory.length; i++) {
-                messages.push({ role: discussionHistory[i][0], content: discussionHistory[i][1] });
+            for (let i = 0; i < discussionHistory.length; i++) {
+                messages.push([discussionHistory[i][0], discussionHistory[i][1]]);
             }
             var resp = await fetch('/api/ai/chat/conclusions', {
                 method: 'POST',

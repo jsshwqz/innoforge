@@ -1,6 +1,6 @@
 [package]
 name = "innoforge"
-version = "0.9.95"
+version = "0.9.96"
 edition = "2021"
 license = "MIT"
 description = "InnoForge - Turn ideas into decisions, plans, products, and IP protection with AI-powered patent search and feasibility analysis"
@@ -50,7 +50,7 @@ rust-embed = { version = "8.11.0", features = ["mime-guess"] }
 mime_guess = "2.0.5"
 futures = "0.3"
 async-stream = "0.3"
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
-sha2 = "0.10"

@@ -4,6 +4,20 @@
 All notable changes are documented here. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ---
+## [v0.9.96] - 2026-12-18
+
+### P0 讨论上下文、中文 FTS 回填、远端同步 SSRF 与导入截断安全收口 / Discussion, CJK FTS Backfill, SSRF & Import Limits
+
+- **AI 讨论上下文不再因缺少专利或系统提示而丢失（[#323](../issues/323)）**：修复流式对话在 `patent_id` 与 `system_prompt` 同时为空时丢弃 `discussion_context` 的分支，`/compare`、OA 答复等页面上下文统一经 `<user_input>` 隔离块注入；补齐普通对话与 SSE 流式运行时 mock 测试。
+- **大库中文检索回填期零命中与膨胀风险修复（[#324](../issues/324)）**：新增 SQLite v28 `patents_fts_bi` 中文单双字索引与进度表；单批回填使用单个 `BEGIN IMMEDIATE` 事务，后台任务遇到 `SQLITE_BUSY/LOCKED` 指数退避并在批量写入期间主动让路；回填未追平 `MAX(rowid)` 前自动回退旧 `patents_fts`/`LIKE` 路径；新 FTS 使用 contentless 表，避免再存一份约 5 倍体积的切分 claims；BM25 权重恢复为 7 列正确顺序。
+- **向量回填空来源崩溃修复**：当专利全部为 `source IS NULL` 且没有非空来源时，来源过滤仍保留单个 JSON 参数占位符，修复 `InvalidParameterCount(1, 0)`，并补充状态查询与批处理负控测试。
+- **远端同步私网可用性与云元数据硬禁（[#325](../issues/325)）**：新增显式 `allow_private_lan` 配置并贯通设置持久化、连接测试与自动同步；即使允许局域网，`169.254.0.0/16`、`fe80::/10`、`fd00:ec2::254` 与 `metadata.google.internal` 仍永久禁止；主机名校验统一去除末尾根点。
+- **DNS rebinding 与重定向安全收口**：DNS 校验返回解析地址并通过 `resolve_to_addrs` 固定本次连接 IP；重定向逐跳重新校验，拒绝 URL 内嵌凭据、反斜杠路径逃逸、WebDAV `../` 越界以及 HTTPS 到 HTTP 降级；manifest 错误信息移除 query/签名参数。
+- **导入压缩包与表格解析防截断、防 OOM**：`.jsonl.gz` 解压流设置总字节上限，超限返回错误且不写成功 manifest；XLSX XML 先读字节再做 UTF-8 解码，区分缺失 `r` 属性与非法/越界列引用；ZIP 实际解压字节先计入总量；manifest key 使用 canonical 同步目录，同步根校验覆盖真实数据库目录并接入 GET 状态检查与自动同步。
+- **前端与版本一致性修复**：OA 答复模板恢复 `[role, content]` 二元组消息格式，完整讨论转录在独立上下文中保留 system 角色标题与消息时间戳；对比页清空工作区时同步清理讨论上下文；残留 `char-tfidf-v1` 标识统一为 `char-tfidf-v2`。
+- **回归测试与契约文档**：补齐 AI 流式上下文、FTS 回填/回退、NULL source、WebDAV 路径穿越、截断 gzip、XLSX 越界列、重定向降级、sha256 失败等负控测试；重新生成 API 契约与路由清单。
+
+---
 ## [v0.9.95] - 2026-12-06
 
 ### 低内存 `Vmmem` 与 SQLite 并发优化、异步卸载收口与前端 DOM/XSS 加固 / Low-Vmmem & SQLite Concurrency, Async Offloading & Frontend XSS Hardening

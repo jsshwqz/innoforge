@@ -6,13 +6,21 @@
 > 本文档追踪项目的所有重大功能开发进度、状态变更和技术债务处理。
 > This document tracks all major feature development progress, status changes, and technical debt handling.
 
-> **当前版本 / Current version**: v0.9.19（main `e1e6bf0`）
+> **当前版本 / Current version**: v0.9.96（分支 `fix/v0.9.96-p0-guards-and-fts`，发布前验收修复）
 > **单一优先级权威 / Single priority authority**: GitHub issue **#90**（本文件是历史事实与变更记录；**排队与优先级只以 #90 为准**，勿据此文件自行认领顺序）
 > **归档 / Archive**: R24（2026-10-20）以前的轮次计划、任务板、指挥官日志等已移至 `docs/plans/archive/`（44 份，**仅归档、不删除**）；本文件保留现状与近期轮次记录。
 
 ---
 
 ## 状态变更日志 (Status Change Log)
+
+### 2026-12-19 — **v0.9.96 反方审计 Blocker/Major 收口与负控测试补齐（[#323](../issues/323) / [#324](../issues/324) / [#325](../issues/325)）**
+
+- **状态 / Status**: 编码与定向测试收口，等待全量 CI；发布说明见 `CHANGELOG.md` 的 `## [v0.9.96] - 2026-12-18`。
+- **AI 上下文**：流式接口在无 `patent_id`、无自定义 `system_prompt` 时保留 `discussion_context`，并增加普通/SSE 运行时 mock 测试。
+- **大库检索**：`patents_fts_bi` 单批事务、`SQLITE_BUSY` 退避、批量写避让、回填未完成回退旧 FTS/LIKE、contentless 索引避免 claims 多倍副本；修正 BM25 七列权重与 NULL source 向量状态查询参数数。
+- **同步与导入安全**：远端私网显式开关与云元数据永久黑名单、DNS 钉 IP、重定向降级/路径逃逸防护、manifest 签名 URL 脱敏；gzip/XLSX/ZIP 解压上限、非法列引用、canonical manifest key、真实 DB 目录守卫与自动/GET 入口全部补齐。
+- **文档契约**：重新生成 `docs/API-CONTRACTS.md`、`docs/API-ROUTES.md`，更新路线图勾选、本状态与 `docs/errors.md`。
 
 ### 2026-11-24 — **上传文档对比深度引擎化、多专利对比均衡上下文与全站残留 Markdown 渲染收口（v0.9.74）**
 

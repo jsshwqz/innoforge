@@ -522,7 +522,7 @@ fn retrieve_rag_chunks(ctx: &mut PipelineContext, db: &Database) {
                         &patent.description,
                     );
                     if !built.is_empty() {
-                        match db.save_patent_chunks(&patent.id, &built, "char-tfidf-v1") {
+                        match db.save_patent_chunks(&patent.id, &built, "char-tfidf-v2") {
                             Ok(cnt) => tracing::info!(
                                 "[MB3] Lazily indexed {} chunks for patent {}",
                                 cnt,
@@ -797,7 +797,7 @@ mod tests {
         );
         assert!(!chunks.is_empty());
         let count = db
-            .save_patent_chunks(&patent_id, &chunks, "char-tfidf-v1")
+            .save_patent_chunks(&patent_id, &chunks, "char-tfidf-v2")
             .unwrap();
         assert_eq!(count, chunks.len());
         // Verify count_chunks
@@ -846,7 +846,7 @@ mod tests {
             "",
             "",
         );
-        db.save_patent_chunks(&patent_id, &chunks, "char-tfidf-v1")
+        db.save_patent_chunks(&patent_id, &chunks, "char-tfidf-v2")
             .unwrap();
         // Search for a keyword that exists in the chunks
         let result =

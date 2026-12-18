@@ -785,8 +785,8 @@ async function checkDiscussionTranscriptExport(oaPage) {
             HTMLAnchorElement.prototype.click = function() {
                 state.filename = this.download;
             };
+            discussionContext = `Initial context\n${markers.context}\n${codeFence}`;
             discussionHistory = [
-                ['system', `Initial context\n${markers.context}\n${codeFence}`, timestamps[0]],
                 ['user', `User question\n${markers.user}`, timestamps[1]],
                 ['assistant', `Assistant answer\n${markers.assistant}`, timestamps[2]],
             ];
@@ -843,7 +843,7 @@ async function checkDiscussionTranscriptExport(oaPage) {
             'page=/oa-response transcript_backticks=missing',
         );
         requireCondition(
-            prepared.timestamps.every(timestamp => exported.content.includes(timestamp))
+            prepared.timestamps.slice(1).every(timestamp => exported.content.includes(timestamp))
                 && prepared.labels.every(label => exported.content.includes(label))
                 && exported.content.includes(prepared.notice),
             'Full discussion export includes roles, timestamps, and original-record notice',
