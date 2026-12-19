@@ -25,6 +25,10 @@ pub struct AiChatRequest {
     /// Whether system_prompt is a preset key (true) or raw prompt text (false, default)
     #[serde(default)]
     pub preset_mode: bool,
+    /// 页面级讨论上下文（如 /compare 对比结论、/oa-response OA 原文）。
+    /// 由后端统一经 `<user_input>` 隔离后注入 system 层；`history` 仍只允许 user|assistant。
+    #[serde(default)]
+    pub discussion_context: Option<String>,
 }
 
 /// Preset system prompts for AI chat roles
@@ -120,6 +124,7 @@ mod tests {
                 images: vec![],
                 system_prompt: Some(key.into()),
                 preset_mode: true,
+                discussion_context: None,
             };
             let resolved = req
                 .effective_system_prompt()

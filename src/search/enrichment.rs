@@ -258,7 +258,7 @@ pub async fn enrich_patent_free(db: &Database, patent_id: &str) -> EnrichResult 
                 &patent.description,
             );
             if !chunks.is_empty() {
-                if let Ok(n) = db.save_patent_chunks(&patent.id, &chunks, "char-tfidf-v1") {
+                if let Ok(n) = db.save_patent_chunks(&patent.id, &chunks, "char-tfidf-v2") {
                     tracing::info!(
                         "[MB3] Backfilled {} chunks for already-enriched patent {}",
                         n,
@@ -449,7 +449,7 @@ pub async fn enrich_patent_free(db: &Database, patent_id: &str) -> EnrichResult 
         &updated.description,
     );
     if !chunks.is_empty() {
-        match db.save_patent_chunks(&saved_id, &chunks, "char-tfidf-v1") {
+        match db.save_patent_chunks(&saved_id, &chunks, "char-tfidf-v2") {
             Ok(n) => tracing::info!(
                 "[MB3] Saved {} chunks for patent {}",
                 n,

@@ -128,14 +128,37 @@ def read_csv(path: Path) -> Iterable[Dict[str, object]]:
         yield row
 
 
+MAX_XLSX_COL_INDEX = 1024  # 零基列号上限（#325：防畸形 r="ZZZZ..." 触发无限 append OOM）
+MAX_XLSX_XML_BYTES = 30 * 1024 * 1024
+
+
+def _read_zip_xml_limited(zf: zipfile.ZipFile, name: str) -> bytes:
+    """读取 ZIP 内 XML 并限制解压字节，避免伪造小压缩包触发内存炸弹。"""
+    info = zf.getinfo(name)
+    # ZIP 头中的 file_size 可伪造，仅用于快速拒绝明显超大条目；真实读取仍有上限。
+    if info.file_size > MAX_XLSX_XML_BYTES:
+        raise ValueError(f"{name} 解压后超过 {MAX_XLSX_XML_BYTES} 字节上限")
+    with zf.open(name) as fp:
+        data = fp.read(MAX_XLSX_XML_BYTES + 1)
+    if len(data) > MAX_XLSX_XML_BYTES:
+        raise ValueError(f"{name} 解压后超过 {MAX_XLSX_XML_BYTES} 字节上限")
+    return data
+
+
 def _col_letters_to_idx(ref: str) -> int:
+    """返回零基列号；无合法列字母或越界时返回 -1（调用方跳过，不回退成游标列）。"""
     col = 0
+    saw_alpha = False
     for ch in ref:
         if ch.isalpha():
+            saw_alpha = True
             col = col * 26 + (ord(ch.upper()) - ord("A") + 1)
         else:
             break
-    return max(0, col - 1)
+    if not saw_alpha or col <= 0:
+        return -1
+    idx = col - 1
+    return idx if idx <= MAX_XLSX_COL_INDEX else -1
 
 
 def read_xlsx(path: Path) -> Iterable[Dict[str, object]]:
@@ -143,7 +166,9 @@ def read_xlsx(path: Path) -> Iterable[Dict[str, object]]:
     with zipfile.ZipFile(path, "r") as zf:
         shared: List[str] = []
         if "xl/sharedStrings.xml" in zf.namelist():
-            root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            root = ET.fromstring(
+                _read_zip_xml_limited(zf, "xl/sharedStrings.xml")
+            )
             for si in root.findall("x:si", ns):
                 shared.append("".join(t.text or "" for t in si.findall(".//x:t", ns)))
         sheets = sorted(
@@ -151,7 +176,7 @@ def read_xlsx(path: Path) -> Iterable[Dict[str, object]]:
         )
         if not sheets:
             return
-        root = ET.fromstring(zf.read(sheets[0]))
+        root = ET.fromstring(_read_zip_xml_limited(zf, sheets[0]))
         matrix: List[List[str]] = []
         for row_el in root.findall(".//x:sheetData/x:row", ns):
             cells: List[str] = []
@@ -159,6 +184,9 @@ def read_xlsx(path: Path) -> Iterable[Dict[str, object]]:
             for c_el in row_el.findall("x:c", ns):
                 ref = c_el.attrib.get("r", "")
                 col_idx = _col_letters_to_idx(ref) if ref else cursor
+                if col_idx < 0:
+                    # 非法/越界列号（> MAX_XLSX_COL_INDEX）直接跳过该单元格，不按声明列号扩容
+                    continue
                 cursor = col_idx + 1
                 while len(cells) <= col_idx:
                     cells.append("")

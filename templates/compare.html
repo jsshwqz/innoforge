@@ -980,8 +980,10 @@
             ctx += '\n== 当前分析结果 ==\n';
             ctx += lastAnalysisRawText.slice(0, 3000) + '\n';
         }
+        // 上下文单独走 discussion_context 字段（后端经 <user_input> 隔离注入），
+        // history 只保留 user/assistant，杜绝因此前 ['system', ctx] 被后端 100% 拒答的回归。
         discussionContext = ctx;
-        discussionHistory = [['system', ctx]];
+        discussionHistory = [];
         var panel = document.getElementById('discussion-panel');
         panel.classList.remove('hidden');
         document.getElementById('discussion-messages').innerHTML =
@@ -1096,7 +1098,7 @@
             var resp = await fetch('/api/ai/chat', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ message: text, patent_id: null, history: apiHistory, web_search: false }),
+                body: JSON.stringify({ message: text, patent_id: null, history: apiHistory, web_search: false, discussion_context: discussionContext }),
                 signal: controller.signal
             });
             var data = await resp.json();
@@ -1160,7 +1162,7 @@
 
     function showDiscussionExportButton() {
         var btn = document.getElementById('discussion-export-btn');
-        if (btn && discussionHistory.length > 1) btn.style.display = '';
+        if (btn && discussionHistory.length > 0) btn.style.display = '';
     }
 
     async function downloadCompareDiscussionDocx(rawMd, docxBtn) {
@@ -1197,7 +1199,7 @@
     }
 
     async function exportDiscussionConclusions() {
-        if (discussionHistory.length <= 1) return;
+        if (discussionHistory.length === 0) return;
         var btn = document.getElementById('discussion-export-btn');
         btn.textContent = t('compare.exporting');
         btn.disabled = true;
@@ -1359,6 +1361,7 @@
                 uploadedData: serializeUploadedDataForSession(),
                 resultHtml: (resEl && resEl.innerHTML.trim() && !resEl.querySelector('.loading, .spinner') && resEl.textContent.indexOf('⏳') < 0 && resEl.textContent.indexOf('正在分析') < 0 && resEl.textContent.indexOf('正在进行') < 0 && resEl.textContent.indexOf('正在提取') < 0) ? resEl.innerHTML : '',
                 lastAnalysisRawText: typeof lastAnalysisRawText === 'string' ? lastAnalysisRawText : '',
+                discussionContext: typeof discussionContext === 'string' ? discussionContext : '',
                 discussionDraft: discInp ? discInp.value : '',
                 discussionHistory: Array.isArray(discussionHistory) ? discussionHistory : [],
                 savedAt: Date.now()
@@ -1371,6 +1374,7 @@
         uploadedData = {};
         uploadedFileObjects = {};
         discussionHistory = [];
+        discussionContext = '';
         lastAnalysisRawText = '';
         var myInp = document.getElementById('my-patent');
         if (myInp) { myInp.value = ''; myInp.disabled = false; }
@@ -1465,8 +1469,21 @@
                 if (st.lastAnalysisRawText) lastAnalysisRawText = st.lastAnalysisRawText;
                 var discInp = document.getElementById('discussion-input');
                 if (discInp && st.discussionDraft) discInp.value = st.discussionDraft;
+                if (typeof st.discussionContext === 'string' && st.discussionContext) {
+                    discussionContext = st.discussionContext;
+                }
                 if (Array.isArray(st.discussionHistory) && st.discussionHistory.length > 0) {
-                    discussionHistory = st.discussionHistory;
+                    var restoredHistory = [];
+                    st.discussionHistory.forEach(function(pair) {
+                        if (!Array.isArray(pair) || pair.length < 2) return;
+                        if (pair[0] === 'system') {
+                            // 兼容旧 sessionStorage：把历史 system 上下文迁出 history，而不是丢弃
+                            if (!discussionContext) discussionContext = pair[1];
+                            return;
+                        }
+                        restoredHistory.push(pair);
+                    });
+                    discussionHistory = restoredHistory;
                     var panel = document.getElementById('discussion-panel');
                     if (panel) panel.classList.remove('hidden');
                     var msgBox = document.getElementById('discussion-messages');

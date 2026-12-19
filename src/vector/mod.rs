@@ -128,7 +128,7 @@ pub fn compute_and_save_embedding(
     text: &str,
 ) -> Result<(), String> {
     let embedding = index.compute_embedding(text);
-    db.save_patent_embedding(patent_id, &embedding, "char-tfidf-v1")
+    db.save_patent_embedding(patent_id, &embedding, "char-tfidf-v2")
         .map_err(|e| e.to_string())?;
     Ok(())
 }

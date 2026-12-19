@@ -10,8 +10,8 @@ use crate::experiment::types::ExperimentSpec;
 use crate::pipeline::context::ExperimentResult;
 use anyhow::Result;
 use std::io::Write;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command as AsyncCommand;
@@ -34,6 +34,17 @@ const SANDBOX_ENV_WHITELIST: &[&str] = &[
     "USERPROFILE",
     "LANG",
     "LC_ALL",
+    // 工具链定位变量：自定义 RUSTUP_HOME/CARGO_HOME（容器 /opt/rustup、D 盘工具链）下
+    // rustc（rustup 代理）必须能找到已安装工具链，否则测试会并发联网重装/超时。
+    // 白名单仅含路径类变量，严禁任何 *KEY* / *TOKEN* / *SECRET*（见守卫测试）。
+    "RUSTUP_HOME",
+    "CARGO_HOME",
+    "RUSTUP_TOOLCHAIN",
+    // Windows 下 Python / rustc 定位用户级运行时所需的非密钥路径变量
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
+    "SystemDrive",
 ];
 
 fn effective_timeout_secs(requested: u64) -> u64 {
@@ -64,7 +75,16 @@ impl TempCleanupGuard {
 impl Drop for TempCleanupGuard {
     fn drop(&mut self) {
         for path in &self.paths {
-            let _ = std::fs::remove_file(path);
+            let meta = std::fs::symlink_metadata(path);
+            match meta {
+                Ok(m) if m.is_dir() => {
+                    let _ = std::fs::remove_dir_all(path);
+                }
+                Ok(_) => {
+                    let _ = std::fs::remove_file(path);
+                }
+                Err(_) => {}
+            }
         }
     }
 }
@@ -79,6 +99,11 @@ async fn read_pipe_bounded<R: tokio::io::AsyncRead + Unpin>(
     let mut buf = Vec::new();
     let mut limited = reader.take(max_bytes as u64);
     limited.read_to_end(&mut buf).await?;
+    // 读满上限后必须继续把剩余流排空到 sink：直接 drop 读端会让仍在输出的子进程收到
+    // SIGPIPE / BrokenPipeError 中途崩溃，结果变成“截断即失败”而非保留前 N 字节正常跑完。
+    let mut rest = limited.into_inner();
+    let mut sink = tokio::io::sink();
+    tokio::io::copy(&mut rest, &mut sink).await?;
     Ok(buf)
 }
 
@@ -117,10 +142,9 @@ pub async fn run_experiment_with_policy(
 
     let script_id = uuid::Uuid::new_v4().to_string();
 
-    let (ext, interpreter) = match spec.language.as_str() {
-        "python" => ("py", find_python()),
-        "rust" => ("rs", "rustc".to_string()),
-        _ => ("py", find_python()),
+    let ext = match spec.language.as_str() {
+        "rust" => "rs",
+        _ => "py",
     };
 
     if !allow_host_exec {
@@ -136,10 +160,32 @@ pub async fn run_experiment_with_policy(
         });
     }
 
-    // 使用项目专属临时目录 + UUID 文件名，并通过 RAII Drop 保证任务取消/异常时仍删除临时文件
+    // 只有通过 allow_host_exec 安全门禁后才探测解释器（异步探测，避免在 Tokio 工作线程跑同步 Command）
+    let interpreter = if ext == "py" {
+        find_python().await
+    } else {
+        "rustc".to_string()
+    };
+
+    // 使用项目专属临时目录 + UUID 文件名；工作目录也独立隔离（默认继承仓库根目录会污染工作区）
     let script_path = new_temp_file("exp", ext)?;
-    let bin_path = script_path.with_extension("exe");
-    let _temp_guard = TempCleanupGuard::new(vec![script_path.clone(), bin_path.clone()]);
+    // project_temp_dir() 是相对路径（data/runtime-temp），设置独立 current_dir 后必须先把脚本路径绝对化
+    let script_path = std::fs::canonicalize(&script_path).unwrap_or(script_path);
+    let work_dir = script_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(crate::common::project_temp_dir)
+        .join(format!("exp_work_{script_id}"));
+    std::fs::create_dir_all(&work_dir)?;
+    let bin_path = work_dir.join(format!("exp_{script_id}.exe"));
+    // 清理范围：脚本、可执行文件、独立工作目录，以及 Windows rustc 可能生成的 .pdb 调试符号
+    let _temp_guard = TempCleanupGuard::new(vec![
+        work_dir.clone(),
+        script_path.clone(),
+        bin_path.clone(),
+        script_path.with_extension("pdb"),
+        bin_path.with_extension("pdb"),
+    ]);
 
     {
         let mut file = std::fs::File::create(&script_path)?;
@@ -155,19 +201,24 @@ pub async fn run_experiment_with_policy(
     let output = tokio::time::timeout(timeout, async {
         if ext == "py" {
             let mut cmd = AsyncCommand::new(&interpreter);
-            cmd.arg(&script_path);
+            cmd.arg(&script_path).current_dir(&work_dir);
             apply_sandbox_env(&mut cmd);
             cmd.kill_on_drop(true);
             run_command_bounded(cmd, MAX_SANDBOX_OUTPUT_BYTES).await
         } else {
             let mut compile_cmd = AsyncCommand::new("rustc");
-            compile_cmd.arg(&script_path).arg("-o").arg(&bin_path);
+            compile_cmd
+                .arg(&script_path)
+                .arg("-o")
+                .arg(&bin_path)
+                .current_dir(&work_dir);
             apply_sandbox_env(&mut compile_cmd);
             compile_cmd.kill_on_drop(true);
             let compile = run_command_bounded(compile_cmd, MAX_SANDBOX_OUTPUT_BYTES).await;
             match compile {
                 Ok(c) if c.status.success() => {
                     let mut run_cmd = AsyncCommand::new(&bin_path);
+                    run_cmd.current_dir(&work_dir);
                     apply_sandbox_env(&mut run_cmd);
                     run_cmd.kill_on_drop(true);
                     run_command_bounded(run_cmd, MAX_SANDBOX_OUTPUT_BYTES).await
@@ -262,11 +313,13 @@ fn extract_json_metrics(stdout: &str) -> serde_json::Value {
     }
 }
 
-/// 查找 Python 解释器
-fn find_python() -> String {
+/// 异步查找 Python 解释器（只在 allow_host_exec 通过后被调用）
+async fn find_python() -> String {
     for name in &["python3", "python"] {
-        if Command::new(name).arg("--version").output().is_ok() {
-            return name.to_string();
+        if let Ok(out) = AsyncCommand::new(name).arg("--version").output().await {
+            if out.status.success() {
+                return name.to_string();
+            }
         }
     }
     "python".to_string()
@@ -275,7 +328,7 @@ fn find_python() -> String {
 #[cfg(test)]
 fn python_available() -> bool {
     for name in &["python3", "python"] {
-        if Command::new(name)
+        if std::process::Command::new(name)
             .arg("--version")
             .output()
             .map(|o| o.status.success())
@@ -463,6 +516,98 @@ No JSON here
             result.stdout.contains("LEAK=NONE"),
             "子进程不得继承未列入白名单的敏感环境变量: {}",
             result.stdout
+        );
+    }
+
+    #[tokio::test]
+    async fn sandbox_passes_custom_rustup_home_to_child() {
+        if !python_available() {
+            eprintln!("Skipping test: Python not available");
+            return;
+        }
+        // 模拟自定义工具链位置（如 /opt/rustup 或 D 盘 rustup）：子进程必须拿到透传的 RUSTUP_HOME
+        struct RestoreRustupHome(Option<std::ffi::OsString>);
+        impl Drop for RestoreRustupHome {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(v) => std::env::set_var("RUSTUP_HOME", v),
+                    None => std::env::remove_var("RUSTUP_HOME"),
+                }
+            }
+        }
+        let _restore = RestoreRustupHome(std::env::var_os("RUSTUP_HOME"));
+        let custom_home = "/opt/innoforge-custom-rustup-home-276";
+        std::env::set_var("RUSTUP_HOME", custom_home);
+        let spec = ExperimentSpec {
+            title: "rustup_home_passthrough".to_string(),
+            language: "python".to_string(),
+            script_content:
+                "import os\nprint('RUSTUP_HOME=' + os.environ.get('RUSTUP_HOME', 'MISSING'))\n"
+                    .to_string(),
+            hypothesis: "custom RUSTUP_HOME propagates".to_string(),
+            timeout_secs: 10,
+        };
+        let result = run_experiment_with_policy(&spec, true).await.unwrap();
+        assert!(result.success, "stderr={}", result.stderr);
+        assert!(
+            result
+                .stdout
+                .contains(&format!("RUSTUP_HOME={custom_home}")),
+            "自定义 RUSTUP_HOME 必须透传给沙箱子进程: {}",
+            result.stdout
+        );
+    }
+
+    #[test]
+    fn sandbox_whitelist_includes_toolchain_paths_but_never_secrets() {
+        for key in [
+            "RUSTUP_HOME",
+            "CARGO_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "ProgramData",
+            "SystemDrive",
+        ] {
+            assert!(
+                SANDBOX_ENV_WHITELIST.contains(&key),
+                "白名单缺少工具链路径变量 {key}"
+            );
+        }
+        for key in SANDBOX_ENV_WHITELIST {
+            let upper = key.to_ascii_uppercase();
+            assert!(
+                !upper.contains("KEY") && !upper.contains("TOKEN") && !upper.contains("SECRET"),
+                "沙箱白名单绝不能透传密钥类变量: {key}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sandbox_drains_output_above_1mib_without_broken_pipe() {
+        if !python_available() {
+            eprintln!("Skipping test: Python not available");
+            return;
+        }
+        // 输出 > 1 MiB 且尾部打印完成标记：若读满 1MiB 后直接关闭管道，子进程会 BrokenPipe 崩溃，
+        // 退出码非 0 且看不到尾部标记。
+        let spec = ExperimentSpec {
+            title: "bounded_output_drain".to_string(),
+            language: "python".to_string(),
+            script_content: "import sys\nsys.stdout.write('A' * (2 * 1024 * 1024))\nsys.stdout.write('\\nDRAIN_OK\\n')\nsys.stdout.flush()\n".to_string(),
+            hypothesis: "drain rest to sink".to_string(),
+            timeout_secs: 15,
+        };
+        let result = run_experiment_with_policy(&spec, true).await.unwrap();
+        assert!(
+            result.success,
+            "输出超过 1 MiB 应被截断保留且进程正常退出: exit={} stderr={}",
+            result.exit_code, result.stderr
+        );
+        assert_eq!(result.exit_code, 0);
+        assert!(
+            !result.stdout.contains("DRAIN_OK"),
+            "超出 1 MiB 的尾部输出应被截断丢弃"
         );
     }
 }

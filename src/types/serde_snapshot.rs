@@ -436,6 +436,7 @@ fn ai_chat_request_field_snapshot_is_unchanged() {
         images: vec!["AA".into()],
         system_prompt: Some("oa_expert".into()),
         preset_mode: true,
+        discussion_context: None,
     };
     assert_eq!(
         expected_fields(&[
@@ -446,6 +447,7 @@ fn ai_chat_request_field_snapshot_is_unchanged() {
             "images",
             "system_prompt",
             "preset_mode",
+            "discussion_context",
         ]),
         json_field_names(&req)
     );
