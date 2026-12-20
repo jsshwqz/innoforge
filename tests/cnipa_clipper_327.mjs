@@ -20,7 +20,7 @@ async function check(name, fn) {
 
 await check('extractor merges multi-section description and sets grant_date', () => {
   const sample = [
-    '公告号: CN118200456B',
+    '公告号: CN990001013B',
     '申请日: 2023-02-10',
     '授权公告日: 2025-07-18',
     '发明名称: 一种双面液冷碳化硅封装结构',
@@ -45,7 +45,7 @@ await check('extractor merges multi-section description and sets grant_date', ()
 await check('extractor rejects long prose overwriting inventor/applicant', () => {
   const longProse = '发明人发现'.repeat(40) + '：这是正文描述而不是发明人姓名。';
   const sample = [
-    '公开号: CN119000111A',
+    '公开号: CN990001011A',
     '发明人: 王工',
     '申请人: 华东示例研究院',
     longProse

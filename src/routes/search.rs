@@ -4184,7 +4184,7 @@ mod search_dedup_pagination_tests {
             "web"
         );
         assert_eq!(
-            super::classify_literature_kind("https://example.cn/p/2", "CN118200456A", "bocha_web"),
+            super::classify_literature_kind("https://example.cn/p/2", "CN990001011A", "bocha_web"),
             "web"
         );
         assert_eq!(
