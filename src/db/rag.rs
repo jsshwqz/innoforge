@@ -390,7 +390,6 @@ impl Database {
             } else {
                 p.id.clone()
             };
-            let mut matched_existing = false;
             let mut final_patent_number = p.patent_number.clone();
             let mut final_title = p.title.clone();
             let mut final_abstract = p.abstract_text.clone();
@@ -434,7 +433,6 @@ impl Database {
                     let existing_id: String = row.get(0)?;
                     let existing_number: String = row.get(1)?;
                     if crate::patent::canonical_patent_key(&existing_number) == canonical {
-                        matched_existing = true;
                         final_id = existing_id;
                         if final_patent_number.trim().is_empty() {
                             final_patent_number = existing_number;
@@ -554,11 +552,15 @@ impl Database {
                 }
             }
 
-            if matched_existing {
+            // #324：无论匹配分支是否识别为已存在，都必须先按 id 清掉旧 FTS 行。
+            // 否则 `matched_existing == false` 走 INSERT OR REPLACE 时，patents 行被替换为
+            // 新 rowid，旧 rowid 的倒排项永久成为孤儿；且子串 UPDATE 场景旧标题也不会被删除。
+            {
                 let mut del_fts = tx.prepare_cached(
-                        "DELETE FROM patents_fts WHERE rowid = (SELECT rowid FROM patents WHERE id = ?1)",
-                    )?;
+                    "DELETE FROM patents_fts WHERE rowid = (SELECT rowid FROM patents WHERE id = ?1)",
+                )?;
                 del_fts.execute(rusqlite::params![final_id])?;
+                super::rag::delete_patents_fts_bi_by_id(&tx, &final_id)?;
             }
             {
                 let mut upsert_pat = tx.prepare_cached(
@@ -596,6 +598,17 @@ impl Database {
                         "INSERT INTO patents_fts(rowid, patent_number, title, abstract_text, claims, applicant, inventor, ipc_codes) SELECT rowid, patent_number, title, abstract_text, claims, applicant, inventor, ipc_codes FROM patents WHERE id = ?1",
                     )?;
                 ins_fts.execute(rusqlite::params![final_id])?;
+                super::rag::write_patents_fts_bi_by_id(
+                    &tx,
+                    &final_id,
+                    &final_patent_number,
+                    &final_title,
+                    &final_abstract,
+                    &final_claims,
+                    &final_applicant,
+                    &final_inventor,
+                    &final_ipc,
+                )?;
             }
 
             if !lightweight {
@@ -995,6 +1008,326 @@ pub(crate) fn fts_query_expr(q: &str) -> String {
         .map(|t| format!("\"{}\"", t.replace('"', "")))
         .collect::<Vec<_>>()
         .join(" OR ")
+}
+
+// ============================================================================
+// #324 v28：patents_fts_bi 中文单双字切分索引
+// ============================================================================
+
+/// 中文单双字切分（索引侧）：CJK run 同时输出单字与相邻 bigram；拉丁词小写化。
+/// 单字保证 1 字查询（如「电」）可命中；bigram 保证「固态电池」这类非连续子串
+/// （题名只有「固态…锂电池」）在 BM25 里获得高权重。
+pub(crate) fn fts_bi_index_text(s: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut cjk: Vec<char> = Vec::new();
+    let mut latin = String::new();
+    let flush_latin = |out: &mut Vec<String>, latin: &mut String| {
+        if !latin.is_empty() {
+            out.push(latin.to_lowercase());
+            latin.clear();
+        }
+    };
+    let flush_cjk = |out: &mut Vec<String>, run: &mut Vec<char>| {
+        if run.is_empty() {
+            return;
+        }
+        for ch in run.iter() {
+            out.push(ch.to_string());
+        }
+        for w in run.windows(2) {
+            out.push(w.iter().collect::<String>());
+        }
+        run.clear();
+    };
+    for c in s.chars() {
+        if is_cjk_char(c) {
+            flush_latin(&mut out, &mut latin);
+            cjk.push(c);
+        } else if c.is_alphanumeric() {
+            flush_cjk(&mut out, &mut cjk);
+            latin.push(c);
+        } else {
+            flush_latin(&mut out, &mut latin);
+            flush_cjk(&mut out, &mut cjk);
+        }
+    }
+    flush_latin(&mut out, &mut latin);
+    flush_cjk(&mut out, &mut cjk);
+    out.join(" ")
+}
+
+fn bi_quote(tok: &str) -> String {
+    format!("\"{}\"", tok.replace('"', ""))
+}
+
+/// 查询侧表达式（patents_fts_bi）：
+/// - 每个中文词 = 「全部单字 AND」且「至少一个相邻 bigram」（1 字词仅单字）；
+/// - 拉丁词用前缀通配（与旧索引前缀语义一致）；
+/// - 多词之间默认 AND（`field_scope` 子串精确召回），`or_mode` 时按 `extract_query_words`
+///   拆词并 OR（大库关键词宽松模式，召回优先、BM25 加权）。
+pub(crate) fn fts_bi_query_expr(q: &str, field_scope: Option<&str>, or_mode: bool) -> String {
+    let terms: Vec<String> = if or_mode {
+        crate::search::relevance::extract_query_words(q)
+    } else {
+        q.split(|c: char| !is_cjk_char(c) && !c.is_alphanumeric())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    let mut term_exprs: Vec<String> = Vec::new();
+    for term in terms {
+        let mut parts: Vec<String> = Vec::new();
+        let mut cjk: Vec<char> = Vec::new();
+        let mut latin = String::new();
+        let flush_latin = |parts: &mut Vec<String>, latin: &mut String| {
+            if !latin.is_empty() {
+                parts.push(format!("{}*", bi_quote(&latin.to_lowercase())));
+                latin.clear();
+            }
+        };
+        let flush_cjk = |parts: &mut Vec<String>, run: &mut Vec<char>| {
+            if run.is_empty() {
+                return;
+            }
+            let mut singles: Vec<String> = Vec::new();
+            for ch in run.iter() {
+                let t = ch.to_string();
+                if !singles.contains(&t) {
+                    singles.push(t);
+                }
+            }
+            let mut bigrams: Vec<String> = Vec::new();
+            if run.len() >= 2 {
+                for w in run.windows(2) {
+                    let b: String = w.iter().collect();
+                    if !bigrams.contains(&b) {
+                        bigrams.push(b);
+                    }
+                }
+            }
+            let singles_expr = singles
+                .iter()
+                .take(24)
+                .map(|t| bi_quote(t))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            if bigrams.is_empty() {
+                parts.push(format!("({singles_expr})"));
+            } else {
+                let bigrams_expr = bigrams
+                    .iter()
+                    .take(24)
+                    .map(|t| bi_quote(t))
+                    .collect::<Vec<_>>()
+                    .join(" OR ");
+                parts.push(format!("(({singles_expr}) AND ({bigrams_expr}))"));
+            }
+            run.clear();
+        };
+        for c in term.chars() {
+            if is_cjk_char(c) {
+                flush_latin(&mut parts, &mut latin);
+                cjk.push(c);
+            } else if c.is_alphanumeric() {
+                flush_cjk(&mut parts, &mut cjk);
+                latin.push(c);
+            } else {
+                flush_latin(&mut parts, &mut latin);
+                flush_cjk(&mut parts, &mut cjk);
+            }
+        }
+        flush_latin(&mut parts, &mut latin);
+        flush_cjk(&mut parts, &mut cjk);
+        if !parts.is_empty() {
+            term_exprs.push(format!("({})", parts.join(" AND ")));
+        }
+    }
+    let joined = if or_mode {
+        term_exprs.join(" OR ")
+    } else {
+        term_exprs.join(" AND ")
+    };
+    match field_scope {
+        Some(col) if !joined.is_empty() => format!("{col} : ({joined})"),
+        _ => joined,
+    }
+}
+
+pub(crate) fn delete_patents_fts_bi_by_id(
+    conn: &rusqlite::Connection,
+    patent_id: &str,
+) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "DELETE FROM patents_fts_bi WHERE rowid = (SELECT rowid FROM patents WHERE id = ?1)",
+        rusqlite::params![patent_id],
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_patents_fts_bi_by_id(
+    conn: &rusqlite::Connection,
+    patent_id: &str,
+    patent_number: &str,
+    title: &str,
+    abstract_text: &str,
+    claims: &str,
+    applicant: &str,
+    inventor: &str,
+    ipc_codes: &str,
+) -> Result<(), rusqlite::Error> {
+    let rowid: i64 = conn.query_row(
+        "SELECT rowid FROM patents WHERE id = ?1",
+        rusqlite::params![patent_id],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "DELETE FROM patents_fts_bi WHERE rowid = ?1",
+        rusqlite::params![rowid],
+    )?;
+    conn.execute(
+        "INSERT INTO patents_fts_bi(rowid, patent_number, title, abstract_text, claims, applicant, inventor, ipc_codes) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        rusqlite::params![
+            rowid,
+            fts_bi_index_text(patent_number),
+            fts_bi_index_text(title),
+            fts_bi_index_text(abstract_text),
+            fts_bi_index_text(claims),
+            fts_bi_index_text(applicant),
+            fts_bi_index_text(inventor),
+            fts_bi_index_text(ipc_codes),
+        ],
+    )?;
+    Ok(())
+}
+
+/// 后台增量回填一批（每批最多 `limit` 行），进度持久化在 patents_fts_bi_progress。
+/// 返回 `(本批写入行数, 最新进度 rowid)`；行数 0 表示已追平。
+///
+/// 单批所有 DELETE/INSERT/进度 UPDATE 必须在**同一个 SQLite 事务**内提交（`BEGIN IMMEDIATE`
+/// 提前取写锁，避免逐条 autocommit 的 fsync 开销与写到一半中断造成的半批状态）。
+pub(crate) fn backfill_patents_fts_bi_batch(
+    conn: &rusqlite::Connection,
+    limit: usize,
+) -> Result<(usize, i64), rusqlite::Error> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let result = (|| -> Result<(usize, i64), rusqlite::Error> {
+        let last: i64 = conn
+            .query_row(
+                "SELECT last_rowid FROM patents_fts_bi_progress WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        type BiFtsRow = (i64, String, String, String, String, String, String, String);
+        let rows: Vec<BiFtsRow> = {
+            let mut stmt = conn.prepare(
+                "SELECT rowid, COALESCE(patent_number,''), COALESCE(title,''), COALESCE(abstract_text,''), COALESCE(claims,''), COALESCE(applicant,''), COALESCE(inventor,''), COALESCE(ipc_codes,'') FROM patents WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
+            )?;
+            let mapped = stmt.query_map(rusqlite::params![last, limit as i64], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                ))
+            })?;
+            mapped.filter_map(|r| r.ok()).collect()
+        };
+        if rows.is_empty() {
+            // 追平标志：本次回填已扫到表尾（进度游标之后的写锁由 BEGIN IMMEDIATE 保护，
+            // 此后新写入由写路径同步维护 patents_fts_bi，不再需要回填）。
+            conn.execute(
+                "UPDATE patents_fts_bi_progress SET done = 1 WHERE id = 1",
+                [],
+            )?;
+            return Ok((0, last));
+        }
+        let mut new_last = last;
+        for (rowid, pn, title, abs, claims, applicant, inventor, ipc) in &rows {
+            conn.execute(
+                "DELETE FROM patents_fts_bi WHERE rowid = ?1",
+                rusqlite::params![rowid],
+            )?;
+            conn.execute(
+                "INSERT INTO patents_fts_bi(rowid, patent_number, title, abstract_text, claims, applicant, inventor, ipc_codes) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                rusqlite::params![
+                    rowid,
+                    fts_bi_index_text(pn),
+                    fts_bi_index_text(title),
+                    fts_bi_index_text(abs),
+                    fts_bi_index_text(claims),
+                    fts_bi_index_text(applicant),
+                    fts_bi_index_text(inventor),
+                    fts_bi_index_text(ipc),
+                ],
+            )?;
+            new_last = *rowid;
+        }
+        conn.execute(
+            "UPDATE patents_fts_bi_progress SET last_rowid = ?1, done = 0 WHERE id = 1",
+            rusqlite::params![new_last],
+        )?;
+        Ok((rows.len(), new_last))
+    })();
+    match &result {
+        Ok(_) => {
+            conn.execute_batch("COMMIT")?;
+        }
+        Err(_) => {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+    }
+    result
+}
+
+/// `patents_fts_bi` 回填进度是否已追平 `MAX(patents.rowid)`。
+/// 未追平（刚升级完、后台回填仍在跑）时大库中文检索必须回退旧 `patents_fts`/LIKE 路径，
+/// 绝不允许出现“新索引还没填完 → 所有中文查询 0 命中”的窗口期。
+pub(crate) fn patents_fts_bi_backfill_complete(conn: &rusqlite::Connection) -> bool {
+    let progress: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT last_rowid, done FROM patents_fts_bi_progress WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let Some((last, done)) = progress else {
+        return true;
+    };
+    if done != 0 {
+        return true;
+    }
+    let max_rowid: i64 = conn
+        .query_row("SELECT COALESCE(MAX(rowid), 0) FROM patents", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(0);
+    max_rowid <= 0 || last >= max_rowid
+}
+
+#[cfg(test)]
+pub(crate) fn backfill_patents_fts_bi_all(
+    conn: &rusqlite::Connection,
+) -> Result<usize, rusqlite::Error> {
+    let mut total = 0usize;
+    loop {
+        let (n, _) = backfill_patents_fts_bi_batch(conn, 500)?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok(total)
+}
+
+/// 查询是否包含 CJK 字符（决定走 unicode61 旧索引还是 v28 单双字新索引）。
+pub(crate) fn query_has_cjk(q: &str) -> bool {
+    q.chars().any(is_cjk_char)
 }
 
 /// 是否为 CJK 表意/假名/谚文字符（索引与查询两侧切分的字符域判据，单一出处）。

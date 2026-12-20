@@ -33,6 +33,7 @@ pub struct StaticAssets;
 /// 并异步回收超限残余 WAL（绝不在端口绑定前同步阻塞启动）
 pub fn spawn_folder_auto_sync_loop(db: Arc<crate::db::Database>) {
     db.spawn_background_wal_cleanup_if_needed();
+    db.spawn_background_patents_fts_bi_backfill();
     crate::routes::spawn_folder_auto_sync_loop(db.clone());
     crate::routes::spawn_remote_auto_sync_loop(db);
 }

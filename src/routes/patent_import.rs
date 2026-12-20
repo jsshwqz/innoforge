@@ -33,6 +33,14 @@ const MAX_WALK_RAW_FILES: usize = MAX_SYNC_FILES * 4; // 同词干最多存在 .
 const MAX_WALK_DEPTH: usize = 6;
 const MAX_ZIP_ENTRIES: usize = 100;
 const MAX_ZIP_TOTAL_UNCOMPRESSED: u64 = 100 * 1024 * 1024; // 100 MB 防压缩炸弹
+/// XLSX 单行最大列索引（零基；即最多 1025 列）。旧实现对 `r="ZZZZ...2"` 无上限，
+/// `while row_cells.len() <= col_idx` 会直接按声明列号分配数十 GB 内存 OOM。
+const MAX_XLSX_COL_INDEX: usize = 1024;
+/// JSONL 单行上限 4 MiB（专利著录字段如长摘要/权利要求也远小于此）。
+const MAX_JSONL_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// JSONL 流累计解压/读取字节上限（2 GiB）：防 gzip 高压缩比炸弹把单个 `.jsonl.gz` 展开成
+/// 无限字节流拖死同步线程；合法压缩包（≤250 MB 压缩）远低于此上限。
+const MAX_JSONL_DECOMPRESSED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const STREAM_BATCH_ROWS: usize = 500;
 pub(crate) const MIN_FREE_DISK_MB: u64 = 1024; // 低于 1 GB 自动暂停同步保护硬盘
 
@@ -499,11 +507,40 @@ fn extract_xml_tag_texts(xml: &str, tag_name: &str) -> String {
     out
 }
 
-fn parse_cell_col_index(cell_header: &str) -> Option<usize> {
-    let r_pos = cell_header
-        .find("r=\"")
-        .or_else(|| cell_header.find("r='"))?;
-    let after = cell_header.get(r_pos + 3..)?;
+/// 读取单个 ZIP/XML 条目并强制解压后字节上限。
+///
+/// 必须先落到 `Vec<u8>` 再做 UTF-8 解码：旧实现对 `read_to_string` 使用 `let _ =`
+/// 吞掉错误，截断或非 UTF-8 的 `sharedStrings.xml` 会被当成空字符串静默导入。
+fn read_zip_entry_limited<R: Read>(
+    reader: R,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    reader
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("读取{label}失败: {e}"))?;
+    if bytes.len() > max_bytes {
+        return Err(format!("{label}解压后超过 {max_bytes} 字节安全上限"));
+    }
+    Ok(bytes)
+}
+
+/// 解析 XLSX 单元格 `r="A1"` 引用中的零基列号。
+///
+/// 返回语义：
+/// - `Ok(None)`：单元格没有 `r` 属性，调用方可按顺序游标补位；
+/// - `Ok(Some(idx))`：合法列号；
+/// - `Err(_)`：存在 `r` 属性但引用非法或列号越界，调用方必须跳过该单元格，
+///   且不能用错误结果推进 `cursor_col`。
+fn parse_cell_col_index(cell_header: &str) -> Result<Option<usize>, String> {
+    let Some(r_pos) = cell_header.find("r=\"").or_else(|| cell_header.find("r='")) else {
+        return Ok(None);
+    };
+    let after = cell_header
+        .get(r_pos + 3..)
+        .ok_or_else(|| "单元格 r 属性格式非法".to_string())?;
     let mut col: usize = 0;
     let mut has_alpha = false;
     for ch in after.chars() {
@@ -511,17 +548,21 @@ fn parse_cell_col_index(cell_header: &str) -> Option<usize> {
             has_alpha = true;
             let upper = ch.to_ascii_uppercase() as usize;
             col = col
-                .checked_mul(26)?
-                .checked_add(upper - ('A' as usize) + 1)?;
+                .checked_mul(26)
+                .and_then(|c| c.checked_add(upper - ('A' as usize) + 1))
+                .ok_or_else(|| "单元格列号溢出".to_string())?;
         } else {
             break;
         }
     }
-    if has_alpha && col > 0 {
-        Some(col - 1)
-    } else {
-        None
+    if !has_alpha || col == 0 {
+        return Err("单元格缺少合法列字母".to_string());
     }
+    let idx = col - 1;
+    if idx > MAX_XLSX_COL_INDEX {
+        return Err(format!("单元格列号超过上限 {MAX_XLSX_COL_INDEX}"));
+    }
+    Ok(Some(idx))
 }
 
 /// 解析 XLSX 首张工作表为保留精确列索引的二维字符串矩阵（空单元格绝不导致列错位）。
@@ -530,9 +571,10 @@ fn parse_xlsx_rows(data: &[u8]) -> Result<Vec<Vec<String>>, String> {
         zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("非有效 XLSX 文件: {e}"))?;
 
     let mut shared_strings: Vec<String> = Vec::new();
-    if let Ok(mut ss_file) = archive.by_name("xl/sharedStrings.xml") {
-        let mut xml = String::new();
-        let _ = ss_file.read_to_string(&mut xml);
+    if let Ok(ss_file) = archive.by_name("xl/sharedStrings.xml") {
+        let bytes = read_zip_entry_limited(ss_file, MAX_TABLE_BYTES, "XLSX sharedStrings.xml")?;
+        let xml = String::from_utf8(bytes)
+            .map_err(|e| format!("sharedStrings.xml 不是合法 UTF-8: {e}"))?;
         for si in xml.split("<si").skip(1) {
             let Some(first) = si.chars().next() else {
                 continue;
@@ -565,13 +607,12 @@ fn parse_xlsx_rows(data: &[u8]) -> Result<Vec<Vec<String>>, String> {
         return Err("XLSX 中未找到工作表（xl/worksheets/sheet*.xml）".into());
     };
 
-    let mut xml = String::new();
-    let mut sheet_file = archive
+    let sheet_file = archive
         .by_name(&first_sheet)
         .map_err(|e| format!("读取工作表失败: {e}"))?;
-    sheet_file
-        .read_to_string(&mut xml)
-        .map_err(|e| format!("解码工作表 XML 失败: {e}"))?;
+    let sheet_bytes = read_zip_entry_limited(sheet_file, MAX_TABLE_BYTES, "XLSX 工作表 XML")?;
+    let xml =
+        String::from_utf8(sheet_bytes).map_err(|e| format!("工作表 XML 不是合法 UTF-8: {e}"))?;
 
     let mut matrix: Vec<Vec<String>> = Vec::new();
     for row_chunk in xml.split("<row").skip(1) {
@@ -597,7 +638,16 @@ fn parse_xlsx_rows(data: &[u8]) -> Result<Vec<Vec<String>>, String> {
             let cell_slice = cell_chunk.get(..cell_end).unwrap_or(cell_chunk);
             let tag_close = cell_slice.find('>').unwrap_or(0);
             let header = cell_slice.get(..tag_close).unwrap_or("");
-            let col_idx = parse_cell_col_index(header).unwrap_or(cursor_col);
+            // 无 r 属性时按当前顺序游标补位；r 存在但非法/越界时跳过该单元格，
+            // 绝不回退成 cursor_col 后把错误列号继续向后传播。
+            let col_idx = match parse_cell_col_index(header) {
+                Ok(Some(idx)) => idx,
+                Ok(None) => cursor_col,
+                Err(_) => continue,
+            };
+            if col_idx > MAX_XLSX_COL_INDEX {
+                continue;
+            }
             cursor_col = col_idx + 1;
 
             // 自闭合空单元格 <c r="B2"/>
@@ -1354,23 +1404,19 @@ fn parse_zip_archive_bytes(
         if kind == SyncFileKind::Archive {
             continue;
         }
-        if entry.size() > MAX_TABLE_BYTES as u64 {
-            continue;
-        }
-        total_uncompressed = total_uncompressed.saturating_add(entry.size());
-        if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED {
-            break;
-        }
+        // 即使 ZIP 头声明的 entry.size() 很小或伪造为 0，也不能在读取前跳过计量。
+        // 先按实际从解压流读到的字节（上限 MAX_TABLE_BYTES+1）累计，再决定是否丢弃单条目。
         let mut buf = Vec::new();
-        if entry
+        let read_ok = entry
             .by_ref()
             .take((MAX_TABLE_BYTES as u64) + 1)
             .read_to_end(&mut buf)
-            .is_err()
-        {
-            continue;
+            .is_ok();
+        total_uncompressed = total_uncompressed.saturating_add(buf.len() as u64);
+        if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED {
+            break;
         }
-        if buf.len() > MAX_TABLE_BYTES || buf.is_empty() {
+        if !read_ok || buf.len() > MAX_TABLE_BYTES || buf.is_empty() {
             continue;
         }
         processed_entries += 1;
@@ -1682,13 +1728,20 @@ fn walk_syncable_files_with_cap(
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if path.is_dir() {
+        // #325：使用不跟随符号链接的 file_type()，符号链接目录/文件一律跳过，防止逃出同步根目录读取系统任意文件
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
             if depth < MAX_WALK_DEPTH && !should_skip_sync_dir(name) {
                 subdirs.push(path);
             }
             continue;
         }
-        if !path.is_file() {
+        if !ft.is_file() {
             continue;
         }
         // 跳过 Excel 临时锁文件、隐藏文件与下载中未完结临时分卷（.part/.tmp/.crdownload/.z01 等）
@@ -1798,6 +1851,7 @@ fn list_syncable_files_recursive(dir: &Path) -> Result<Vec<SyncFileEntry>, Strin
     list_syncable_files_recursive_dedup(dir).map(|(files, _)| files)
 }
 
+#[derive(Debug)]
 pub(crate) struct StreamFileSyncOutcome {
     pub(crate) imported: usize,
     pub(crate) filtered_out: usize,
@@ -1810,9 +1864,89 @@ pub(crate) struct StreamFileSyncOutcome {
 /// 通用逐行 JSONL 流式写入器（本地 `.jsonl` / `.jsonl.gz` 与远端 WebDAV / HTTP 流共享同一低内存引擎）。
 /// 单文件复用同一个 [`crate::db::rag::BulkPatentWriter`] 长连接（每 500 行提交一次微事务并刷新进度，
 /// 避免每 500 行反复建连/执行 `PRAGMA journal_mode=WAL`/频繁 `TRUNCATE` 导致的吞吐暴跌与锁竞争）。
+/// 有界逐行读取：单行超过 `limit_bytes` 时立即返回 `InvalidData`，避免 `lines()` 被
+/// 无换行的超大行或截断 .gz 拖入无限增长/静默吞错。返回内容已去掉行尾 `\n`/`\r\n`。
+fn read_bounded_jsonl_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Option<String>> {
+    buf.clear();
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        let (take, consume) = match avail.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos, pos + 1),
+            None => (avail.len(), avail.len()),
+        };
+        if buf.len().saturating_add(take) > MAX_JSONL_LINE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("单行超过 {} MiB 上限", MAX_JSONL_LINE_BYTES / (1024 * 1024)),
+            ));
+        }
+        // `avail` 是字节切片（BufRead::fill_buf），按字节下标取前缀构造性安全；
+        // 用 `.get(..take)` 表达，避免被 #73 裸切片静态防线误计为 &str 字节切片。
+        let Some(chunk) = avail.get(..take) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "JSONL 行读取越界",
+            ));
+        };
+        buf.extend_from_slice(chunk);
+        reader.consume(consume);
+        if consume > take {
+            break;
+        }
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
+}
+
+/// 解压/读取累计字节上限包装器（#325 gzip 炸弹防护）：累计字节超过 `limit` 时返回
+/// `InvalidData` 错误并中止，而不是像 `Read::take()` 那样把超限部分静默截断成正常 EOF。
+struct ByteCappedReader<R> {
+    inner: R,
+    read_bytes: u64,
+    limit: u64,
+}
+
+impl<R: Read> ByteCappedReader<R> {
+    fn new(inner: R, limit: u64) -> Self {
+        Self {
+            inner,
+            read_bytes: 0,
+            limit,
+        }
+    }
+}
+
+impl<R: Read> Read for ByteCappedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read_bytes = self.read_bytes.saturating_add(n as u64);
+        if self.read_bytes > self.limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "解压/读取累计字节超过 {} MiB 安全上限，已中止（疑似压缩炸弹或异常超大文件）",
+                    self.limit / (1024 * 1024)
+                ),
+            ));
+        }
+        Ok(n)
+    }
+}
+
 pub(crate) fn sync_stream_jsonl_reader<R: BufRead>(
     db: &crate::db::Database,
-    reader: R,
+    mut reader: R,
     options: &PatentTableImportOptions,
     cancel: &AtomicBool,
     mut on_batch: impl FnMut(usize, usize, usize, &[String]),
@@ -1835,7 +1969,8 @@ pub(crate) fn sync_stream_jsonl_reader<R: BufRead>(
     let mut batch_filtered = 0usize;
     let mut batches_since_disk_check = 0usize;
 
-    for line_res in reader.lines() {
+    let mut line_buf: Vec<u8> = Vec::new();
+    loop {
         if cancel.load(Ordering::Relaxed) {
             writer.finish();
             return Ok(StreamFileSyncOutcome {
@@ -1847,9 +1982,18 @@ pub(crate) fn sync_stream_jsonl_reader<R: BufRead>(
                 disk_low_mb: None,
             });
         }
-        let line = match line_res {
-            Ok(l) => l,
-            Err(_) => continue,
+        // #325：读取/解压错误（含 .gz 截断、非法 CRC）必须显式失败并上抛，绝不 `continue`
+        // 静默跳过导致“半截数据当成同步成功写入 manifest”。
+        let line = match read_bounded_jsonl_line(&mut reader, &mut line_buf) {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err(e) => {
+                writer.finish();
+                return Err(format!(
+                    "读取 JSONL 流失败（文件被截断/损坏，或单行超过 {} MiB 上限）: {e}",
+                    MAX_JSONL_LINE_BYTES / (1024 * 1024)
+                ));
+            }
         };
         let trimmed = line.trim().trim_start_matches('\u{feff}');
         if trimmed.is_empty() {
@@ -1954,6 +2098,26 @@ pub(crate) fn sync_stream_jsonl_file(
     cancel: &AtomicBool,
     on_batch: impl FnMut(usize, usize, usize, &[String]),
 ) -> Result<StreamFileSyncOutcome, String> {
+    sync_stream_jsonl_file_with_limit(
+        db,
+        path,
+        options,
+        cancel,
+        MAX_JSONL_DECOMPRESSED_BYTES,
+        on_batch,
+    )
+}
+
+/// 带累计解压/读取字节上限的 JSONL 流式入库实现（`.jsonl.gz` 经 `GzDecoder` 解压后同样受限，
+/// 超限返回 Err 而非把截断数据当成功写入 manifest）。`max_stream_bytes` 参数化以便单测用小上限验证。
+pub(crate) fn sync_stream_jsonl_file_with_limit(
+    db: &crate::db::Database,
+    path: &Path,
+    options: &PatentTableImportOptions,
+    cancel: &AtomicBool,
+    max_stream_bytes: u64,
+    on_batch: impl FnMut(usize, usize, usize, &[String]),
+) -> Result<StreamFileSyncOutcome, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("打开文件失败: {e}"))?;
     let lower = path
         .file_name()
@@ -1962,10 +2126,12 @@ pub(crate) fn sync_stream_jsonl_file(
         .to_ascii_lowercase();
     if lower.ends_with(".jsonl.gz") {
         let decoder = flate2::read::GzDecoder::new(file);
-        let reader = BufReader::with_capacity(128 * 1024, decoder);
+        let reader =
+            BufReader::with_capacity(128 * 1024, ByteCappedReader::new(decoder, max_stream_bytes));
         sync_stream_jsonl_reader(db, reader, options, cancel, on_batch)
     } else {
-        let reader = BufReader::with_capacity(128 * 1024, file);
+        let reader =
+            BufReader::with_capacity(128 * 1024, ByteCappedReader::new(file, max_stream_bytes));
         sync_stream_jsonl_reader(db, reader, options, cancel, on_batch)
     }
 }
@@ -1991,6 +2157,15 @@ fn execute_folder_sync_worker(
         .filter(|f| f.3 == SyncFileKind::Archive)
         .count();
     let initial_free_mb = free_disk_mb_for_db(&db);
+    // manifest 去重键必须使用 canonical 目录而不是用户输入的原始 WSL/相对路径，
+    // 否则 `\\wsl.localhost\...`、`/mnt/d/...`、`D:\...` 与尾部斜杠会被当成不同目录，
+    // 甚至在路径映射来回切换时形成重复扫描/同步循环。
+    let manifest_root = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+    let manifest_root_key = manifest_root
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
 
     if update_global_job {
         update_sync_snapshot(|snap| {
@@ -2063,7 +2238,8 @@ fn execute_folder_sync_worker(
             });
         }
 
-        let manifest_key = format!("{}|{}|{}", name, ipc_prefix, lightweight);
+        // #325：manifest key 必须带同步目录，否则切换目录后同名文件会被误判「未变更」跳过
+        let manifest_key = format!("{manifest_root_key}|{name}|{ipc_prefix}|{lightweight}");
         if !force && manifest.get(&manifest_key).is_some_and(|old| old == sig) {
             skipped_unchanged_files += 1;
             details.push(FileSyncResult {
@@ -2492,7 +2668,8 @@ fn count_pending_sync_files(
     files
         .iter()
         .filter(|(name, _, sig, _)| {
-            let key = format!("{}|{}|{}", name, ipc_prefix, lightweight);
+            let folder_key = dir.to_string_lossy();
+            let key = format!("{}|{}|{}|{}", folder_key, name, ipc_prefix, lightweight);
             !manifest.get(&key).is_some_and(|old| old == sig)
         })
         .count()
@@ -2557,6 +2734,12 @@ pub fn spawn_folder_auto_sync_loop(db: Arc<crate::db::Database>) {
                     let should_run = tokio::task::spawn_blocking(move || {
                         let (dir, resolved) = resolve_local_folder_path(&folder_probe);
                         if !dir.is_dir() {
+                            return None;
+                        }
+                        if let Err(reason) =
+                            validate_sync_root_dir(&dir, db_probe.main_db_file_path().as_deref())
+                        {
+                            tracing::warn!("自动同步目录未通过安全校验，已跳过: {reason}");
                             return None;
                         }
                         if let Some(free_mb) = free_disk_mb_for_db(&db_probe) {
@@ -2775,16 +2958,42 @@ pub async fn api_get_patent_sync_folder(State(s): State<AppState>) -> Json<Value
         resolved_path,
         free_disk_mb,
         collector_status,
+        validation_error,
     ) = tokio::task::spawn_blocking(move || {
         let free_mb = db_path_for_disk.as_deref().and_then(free_disk_mb_for_path);
-        let (exists, detected, deduped, t, d, a, mapped, collector) =
-            scan_folder_summary_cached(&folder_for_scan);
+        let mut validation_error: Option<String> = None;
+        if !folder_for_scan.trim().is_empty() {
+            let (resolved_dir, _) = resolve_local_folder_path(&folder_for_scan);
+            if resolved_dir.is_dir() {
+                if let Err(reason) =
+                    validate_sync_root_dir(&resolved_dir, db_path_for_disk.as_deref())
+                {
+                    validation_error = Some(reason);
+                }
+            }
+        }
+        // 受保护目录不得做文件枚举/缓存，GET 只返回校验错误。
+        let (exists, detected, deduped, t, d, a, mapped, collector) = if validation_error.is_some()
+        {
+            (false, 0, 0, 0, 0, 0, None, None)
+        } else {
+            scan_folder_summary_cached(&folder_for_scan)
+        };
         (
-            exists, detected, deduped, t, d, a, mapped, free_mb, collector,
+            exists,
+            detected,
+            deduped,
+            t,
+            d,
+            a,
+            mapped,
+            free_mb,
+            collector,
+            validation_error,
         )
     })
     .await
-    .unwrap_or((false, 0, 0, 0, 0, 0, None, None, None));
+    .unwrap_or((false, 0, 0, 0, 0, 0, None, None, None, None));
 
     Json(json!({
         "status": "ok",
@@ -2801,6 +3010,7 @@ pub async fn api_get_patent_sync_folder(State(s): State<AppState>) -> Json<Value
         "archive_files": archive_files,
         "free_disk_mb": free_disk_mb,
         "collector_status": collector_status,
+        "validation_error": validation_error,
         "last_at": last_at,
         "last_summary": last_summary,
         "job": current_sync_snapshot()
@@ -2827,6 +3037,80 @@ pub async fn api_cancel_patent_sync() -> Json<Value> {
         "cancelling": snap.state == "running",
         "job": snap
     }))
+}
+
+/// 校验本地同步根目录：拒绝磁盘根目录、系统关键目录、数据库/应用数据目录及其上级、SSH 密钥目录。
+/// 返回 canonicalize 后的真实路径（后续 walk 以此为根，结合符号链接跳过防逃逸）。
+fn validate_sync_root_dir(dir: &Path, db_file_path: Option<&Path>) -> Result<PathBuf, String> {
+    let canon = std::fs::canonicalize(dir).map_err(|e| format!("无法解析同步目录真实路径: {e}"))?;
+    if canon.parent().is_none() {
+        return Err("为保证系统安全，禁止将磁盘根目录设为同步目录".into());
+    }
+    #[cfg(unix)]
+    {
+        const FORBIDDEN: &[&str] = &[
+            "/etc",
+            "/proc",
+            "/sys",
+            "/dev",
+            "/boot",
+            "/bin",
+            "/sbin",
+            "/usr",
+            "/var",
+            "/lib",
+            "/lib64",
+            "/run",
+            "/root",
+            "/System",
+            "/private/etc",
+            "/private/var",
+            "/Library",
+        ];
+        for prefix in FORBIDDEN {
+            let p = Path::new(prefix);
+            if canon == p || canon.starts_with(p) {
+                return Err(format!(
+                    "为保证系统与数据库安全，禁止同步系统敏感目录: {}",
+                    canon.display()
+                ));
+            }
+        }
+    }
+    // 数据库/应用数据目录：既不能是数据目录本身，也不能是其上级（否则会递归扫描 .db/-wal 等敏感文件）。
+    // 除默认 `./data` 外，必须覆盖当前连接真实使用的 DB 路径（用户可能通过环境变量/自定义启动目录改库位置）。
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut protected_roots: Vec<PathBuf> = Vec::new();
+    let default_data_dir = cwd.join("data");
+    protected_roots.push(std::fs::canonicalize(&default_data_dir).unwrap_or(default_data_dir));
+    if let Some(db_file) = db_file_path {
+        if let Ok(db_file_canon) = std::fs::canonicalize(db_file) {
+            if let Some(db_dir) = db_file_canon.parent() {
+                protected_roots.push(db_dir.to_path_buf());
+            }
+        } else if let Some(db_dir) = db_file.parent() {
+            protected_roots.push(db_dir.to_path_buf());
+        }
+    }
+    protected_roots.sort();
+    protected_roots.dedup();
+    for protected in protected_roots {
+        if canon == protected || canon.starts_with(&protected) || protected.starts_with(&canon) {
+            return Err(format!(
+                "为保证数据库文件安全，禁止同步应用数据目录、数据库目录或其上级目录: {}",
+                canon.display()
+            ));
+        }
+    }
+    if canon.components().any(|c| {
+        matches!(
+            c.as_os_str().to_str(),
+            Some(".ssh") | Some(".gnupg") | Some(".aws") | Some(".kube")
+        )
+    }) {
+        return Err("为保证密钥安全，禁止同步包含 .ssh/.gnupg 等敏感凭据的目录".into());
+    }
+    Ok(canon)
 }
 
 /// POST `/api/patents/sync-folder` — 保存并递归增量同步本地/私人网盘同步目录中的专利表格、PDF/OFD/DOCX 与 ZIP 压缩包
@@ -2877,6 +3161,15 @@ pub async fn api_sync_patent_folder(
             "message": detail
         }));
     }
+    let dir = match validate_sync_root_dir(&dir, s.db.main_db_file_path().as_deref()) {
+        Ok(d) => d,
+        Err(msg) => {
+            return Json(json!({
+                "status": "error",
+                "message": msg
+            }));
+        }
+    };
 
     let lw_flag = if req.lightweight { "1" } else { "0" };
     let mut settings_to_save: Vec<(&str, String)> = vec![
@@ -3006,27 +3299,66 @@ pub async fn api_sync_patent_folder(
     let lightweight = req.lightweight;
     let force = req.force;
     let resolved_for_resp = resolved_path.clone();
-    let cancel_flag = Arc::new(AtomicBool::new(false));
+    // #325：同步模式（async_mode=false）也必须纳入全局 sync_manager 互斥 + 可见任务快照，
+    // 旧代码每次都新建独立 cancel_flag 且从不写 state，导致可与后台任务并发写同一 DB 且 /progress 永远 idle。
+    let cancel_flag = {
+        let mut guard = sync_manager().lock().unwrap_or_else(|e| e.into_inner());
+        if guard.snapshot.state == "running" {
+            return Json(json!({
+                "status": "ok",
+                "already_running": true,
+                "job": guard.snapshot.clone()
+            }));
+        }
+        let new_cancel = Arc::new(AtomicBool::new(false));
+        guard.cancel_flag = new_cancel.clone();
+        guard.snapshot = FolderSyncJobSnapshot {
+            state: "running".to_string(),
+            folder_path: folder_trimmed.clone(),
+            resolved_path: resolved_path.clone(),
+            free_disk_mb: free_disk_mb_for_db(&s.db),
+            ..Default::default()
+        };
+        new_cancel
+    };
+    let folder_for_worker = folder_trimmed.clone();
 
     let sync_res = tokio::task::spawn_blocking(move || {
         execute_folder_sync_worker(
             db,
             dir,
-            folder_trimmed,
+            folder_for_worker,
             resolved_for_resp,
             ipc_prefix,
             lightweight,
             force,
             cancel_flag,
-            false,
+            true,
         )
     })
     .await;
 
     match sync_res {
         Ok(Ok(val)) => Json(val),
-        Ok(Err(msg)) => Json(json!({ "status": "error", "message": msg })),
-        Err(e) => Json(json!({ "status": "error", "message": format!("同步任务异常: {e}") })),
+        Ok(Err(msg)) => {
+            update_sync_snapshot(|snap| {
+                snap.state = "error".to_string();
+                snap.current_file.clear();
+                snap.errors.push(msg.clone());
+                snap.summary = format!("同步失败: {msg}");
+            });
+            Json(json!({ "status": "error", "message": msg }))
+        }
+        Err(e) => {
+            let msg = format!("同步任务异常: {e}");
+            update_sync_snapshot(|snap| {
+                snap.state = "error".to_string();
+                snap.current_file.clear();
+                snap.errors.push(msg.clone());
+                snap.summary = msg.clone();
+            });
+            Json(json!({ "status": "error", "message": msg }))
+        }
     }
 }
 
@@ -3103,6 +3435,64 @@ mod tests {
         assert!(p.ipc_codes.contains("H01L23/473"));
         assert_eq!(p.publication_date, "2024-02-01");
         assert_eq!(p.country, "CN");
+    }
+
+    #[test]
+    fn parse_xlsx_rows_e2e_skips_cell_with_out_of_range_column_reference() {
+        // 端到端负控：真实 XLSX 流内含 `<c r="ZZZZZZZ1"/>` 畸形超大列引用，
+        // 必须被跳过而不是按列号 append 到 8 亿列导致 OOM；同行合法单元格仍正确解析。
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default();
+            let shared = r#"<?xml version="1.0" encoding="UTF-8"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="4" uniqueCount="4">
+  <si><t>公开（公告）号</t></si>
+  <si><t>发明名称</t></si>
+  <si><t>CN118000999A</t></si>
+  <si><t>一种含畸形列号的固态电池结构</t></si>
+</sst>"#;
+            zip.start_file("xl/sharedStrings.xml", opts)
+                .expect("start sharedStrings");
+            zip.write_all(shared.as_bytes())
+                .expect("write sharedStrings");
+            let sheet = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="s"><v>0</v></c>
+      <c r="B1" t="s"><v>1</v></c>
+    </row>
+    <row r="2">
+      <c r="ZZZZZZZ1"/>
+      <c r="A2" t="s"><v>2</v></c>
+      <c r="B2" t="s"><v>3</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+            zip.start_file("xl/worksheets/sheet1.xml", opts)
+                .expect("start sheet1");
+            zip.write_all(sheet.as_bytes()).expect("write sheet1");
+            zip.finish().expect("finish zip");
+        }
+        let bytes = cursor.into_inner();
+        let rows = parse_xlsx_rows(&bytes).expect("畸形超大列引用应被跳过而非 OOM/报错失败");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], vec!["公开（公告）号", "发明名称"]);
+        assert_eq!(
+            rows[1].first().map(String::as_str),
+            Some("CN118000999A"),
+            "同行合法单元格不得因畸形列单元格而错位/丢失: {:?}",
+            rows[1]
+        );
+        assert_eq!(
+            rows[1].get(1).map(String::as_str),
+            Some("一种含畸形列号的固态电池结构")
+        );
+        assert!(
+            rows[1].len() <= MAX_XLSX_COL_INDEX + 1,
+            "矩阵宽度不得按 ZZZZZZ 列号扩容"
+        );
     }
 
     #[test]
@@ -3609,5 +3999,176 @@ CN118100002A,一种农业灌溉喷头,节水喷头结构,A01G25/02,某农机公�
         let refreshed = scan_folder_summary_cached(&dir_str);
         assert_eq!(refreshed.1, 2, "invalidate 后应重新扫出新增文件");
         invalidate_folder_scan_cache();
+    }
+
+    // ── #325 v0.9.96 导入/同步安全回归 ───────────────────────────────────────
+
+    #[test]
+    fn xlsx_column_index_is_capped_to_prevent_oom() {
+        assert_eq!(parse_cell_col_index(""), Ok(None));
+        assert_eq!(parse_cell_col_index(" r=\"A1\""), Ok(Some(0)));
+        assert_eq!(parse_cell_col_index(" r=\"AMJ1\""), Ok(Some(1023)));
+        assert_eq!(parse_cell_col_index(" r=\"AMK1\""), Ok(Some(1024)));
+        assert!(
+            parse_cell_col_index(" r=\"AML1\"").is_err(),
+            ">1024 列（零基）必须拒绝"
+        );
+        assert!(parse_cell_col_index(" r=\"ZZZZ1\"").is_err());
+        assert!(
+            parse_cell_col_index(" r=\"ZZZZZZZ1\"").is_err(),
+            "准出验收：<c r=\"ZZZZZZZ1\"/> 必须被拒绝而不是按列号扩容"
+        );
+        assert!(
+            parse_cell_col_index(" r=\"AAAAAAAAAAAA1\"").is_err(),
+            "溢出不能 panic"
+        );
+        assert!(parse_cell_col_index(" r=\"123\"").is_err());
+    }
+
+    #[test]
+    fn jsonl_stream_rejects_oversized_or_truncated_input() {
+        let db = Database::init(":memory:").expect("db");
+        let options = PatentTableImportOptions {
+            ipc_prefix: String::new(),
+            lightweight: true,
+            source_tag: "test".to_string(),
+        };
+        let cancel = AtomicBool::new(false);
+
+        // 单行超过 4 MiB：必须显式报错，不能无限缓冲
+        let mut huge = vec![b'a'; MAX_JSONL_LINE_BYTES + 16];
+        huge.push(b'\n');
+        let err =
+            sync_stream_jsonl_reader(&db, Cursor::new(huge), &options, &cancel, |_, _, _, _| {})
+                .expect_err("超长行必须失败");
+        assert!(err.contains("4 MiB"), "错误应说明行上限: {err}");
+
+        // 截断的 .jsonl.gz：必须显式失败，不能把半截数据当成功
+        let dir = tempfile::tempdir().expect("tempdir");
+        let gz_path = dir.path().join("truncated.jsonl.gz");
+        {
+            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            use std::io::Write as _;
+            let mut big = String::new();
+            for i in 0..2000 {
+                big.push_str(&format!(
+                    "{{\"patent_number\":\"CN99{:05}A\",\"title\":\"固态电池测试标题重复填充分行 {}\"}}\n",
+                    i, i
+                ));
+            }
+            enc.write_all(big.as_bytes()).unwrap();
+            let full = enc.finish().unwrap();
+            let cut = full.len() * 2 / 3;
+            std::fs::write(&gz_path, full.get(..cut).unwrap()).unwrap();
+        }
+        let err2 = sync_stream_jsonl_file(&db, &gz_path, &options, &cancel, |_, _, _, _| {})
+            .expect_err("截断 gz 必须返回 Err");
+        assert!(
+            err2.contains("读取 JSONL 流失败")
+                || err2.contains("gzip")
+                || err2.contains("unexpected"),
+            "截断 gz 错误信息应可诊断: {err2}"
+        );
+    }
+
+    #[test]
+    fn gzip_jsonl_stream_is_capped_against_decompression_bomb() {
+        let db = Database::init(":memory:").expect("db");
+        let options = PatentTableImportOptions {
+            ipc_prefix: String::new(),
+            lightweight: true,
+            source_tag: "test".to_string(),
+        };
+        let cancel = AtomicBool::new(false);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let gz_path = dir.path().join("bomb.jsonl.gz");
+        {
+            use std::io::Write as _;
+            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+            // 高压缩比内容：约 400 KB 可压缩到几 KB，用小上限（64 KiB）即可复现炸弹超限
+            let mut big = String::new();
+            for i in 0..4_000 {
+                big.push_str(&format!(
+                    "{{\"patent_number\":\"CN99{i:05}A\",\"title\":\"固态电池压缩炸弹测试重复标题重复标题\"}}\n"
+                ));
+            }
+            enc.write_all(big.as_bytes()).unwrap();
+            let full = enc.finish().unwrap();
+            std::fs::write(&gz_path, &full).unwrap();
+        }
+        // 正常（大上限）可以完整读入
+        let ok = sync_stream_jsonl_file(&db, &gz_path, &options, &cancel, |_, _, _, _| {});
+        assert!(ok.is_ok(), "正常上限下不应误伤合法 gz 文件");
+
+        // 小上限：解压累计超过 64 KiB 必须显式 Err，绝不能静默截断成成功
+        let db2 = Database::init(":memory:").expect("db2");
+        let err = sync_stream_jsonl_file_with_limit(
+            &db2,
+            &gz_path,
+            &options,
+            &cancel,
+            64 * 1024,
+            |_, _, _, _| {},
+        )
+        .expect_err("解压超限必须返回 Err");
+        assert!(
+            err.contains("安全上限") || err.contains("读取 JSONL 流失败"),
+            "超限错误应可诊断: {err}"
+        );
+    }
+
+    #[test]
+    fn sync_root_guard_blocks_system_and_data_dirs() {
+        #[cfg(unix)]
+        {
+            assert!(validate_sync_root_dir(Path::new("/"), None).is_err());
+            assert!(validate_sync_root_dir(Path::new("/etc"), None).is_err());
+            assert!(validate_sync_root_dir(Path::new("/usr/lib"), None).is_err());
+            assert!(validate_sync_root_dir(Path::new("data"), None).is_err());
+        }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        assert!(
+            validate_sync_root_dir(tmp.path(), None).is_ok(),
+            "普通临时目录应允许"
+        );
+
+        // 自定义 DB 路径所在目录及其上级也必须被保护。
+        let db_dir = tmp.path().join("appdata");
+        std::fs::create_dir_all(&db_dir).expect("db dir");
+        let db_file = db_dir.join("innoforge.db");
+        std::fs::write(&db_file, b"sqlite").expect("db file");
+        assert!(validate_sync_root_dir(&db_dir, Some(&db_file)).is_err());
+        assert!(validate_sync_root_dir(tmp.path(), Some(&db_file)).is_err());
+        let allowed = tmp.path().join("sync");
+        std::fs::create_dir_all(&allowed).expect("sync dir");
+        assert!(validate_sync_root_dir(&allowed, Some(&db_file)).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_walk_skips_symlink_escape() {
+        let outside = tempfile::tempdir().expect("outside");
+        let secret = outside.path().join("secret.jsonl");
+        std::fs::write(
+            &secret,
+            "{\"patent_number\":\"CN0001A\",\"title\":\"outside secret\"}\n",
+        )
+        .unwrap();
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(
+            root.path().join("inside.jsonl"),
+            "{\"patent_number\":\"CN0002A\",\"title\":\"inside\"}\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&secret, root.path().join("link.jsonl")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("linkdir")).unwrap();
+
+        let files = list_syncable_files_recursive(root.path()).expect("walk");
+        let names: Vec<String> = files.iter().map(|(rel, _, _, _)| rel.clone()).collect();
+        assert_eq!(
+            names,
+            vec!["inside.jsonl".to_string()],
+            "符号链接文件/目录必须跳过: {names:?}"
+        );
     }
 }

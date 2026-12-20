@@ -372,8 +372,12 @@ impl Database {
             return Ok(Vec::new());
         }
         self.with_read_conn(|c| {
-            let mut stmt = c.prepare("SELECT patent_id, embedding FROM patents_embedding")?;
-            let mut rows = stmt.query([])?;
+            // #324：只扫描当前 char-tfidf-v2 模型、定长 512 维（2048 字节）向量。
+            // 旧实现对全表所有模型/任意长度 blob 一律 decode，混入旧模型或损坏数据时维度错位。
+            let mut stmt = c.prepare(
+                "SELECT patent_id, embedding FROM patents_embedding WHERE model_name = 'char-tfidf-v2' AND LENGTH(embedding) = ?1",
+            )?;
+            let mut rows = stmt.query(rusqlite::params![(EMBEDDING_DIM * 4) as i64])?;
             let mut emb_buf = Vec::with_capacity(EMBEDDING_DIM);
             let prune_threshold = candidate_limit.saturating_mul(4).max(16);
             let mut results: Vec<(String, f32)> = Vec::with_capacity(prune_threshold + 1);
@@ -383,6 +387,9 @@ impl Database {
                     rusqlite::types::ValueRef::Blob(b) => b,
                     _ => continue,
                 };
+                if bytes.len() != EMBEDDING_DIM * 4 {
+                    continue;
+                }
                 decode_f32_le_into(bytes, &mut emb_buf);
                 let sim = cosine_similarity(query_embedding, &emb_buf);
                 if sim >= min_sim {
@@ -413,14 +420,19 @@ impl Database {
             return HashMap::new();
         }
         let res: anyhow::Result<HashMap<String, f32>> = self.with_read_conn(|c| {
-            let mut stmt =
-                c.prepare("SELECT embedding FROM patents_embedding WHERE patent_id = ?1")?;
+            let mut stmt = c.prepare(
+                "SELECT embedding FROM patents_embedding WHERE patent_id = ?1 AND model_name = 'char-tfidf-v2' AND LENGTH(embedding) = ?2",
+            )?;
             let mut emb_buf = Vec::with_capacity(EMBEDDING_DIM);
             let mut scores = HashMap::with_capacity(ids.len());
             for id in ids {
-                let mut rows = stmt.query(rusqlite::params![id])?;
+                let mut rows =
+                    stmt.query(rusqlite::params![id, (EMBEDDING_DIM * 4) as i64])?;
                 if let Some(row) = rows.next()? {
                     if let rusqlite::types::ValueRef::Blob(bytes) = row.get_ref(0)? {
+                        if bytes.len() != EMBEDDING_DIM * 4 {
+                            continue;
+                        }
                         decode_f32_le_into(bytes, &mut emb_buf);
                         let sim = cosine_similarity(query_embedding, &emb_buf);
                         if sim > 0.01 {
@@ -480,25 +492,27 @@ impl Database {
     /// 构造可走 `idx_patents_source_id(source, id)` 索引的精确过滤条件（杜绝 `COALESCE(source,'') NOT LIKE '%_lightweight'` 破坏索引）。
     fn build_non_lw_source_filter(
         alias: &str,
-        non_lw_sources: &[String],
+        _non_lw_sources: &[String],
         include_null: bool,
     ) -> String {
-        let mut parts = Vec::new();
-        if !non_lw_sources.is_empty() {
-            let ph = (1..=non_lw_sources.len())
-                .map(|i| format!("?{i}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            parts.push(format!("{alias}.source IN ({ph})"));
-        }
+        // #324：全部来源收敛为单个 JSON 绑定参数 `?1`（json_each 展开）。
+        // 旧实现每个 source 占一个 ?N 占位符，来源数超过 SQLite 变量上限
+        // （SQLITE_MAX_VARIABLE_NUMBER=999/32766）时整条回填/统计 SQL 直接报错。
+        let mut parts = vec![format!(
+            "{alias}.source IN (SELECT value FROM json_each(?1))"
+        )];
         if include_null {
             parts.push(format!("{alias}.source IS NULL"));
         }
-        if parts.is_empty() {
-            "1 = 0".to_string()
-        } else {
-            format!("({})", parts.join(" OR "))
-        }
+        // 始终保留 `?1` 占位符（`non_lw_sources` 为空时 `json_each('[]')` 返回空集，
+        // 该分支恒假）。否则仅剩 `source IS NULL` 时 SQL 有 0 个占位符却仍绑定 1 个参数，
+        // rusqlite 直接报 `InvalidParameterCount(1, 0)` 导致「仅有 NULL 来源专利」时
+        // `get_backfill_index_status` / 回填批查询全部崩溃。
+        format!("({})", parts.join(" OR "))
+    }
+
+    fn non_lw_sources_json(non_lw_sources: &[String]) -> String {
+        serde_json::to_string(non_lw_sources).unwrap_or_else(|_| "[]".to_string())
     }
 
     /// MB0b: 查询存量专利的向量与分块索引覆盖状态（全程走 `idx_patents_source_id` 覆盖索引，700MB+ 大库毫秒返回）
@@ -531,22 +545,21 @@ impl Database {
              INNER JOIN patents p ON p.id = pe.patent_id
              WHERE pe.model_name = 'char-tfidf-v2' AND {src_filter}"
         );
-        let embedded_v2: i64 = c.query_row(
-            &embedded_sql,
-            rusqlite::params_from_iter(non_lw_sources.iter()),
-            |row| row.get(0),
-        )?;
+        let sources_json = Self::non_lw_sources_json(&non_lw_sources);
+        let embedded_v2: i64 =
+            c.query_row(&embedded_sql, rusqlite::params![sources_json], |row| {
+                row.get(0)
+            })?;
 
         let chunked_sql = format!(
             "SELECT COUNT(DISTINCT pc.patent_id) FROM patent_chunks pc
              INNER JOIN patents p ON p.id = pc.patent_id
              WHERE {src_filter}"
         );
-        let chunked_patents: i64 = c.query_row(
-            &chunked_sql,
-            rusqlite::params_from_iter(non_lw_sources.iter()),
-            |row| row.get(0),
-        )?;
+        let chunked_patents: i64 =
+            c.query_row(&chunked_sql, rusqlite::params![sources_json], |row| {
+                row.get(0)
+            })?;
 
         let needing_sql = format!(
             "SELECT COUNT(*) FROM patents p
@@ -555,11 +568,10 @@ impl Database {
                AND (pe.patent_id IS NULL
                     OR NOT EXISTS (SELECT 1 FROM patent_chunks pc WHERE pc.patent_id = p.id))"
         );
-        let needing_work: i64 = c.query_row(
-            &needing_sql,
-            rusqlite::params_from_iter(non_lw_sources.iter()),
-            |row| row.get(0),
-        )?;
+        let needing_work: i64 =
+            c.query_row(&needing_sql, rusqlite::params![sources_json], |row| {
+                row.get(0)
+            })?;
 
         let ready_patents = (total_patents - needing_work).max(0);
         let progress_percent =
@@ -592,23 +604,18 @@ impl Database {
             } else {
                 let src_filter =
                     Self::build_non_lw_source_filter("p", &non_lw_sources, include_null);
-                let limit_idx = non_lw_sources.len() + 1;
                 let id_sql = format!(
                     "SELECT p.id FROM patents p
                      LEFT JOIN patents_embedding pe ON p.id = pe.patent_id AND pe.model_name = 'char-tfidf-v2'
                      WHERE {src_filter}
                        AND (pe.patent_id IS NULL
                             OR NOT EXISTS (SELECT 1 FROM patent_chunks pc WHERE pc.patent_id = p.id))
-                     LIMIT ?{limit_idx}"
+                     LIMIT ?2"
                 );
-                let mut params_vec: Vec<rusqlite::types::Value> = non_lw_sources
-                    .iter()
-                    .map(|s| rusqlite::types::Value::Text(s.clone()))
-                    .collect();
-                params_vec.push(rusqlite::types::Value::Integer(limit as i64));
+                let sources_json = Self::non_lw_sources_json(&non_lw_sources);
                 let mut id_stmt = c.prepare(&id_sql)?;
                 let ids: Vec<String> = id_stmt
-                    .query_map(rusqlite::params_from_iter(params_vec), |row| {
+                    .query_map(rusqlite::params![sources_json, limit as i64], |row| {
                         row.get::<_, String>(0)
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
@@ -908,5 +915,42 @@ mod tests {
         assert!(scores.get("CN990901A").copied().unwrap_or(0.0) > 0.5);
         assert!(scores.get("CN990902A").copied().unwrap_or(0.0) > 0.1);
         assert!(!scores.contains_key("CN990999A"));
+    }
+
+    #[test]
+    fn backfill_status_and_batch_handle_null_source_only_patents_without_invalid_param_count() {
+        // 负控：non_lw_sources 为空 JSON 数组 + include_null=true（source IS NULL 专利）。
+        // 旧 build_non_lw_source_filter 只生成 `source IS NULL`（0 个占位符）却仍绑定 ?1，
+        // rusqlite 报 InvalidParameterCount(1, 0)，导致仅有 NULL 来源专利的库回填直接崩溃。
+        let db = Database::init(":memory:").expect("init db");
+        db.conn()
+            .execute(
+                "INSERT INTO patents (id, patent_number, title, abstract_text, claims, source)
+                 VALUES ('pat-null-src-1', 'CN990301A', '一种无来源固态电池隔热结构',
+                         '一种气凝胶隔热装置。', '1. 一种固态电池隔热结构。', NULL)",
+                [],
+            )
+            .expect("insert NULL-source patent");
+
+        let filter = Database::build_non_lw_source_filter("p", &[], true);
+        assert!(
+            filter.contains("?1"),
+            "空来源列表也必须保留 ?1 占位符以匹配绑定参数: {filter}"
+        );
+
+        let status = db
+            .get_backfill_index_status()
+            .expect("status must not fail with InvalidParameterCount(1, 0)");
+        assert_eq!(status["total_patents"], 1);
+        assert_eq!(status["remaining"], 1);
+        assert_eq!(status["done"], false);
+
+        let step = db
+            .backfill_embeddings_and_chunks_batch(5)
+            .expect("batch must not fail with InvalidParameterCount");
+        assert_eq!(step["processed"], 1);
+        assert_eq!(step["remaining"], 0);
+        assert_eq!(step["done"], true);
+        assert_eq!(step["ready_patents"], 1);
     }
 }

@@ -180,6 +180,17 @@ impl super::Database {
                 }
                 tracing::warn!("FTS delete for patent {} failed: {}", final_id, e);
             }
+            if let Err(e) = crate::db::rag::delete_patents_fts_bi_by_id(&c, &final_id) {
+                let lower = e.to_string().to_lowercase();
+                if lower.contains("locked") || lower.contains("busy") {
+                    return Err(e.into());
+                }
+                tracing::warn!(
+                    "patents_fts_bi delete for patent {} failed: {}",
+                    final_id,
+                    e
+                );
+            }
             c.execute("INSERT OR REPLACE INTO patents (id,patent_number,title,abstract_text,description,claims,applicant,inventor,filing_date,publication_date,grant_date,ipc_codes,cpc_codes,priority_date,country,kind_code,family_id,legal_status,citations,cited_by,source,raw_json,images,pdf_url) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
                 params![final_id,p.patent_number,final_title,final_abstract,final_description,final_claims,final_applicant,final_inventor,final_filing_date,final_pub_date,final_grant_date,final_ipc,final_cpc,final_priority_date,p.country,p.kind_code,final_family_id,final_legal_status,final_citations,final_cited_by,p.source,p.raw_json,final_images,final_pdf_url])?;
             // Insert single row into FTS index (incremental, not full rebuild)
@@ -192,6 +203,28 @@ impl super::Database {
                     return Err(e.into());
                 }
                 tracing::warn!("FTS insert for patent {} failed: {}", final_id, e);
+            }
+            // v28：#324 中文单双字索引同步维护（同一 SAVEPOINT 内，主表替换后 rowid 已更新）
+            if let Err(e) = crate::db::rag::write_patents_fts_bi_by_id(
+                &c,
+                &final_id,
+                &p.patent_number,
+                &final_title,
+                &final_abstract,
+                &final_claims,
+                &final_applicant,
+                &final_inventor,
+                &final_ipc,
+            ) {
+                let lower = e.to_string().to_lowercase();
+                if lower.contains("locked") || lower.contains("busy") {
+                    return Err(e.into());
+                }
+                tracing::warn!(
+                    "patents_fts_bi insert for patent {} failed: {}",
+                    final_id,
+                    e
+                );
             }
             Ok(())
         })();
@@ -209,20 +242,62 @@ impl super::Database {
         }
     }
 
-    /// 局部更新单篇专利标题并同步更新 FTS 索引
+    /// 局部更新单篇专利标题并同步更新双 FTS 索引（#324）
+    ///
+    /// FTS5 外部内容表不支持 `UPDATE patents_fts SET ...`；且若先 UPDATE 主表，
+    /// `DELETE FROM patents_fts WHERE rowid=?` 会从已更新的主表读到新标题，导致旧标题
+    /// 的倒排项永远删不掉。正确顺序：先取旧行 → 移除旧索引 → 更新主表 → 按新值重建。
     pub fn update_patent_title(&self, id: &str, title: &str) -> Result<bool> {
         let c = self.conn();
-        let rows_affected = c.execute(
+        let old: Option<(i64, String, String, String, String, String, String)> = c
+            .query_row(
+                "SELECT rowid, COALESCE(patent_number,''), COALESCE(abstract_text,''), COALESCE(claims,''), COALESCE(applicant,''), COALESCE(inventor,''), COALESCE(ipc_codes,'') FROM patents WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((rowid, patent_number, abstract_text, claims, applicant, inventor, ipc_codes)) =
+            old
+        else {
+            return Ok(false);
+        };
+        let tx = c.unchecked_transaction()?;
+        tx.execute("DELETE FROM patents_fts WHERE rowid = ?1", params![rowid])?;
+        tx.execute(
+            "DELETE FROM patents_fts_bi WHERE rowid = ?1",
+            params![rowid],
+        )?;
+        tx.execute(
             "UPDATE patents SET title = ?1 WHERE id = ?2",
             params![title, id],
         )?;
-        if rows_affected > 0 {
-            let _ = c.execute(
-                "UPDATE patents_fts SET title = ?1 WHERE rowid = (SELECT rowid FROM patents WHERE id = ?2)",
-                params![title, id],
-            );
-        }
-        Ok(rows_affected > 0)
+        tx.execute(
+            "INSERT INTO patents_fts(rowid, patent_number, title, abstract_text, claims, applicant, inventor, ipc_codes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![rowid, patent_number, title, abstract_text, claims, applicant, inventor, ipc_codes],
+        )?;
+        crate::db::rag::write_patents_fts_bi_by_id(
+            &tx,
+            id,
+            &patent_number,
+            title,
+            &abstract_text,
+            &claims,
+            &applicant,
+            &inventor,
+            &ipc_codes,
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn get_patent(&self, id: &str) -> Result<Option<Patent>> {
@@ -659,7 +734,23 @@ impl super::Database {
     ) -> Result<(Vec<PatentSummary>, usize)> {
         const FILTERED_FTS_EXACT_THRESHOLD: usize = 5_000;
 
-        let fts_q = Self::build_fts_token_query(query, field_scope, or_mode);
+        // #324：中文查询走 v28 单双字切分索引 patents_fts_bi（避免 LIKE 全表扫），
+        // 纯拉丁/数字查询保持原 unicode61 前缀索引不变。
+        // 回填未追平 MAX(rowid) 前（升级后后台回填窗口期）必须回退旧 patents_fts 路径，
+        // 绝不允许新索引未填完就返回全站 0 命中。
+        let cjk_query = crate::db::rag::query_has_cjk(query);
+        let use_bi = cjk_query && crate::db::rag::patents_fts_bi_backfill_complete(c);
+        let (fts_table, fts_q) = if use_bi {
+            (
+                "patents_fts_bi",
+                crate::db::rag::fts_bi_query_expr(query, field_scope, or_mode),
+            )
+        } else {
+            (
+                "patents_fts",
+                Self::build_fts_token_query(query, field_scope, or_mode),
+            )
+        };
         if fts_q.is_empty() {
             return Ok((vec![], 0));
         }
@@ -667,7 +758,9 @@ impl super::Database {
         let country_val = country.unwrap_or("");
         let has_filters = !country_val.is_empty() || !date_from.is_empty() || !date_to.is_empty();
         let fts_total: usize = c
-            .prepare("SELECT COUNT(*) FROM patents_fts WHERE patents_fts MATCH ?1")?
+            .prepare(&format!(
+                "SELECT COUNT(*) FROM {fts_table} WHERE {fts_table} MATCH ?1"
+            ))?
             .query_row(params![fts_q], |r| r.get(0))
             .unwrap_or(0);
         if fts_total == 0 {
@@ -675,12 +768,10 @@ impl super::Database {
         }
 
         if !has_filters {
-            let mut stmt = c.prepare(
-                "SELECT p.id,p.patent_number,p.title,p.abstract_text,p.applicant,p.inventor,p.filing_date,p.country,f.rank
-                 FROM (SELECT rowid, rank FROM patents_fts WHERE patents_fts MATCH ?1 ORDER BY rank LIMIT ?2 OFFSET ?3) f
+            let mut stmt = c.prepare(&format!("SELECT p.id,p.patent_number,p.title,p.abstract_text,p.applicant,p.inventor,p.filing_date,p.country,f.rank
+                 FROM (SELECT rowid, rank FROM {fts_table} WHERE {fts_table} MATCH ?1 ORDER BY rank LIMIT ?2 OFFSET ?3) f
                  INNER JOIN patents p ON p.rowid = f.rowid
-                 ORDER BY f.rank",
-            )?;
+                 ORDER BY f.rank"))?;
             let rows = stmt
                 .query_map(params![fts_q, page_size as i64, offset as i64], |r| {
                     Self::map_fts_patent_summary_row(r, query, field_scope)
@@ -692,13 +783,13 @@ impl super::Database {
 
         if fts_total <= FILTERED_FTS_EXACT_THRESHOLD {
             let total: usize = c
-                .prepare(
-                    "SELECT COUNT(*) FROM patents p INNER JOIN patents_fts f ON p.rowid = f.rowid
-                     WHERE patents_fts MATCH ?1
+                .prepare(&format!(
+                    "SELECT COUNT(*) FROM patents p INNER JOIN {fts_table} f ON p.rowid = f.rowid
+                     WHERE {fts_table} MATCH ?1
                        AND (?2 = '' OR p.country = ?2)
                        AND (?3 = '' OR p.filing_date >= ?3)
-                       AND (?4 = '' OR p.filing_date <= ?4)",
-                )?
+                       AND (?4 = '' OR p.filing_date <= ?4)"
+                ))?
                 .query_row(params![fts_q, country_val, date_from, date_to], |r| {
                     r.get(0)
                 })
@@ -706,15 +797,13 @@ impl super::Database {
             if total == 0 {
                 return Ok((vec![], 0));
             }
-            let mut stmt = c.prepare(
-                "SELECT p.id,p.patent_number,p.title,p.abstract_text,p.applicant,p.inventor,p.filing_date,p.country,f.rank
-                 FROM patents p INNER JOIN patents_fts f ON p.rowid = f.rowid
-                 WHERE patents_fts MATCH ?1
+            let mut stmt = c.prepare(&format!("SELECT p.id,p.patent_number,p.title,p.abstract_text,p.applicant,p.inventor,p.filing_date,p.country,f.rank
+                 FROM patents p INNER JOIN {fts_table} f ON p.rowid = f.rowid
+                 WHERE {fts_table} MATCH ?1
                    AND (?2 = '' OR p.country = ?2)
                    AND (?3 = '' OR p.filing_date >= ?3)
                    AND (?4 = '' OR p.filing_date <= ?4)
-                 ORDER BY f.rank LIMIT ?5 OFFSET ?6",
-            )?;
+                 ORDER BY f.rank LIMIT ?5 OFFSET ?6"))?;
             let rows = stmt
                 .query_map(
                     params![
@@ -737,15 +826,15 @@ impl super::Database {
             .saturating_mul(20)
             .clamp(4_000, 12_000) as i64;
         let total: usize = c
-            .prepare(
+            .prepare(&format!(
                 "WITH top_fts AS (
-                   SELECT rowid FROM patents_fts WHERE patents_fts MATCH ?1 ORDER BY rank LIMIT ?5
+                   SELECT rowid FROM {fts_table} WHERE {fts_table} MATCH ?1 ORDER BY rank LIMIT ?5
                  )
                  SELECT COUNT(*) FROM top_fts f INNER JOIN patents p ON p.rowid = f.rowid
                  WHERE (?2 = '' OR p.country = ?2)
                    AND (?3 = '' OR p.filing_date >= ?3)
-                   AND (?4 = '' OR p.filing_date <= ?4)",
-            )?
+                   AND (?4 = '' OR p.filing_date <= ?4)"
+            ))?
             .query_row(
                 params![fts_q, country_val, date_from, date_to, candidate_cap],
                 |r| r.get(0),
@@ -754,17 +843,15 @@ impl super::Database {
         if total == 0 {
             return Ok((vec![], 0));
         }
-        let mut stmt = c.prepare(
-            "WITH top_fts AS (
-               SELECT rowid, rank FROM patents_fts WHERE patents_fts MATCH ?1 ORDER BY rank LIMIT ?5
+        let mut stmt = c.prepare(&format!("WITH top_fts AS (
+               SELECT rowid, rank FROM {fts_table} WHERE {fts_table} MATCH ?1 ORDER BY rank LIMIT ?5
              )
              SELECT p.id,p.patent_number,p.title,p.abstract_text,p.applicant,p.inventor,p.filing_date,p.country,f.rank
              FROM top_fts f INNER JOIN patents p ON p.rowid = f.rowid
              WHERE (?2 = '' OR p.country = ?2)
                AND (?3 = '' OR p.filing_date >= ?3)
                AND (?4 = '' OR p.filing_date <= ?4)
-             ORDER BY f.rank LIMIT ?6 OFFSET ?7",
-        )?;
+             ORDER BY f.rank LIMIT ?6 OFFSET ?7"))?;
         let rows = stmt
             .query_map(
                 params![
@@ -1158,31 +1245,65 @@ impl super::Database {
         page: usize,
         page_size: usize,
     ) -> Result<(Vec<PatentSummary>, usize)> {
+        if crate::db::rag::query_has_cjk(query) {
+            let complete =
+                self.with_read_conn(|c| Ok(crate::db::rag::patents_fts_bi_backfill_complete(c)))?;
+            if !complete {
+                // 升级后的回填窗口期：兼容回退旧 patents_fts；若旧索引对句中间词无命中，
+                // 再回退 LIKE 路径，杜绝「新索引尚未填完 → 全站中文检索 0 命中」。
+                let legacy = self.search_fts_with_bi_mode(query, page, page_size, false)?;
+                if legacy.1 > 0 {
+                    return Ok(legacy);
+                }
+                return self.search_like(query, None, None, None, page, page_size);
+            }
+            return self.search_fts_with_bi_mode(query, page, page_size, true);
+        }
+        self.search_fts_with_bi_mode(query, page, page_size, false)
+    }
+
+    fn search_fts_with_bi_mode(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+        use_bi: bool,
+    ) -> Result<(Vec<PatentSummary>, usize)> {
         self.with_read_conn(|c| {
             let offset = page.saturating_sub(1) * page_size;
-            let safe_query = Self::sanitize_fts_query(query);
-            if safe_query.is_empty() {
+            let (fts_table, fts_q) = if use_bi {
+                (
+                    "patents_fts_bi",
+                    crate::db::rag::fts_bi_query_expr(query, None, false),
+                )
+            } else {
+                ("patents_fts", Self::sanitize_fts_query(query))
+            };
+            if fts_q.is_empty() {
                 return Ok((vec![], 0));
             }
             let total: usize = c
-                .prepare("SELECT COUNT(*) FROM patents_fts WHERE patents_fts MATCH ?1")?
-                .query_row(params![safe_query], |r| r.get(0))
+                .prepare(&format!(
+                    "SELECT COUNT(*) FROM {fts_table} WHERE {fts_table} MATCH ?1"
+                ))?
+                .query_row(params![fts_q], |r| r.get(0))
                 .unwrap_or(0);
-            // BM25 权重：title(1) 最高, abstract(2) 次之, claims(3) 中等, applicant/inventor(4-5) 较低
-            // 列顺序: patent_number(0), title(1), abstract_text(2), claims(3), applicant(4), inventor(5), ipc_codes(6)
-            // 先在 FTS5 内排序并切片，再回表读取单页详情，避免海量命中回表扫盘。
-            let mut stmt = c.prepare(
+            // BM25 权重：patents 7 列顺序 patent_number(0), title(1), abstract_text(2),
+            // claims(3), applicant(4), inventor(5), ipc_codes(6)。权重须与列一一对应：
+            // (5.0, 10.0, 5.0, 3.0, 2.0, 2.0, 1.0) —— 旧代码误多传首位 0.0 与末位 1.0
+            //（8 个权重对 7 列）导致参数个数错误/权重错位，已修正为精确 7 列。
+            let mut stmt = c.prepare(&format!(
                 "SELECT p.id,p.patent_number,p.title,p.abstract_text,p.applicant,p.inventor,p.filing_date,p.country,f.r
                  FROM (
-                   SELECT rowid, bm25(patents_fts, 0.0, 5.0, 10.0, 5.0, 3.0, 2.0, 2.0, 1.0) AS r
-                   FROM patents_fts WHERE patents_fts MATCH ?1
+                   SELECT rowid, bm25({fts_table}, 5.0, 10.0, 5.0, 3.0, 2.0, 2.0, 1.0) AS r
+                   FROM {fts_table} WHERE {fts_table} MATCH ?1
                    ORDER BY r LIMIT ?2 OFFSET ?3
                  ) f
                  INNER JOIN patents p ON p.rowid = f.rowid
-                 ORDER BY f.r",
-            )?;
+                 ORDER BY f.r"
+            ))?;
             let rows = stmt
-                .query_map(params![safe_query, page_size as i64, offset as i64], |r| {
+                .query_map(params![fts_q, page_size as i64, offset as i64], |r| {
                     let rank: f64 = r.get::<_, f64>(8).unwrap_or(0.0);
                     let score = ((-rank).min(20.0) / 20.0 * 70.0 + 30.0).min(100.0);
                     Ok(PatentSummary {
@@ -1224,9 +1345,15 @@ impl super::Database {
         self.with_read_conn(|c| {
             let date_from_s = date_from.unwrap_or("");
             let date_to_s = date_to.unwrap_or("");
+            let cjk_query = crate::db::rag::query_has_cjk(query);
+            let bi_complete = crate::db::rag::patents_fts_bi_backfill_complete(c);
             // 大库全表扫盘保护：>= 20,000 行时，严禁触发多列 35 路 OR LIKE 全盘扫表（会导致全站卡死），
             // 直接走 FTS5 前缀/词组 OR 倒排索引 + SQL 国家/日期条件（< 20ms）。
-            if Self::patent_row_count_fast(c) >= Self::LARGE_DB_FULLSCAN_GUARD_ROWS {
+            // 例外：中文查询且 patents_fts_bi 后台回填尚未追平 MAX(rowid) 时（升级后的回填窗口期），
+            // 回退旧 LIKE 路径保证结果不因新索引未填完而丢失（回填追平后自动恢复 FTS 快路径）。
+            if Self::patent_row_count_fast(c) >= Self::LARGE_DB_FULLSCAN_GUARD_ROWS
+                && (!cjk_query || bi_complete)
+            {
                 return Self::search_fts_with_filters_on_conn(
                     c,
                     query,
@@ -1243,10 +1370,36 @@ impl super::Database {
 
         // 多词查询切 token：优先尊重用户空格，无空格中文长句自动提取核心技术词，均走 OR 语义。
         let extracted_words = crate::search::relevance::extract_query_words(query);
-        let tokens: Vec<&str> = if !extracted_words.is_empty() {
-            extracted_words.iter().map(|s| s.as_str()).collect()
+        let base_tokens: Vec<String> = if !extracted_words.is_empty() {
+            extracted_words
         } else {
-            query.split_whitespace().filter(|s| !s.is_empty()).collect()
+            query
+                .split_whitespace()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect()
+        };
+        // 回填窗口期的中文降级：旧 LIKE 对 3 字及以上 CJK 长词只做整词 `%...%`，
+        // 句中间词（如「固态电池」）仍会 0 命中；此时按 2 字滑窗 bigram OR 展开，
+        // 保证升级后回填完成前检索不出现全站 0 命中（追平后自动恢复 bi 索引快路径）。
+        let tokens: Vec<String> = if cjk_query && !bi_complete {
+            let mut expanded: Vec<String> = Vec::new();
+            for t in &base_tokens {
+                let chars: Vec<char> = t.chars().collect();
+                if crate::db::rag::query_has_cjk(t) && chars.len() > 2 {
+                    for w in chars.windows(2) {
+                        let bg: String = w.iter().collect();
+                        if !expanded.contains(&bg) {
+                            expanded.push(bg);
+                        }
+                    }
+                } else if !expanded.contains(t) {
+                    expanded.push(t.clone());
+                }
+            }
+            expanded
+        } else {
+            base_tokens
         };
         if tokens.is_empty() {
             return Ok((vec![], 0));
@@ -1560,7 +1713,7 @@ impl super::Database {
                 }
                 let mut stmt = c.prepare(
                     "SELECT p.id, p.patent_number, p.title, p.abstract_text, p.applicant, p.filing_date, p.country, p.ipc_codes
-                     FROM (SELECT rowid FROM patents_fts WHERE patents_fts MATCH ?1 LIMIT 300) f
+                     FROM (SELECT rowid FROM patents_fts WHERE patents_fts MATCH ?1 ORDER BY rowid DESC LIMIT 300) f
                      INNER JOIN patents p ON p.rowid = f.rowid
                      ORDER BY p.filing_date DESC",
                 )?;

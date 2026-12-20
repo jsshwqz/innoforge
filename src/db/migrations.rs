@@ -562,6 +562,32 @@ pub(crate) fn run(conn: &Connection, current_version: i32, target_version: i32) 
         tracing::info!("Database migrated to version 27 (patents_source_id_covering_index)");
     }
 
+    if current_version < 28 && target_version >= 28 {
+        // v0.9.96 #324：patents_fts_bi 中文单双字切分索引（v0.9.94 的 296k 行 747MB 实测中
+        // unicode61 对整段中文不切词 → 中文查询回退 LIKE 扫全表）。迁移只建空表 + 进度行
+        // （毫秒级，不阻塞启动）；存量数据由 Database::init 后的后台线程按 rowid 分批回填
+        // （见 rag::backfill_patents_fts_bi_batch），新写入/更新同步维护双索引。
+        // content='' + contentless_delete=1：只存倒排索引不存正文副本，避免把 claims 的
+        // 单双字切分文本（约 5 倍体积）再存一遍导致 4.2GB 大库翻倍膨胀；SQLite ≥3.43
+        // 支持 contentless 表普通 DELETE（rusqlite 0.31 bundled ≥3.45）。
+        run_migration_tx(
+            conn,
+            28,
+            "CREATE VIRTUAL TABLE IF NOT EXISTS patents_fts_bi USING fts5(
+                patent_number, title, abstract_text, claims, applicant, inventor, ipc_codes,
+                content='', contentless_delete=1, tokenize='unicode61'
+             );
+             CREATE TABLE IF NOT EXISTS patents_fts_bi_progress (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                last_rowid INTEGER NOT NULL DEFAULT 0,
+                done INTEGER NOT NULL DEFAULT 0
+             );
+             INSERT OR IGNORE INTO patents_fts_bi_progress(id, last_rowid, done)
+             VALUES (1, 0, CASE WHEN EXISTS(SELECT 1 FROM patents) THEN 0 ELSE 1 END);",
+        )?;
+        tracing::info!("Database migrated to version 28 (patents_fts_bi_chinese_bigram_index)");
+    }
+
     if current_version > 0 && current_version < target_version {
         tracing::info!(
             "Database migrated from version {} to {}",

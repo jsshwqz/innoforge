@@ -57,7 +57,7 @@ impl Database {
     }
 
     /// Current schema version. Increment when adding migrations.
-    pub const SCHEMA_VERSION: i32 = 27;
+    pub const SCHEMA_VERSION: i32 = 28;
 
     pub fn init(path: &str) -> Result<Self> {
         let conn = match Self::try_open_valid(path) {
@@ -176,6 +176,72 @@ impl Database {
                         e
                     );
                 }
+            }
+        });
+    }
+
+    /// 启动后后台回填 `patents_fts_bi`（v28 新增中文单双字索引）：按 rowid 增量分批，
+    /// 绝不阻塞端口绑定；进度持久化，重启可续跑，追平后每轮仅一次空查询即退出。
+    ///
+    /// 大库保护（#324 复核）：
+    /// - 专用连接配置 `temp_store=FILE` + `mmap_size=0`，避免排序/临时表挤占内存峰值；
+    /// - `SQLITE_BUSY`/`SQLITE_LOCKED` 指数退避重试而不是直接退出（主进程同时在写入时可持续续跑）；
+    /// - 批量写库期间（`is_bulk_write_active()`）主动让路，避免与百万级导入抢写锁。
+    pub fn spawn_background_patents_fts_bi_backfill(self: &std::sync::Arc<Self>) {
+        let Some(db_path) = self.db_path.clone() else {
+            return;
+        };
+        let db_handle = std::sync::Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let conn = match Connection::open(&db_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!("patents_fts_bi 回填打开连接失败: {}", e);
+                    return;
+                }
+            };
+            let _ = conn.execute_batch(
+                "PRAGMA busy_timeout=10000; PRAGMA synchronous=NORMAL; PRAGMA temp_store=FILE; PRAGMA mmap_size=0;",
+            );
+            let mut total = 0usize;
+            let mut busy_backoff_ms: u64 = 200;
+            loop {
+                // 批量导入/写库进行中主动避让，稍后重试（不是退出）
+                if db_handle.is_bulk_write_active() {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    continue;
+                }
+                match crate::db::rag::backfill_patents_fts_bi_batch(&conn, 500) {
+                    Ok((0, _)) => break,
+                    Ok((n, last)) => {
+                        total += n;
+                        busy_backoff_ms = 200;
+                        if total.is_multiple_of(50_000) {
+                            tracing::info!(
+                                "patents_fts_bi 后台回填进行中: {} 行 (last_rowid={})",
+                                total,
+                                last
+                            );
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(e) if is_sqlite_busy_error(&e) => {
+                        tracing::debug!(
+                            "patents_fts_bi 回填遇 SQLITE_BUSY，{}ms 后退避重试: {}",
+                            busy_backoff_ms,
+                            e
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(busy_backoff_ms));
+                        busy_backoff_ms = (busy_backoff_ms * 2).min(5_000);
+                    }
+                    Err(e) => {
+                        tracing::warn!("patents_fts_bi 后台回填中断（重启可续跑）: {}", e);
+                        return;
+                    }
+                }
+            }
+            if total > 0 {
+                tracing::info!("patents_fts_bi 后台回填完成: 共 {} 行", total);
             }
         });
     }
@@ -320,6 +386,18 @@ impl Database {
         )?;
         Ok((ver, size))
     }
+}
+
+/// SQLite 忙/锁冲突判定（后台回填遇到主库写入争锁时退避重试，不当作致命错误退出）。
+pub(crate) fn is_sqlite_busy_error(e: &rusqlite::Error) -> bool {
+    matches!(
+        e,
+        rusqlite::Error::SqliteFailure(err, _)
+            if matches!(
+                err.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
 }
 
 #[cfg(test)]
