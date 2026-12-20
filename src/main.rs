@@ -3,8 +3,11 @@
 //! Axum Web 服务器入口，注册所有路由并启动 HTTP 服务。
 //! Axum web server entry point, registers all routes and starts HTTP service.
 //!
-//! 默认监听 `0.0.0.0:3000`（可通过 `INNOFORGE_PORT` 覆盖），自动打开浏览器。
-//! Listens on `0.0.0.0:3000` by default (override via `INNOFORGE_PORT`), auto-opens browser.
+//! 默认监听 `127.0.0.1:3000`（回环；`INNOFORGE_PORT` 改端口，
+//! `INNOFORGE_BIND_HOST` / `HOST` 改绑定地址，非回环时自动启用访问令牌），自动打开浏览器。
+//! Listens on `127.0.0.1:3000` by default (loopback; `INNOFORGE_PORT` overrides
+//! the port, `INNOFORGE_BIND_HOST` / `HOST` the bind address, and a non-loopback
+//! bind auto-enables an access token), auto-opens browser.
 //!
 //! ## 双入口架构 / Dual-entry Architecture
 //!
