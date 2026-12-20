@@ -56,6 +56,31 @@ pub fn bocha_query_for(query: &SearchQuery) -> String {
     }
 }
 
+pub(crate) fn is_safe_http_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    if rest.is_empty() || rest.starts_with('/') || rest.starts_with('@') {
+        return false;
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | '\\'))
+    {
+        return false;
+    }
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = rest.get(..host_end).unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    !host.is_empty()
+}
+
 pub fn parse_bocha_response(body: &str) -> Result<Vec<BochaWebHit>, String> {
     let parsed: Value =
         serde_json::from_str(body).map_err(|e| format!("博查 JSON 解析失败: {e}"))?;
@@ -92,7 +117,7 @@ pub fn parse_bocha_response(body: &str) -> Result<Vec<BochaWebHit>, String> {
             .unwrap_or("")
             .trim()
             .to_string();
-        if title.is_empty() || url.is_empty() {
+        if title.is_empty() || !is_safe_http_url(&url) {
             continue;
         }
         let summary = item
@@ -170,6 +195,15 @@ impl BochaSearchProvider {
         Ok(Self { api_key, client })
     }
 
+    fn redact_key(&self, text: &str) -> String {
+        let key = self.api_key.trim();
+        if key.is_empty() {
+            text.to_string()
+        } else {
+            text.replace(key, "***")
+        }
+    }
+
     pub async fn web_search(
         &self,
         query: &SearchQuery,
@@ -193,16 +227,25 @@ impl BochaSearchProvider {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| (FailKind::Network, report_excerpt(&e.to_string())))?;
+            .map_err(|e| {
+                (
+                    FailKind::Network,
+                    report_excerpt(&self.redact_key(&e.to_string())),
+                )
+            })?;
 
         let status = resp.status().as_u16();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| (FailKind::Network, report_excerpt(&e.to_string())))?;
+        let body = resp.text().await.map_err(|e| {
+            (
+                FailKind::Network,
+                report_excerpt(&self.redact_key(&e.to_string())),
+            )
+        })?;
 
         match status {
-            200..=299 => parse_bocha_response(&body).map_err(|msg| (FailKind::Parse, msg)),
+            200..=299 => {
+                parse_bocha_response(&body).map_err(|msg| (FailKind::Parse, self.redact_key(&msg)))
+            }
             401 | 403 => Err((
                 FailKind::Auth,
                 format!("博查 API Key 鉴权失败 (HTTP {status})"),
@@ -213,7 +256,10 @@ impl BochaSearchProvider {
             )),
             other => Err((
                 FailKind::Network,
-                format!("博查上游返回 HTTP {other}: {}", report_excerpt(&body)),
+                format!(
+                    "博查上游返回 HTTP {other}: {}",
+                    report_excerpt(&self.redact_key(&body))
+                ),
             )),
         }
     }
@@ -265,5 +311,34 @@ mod tests {
         let raw = r#"{"code": 401, "msg": "Invalid API Key"}"#;
         let err = parse_bocha_response(raw).expect_err("should fail on code 401");
         assert!(err.contains("401"));
+    }
+
+    #[test]
+    fn parse_bocha_response_filters_unsafe_urls() {
+        let raw = r#"{
+            "code": 200,
+            "data": {
+                "webPages": {
+                    "value": [
+                        { "name": "evil js", "url": "javascript:alert(1)", "snippet": "bad" },
+                        { "name": "evil data", "url": "data:text/html,<script>", "snippet": "bad" },
+                        { "name": "good", "url": "https://example.cn/ok", "snippet": "ok" }
+                    ]
+                }
+            }
+        }"#;
+        let hits = parse_bocha_response(raw).expect("parse bocha ok");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://example.cn/ok");
+    }
+
+    #[test]
+    fn redact_key_masks_secret_in_error_text() {
+        let provider =
+            BochaSearchProvider::new("sk-secret-test-key-123".to_string()).expect("provider");
+        let redacted =
+            provider.redact_key("upstream rejected token sk-secret-test-key-123 in payload");
+        assert!(!redacted.contains("sk-secret-test-key-123"));
+        assert!(redacted.contains("***"));
     }
 }

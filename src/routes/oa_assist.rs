@@ -868,24 +868,47 @@ pub async fn api_ai_oa_adversarial(
     State(s): State<AppState>,
     Json(req): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let my_patent = req["my_patent"].as_str().unwrap_or("");
-    let claims = req["claims"].as_str().unwrap_or("");
+    let my_patent_raw = req["my_patent"].as_str().unwrap_or("").trim();
+    let claims_raw = req["claims"].as_str().unwrap_or("");
     let oa_text = req["oa_text"].as_str().unwrap_or("");
     let refs = req["refs"].as_str().unwrap_or("");
     let rounds = req["rounds"].as_u64().unwrap_or(5) as usize;
     let focus = req["focus"].as_str().unwrap_or("创造性");
     let goal_threshold = req["goal_threshold"].as_f64().unwrap_or(0.85) as f32;
 
-    if my_patent.is_empty() || oa_text.is_empty() {
+    if my_patent_raw.is_empty() || oa_text.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "缺少专利文本或OA文本 / Missing patent or OA text" })),
         );
     }
 
+    let mut my_patent = my_patent_raw.to_string();
+    let mut claims = claims_raw.to_string();
+    if looks_like_patent_number(my_patent_raw) {
+        let db = s.db.clone();
+        let pn = my_patent_raw.to_string();
+        if let Ok(Ok(found)) =
+            tokio::task::spawn_blocking(move || db.get_patents_by_numbers(&[pn])).await
+        {
+            if let Some(p) = found.into_iter().next() {
+                let full_text = format!(
+                    "{}\n\n{}\n\n{}\n\n{}",
+                    p.title, p.abstract_text, p.claims, p.description
+                );
+                if !full_text.trim().is_empty() {
+                    my_patent = full_text;
+                }
+                if claims.trim().is_empty() && !p.claims.trim().is_empty() {
+                    claims = p.claims;
+                }
+            }
+        }
+    }
+
     let params = crate::ai::AdversarialParams {
-        my_patent: my_patent.to_string(),
-        claims: claims.to_string(),
+        my_patent,
+        claims,
         oa_text: oa_text.to_string(),
         refs: refs.to_string(),
         rounds,
@@ -917,6 +940,28 @@ pub async fn api_ai_oa_adversarial(
     )
 }
 
+fn looks_like_patent_number(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 40 || trimmed.contains('\n') {
+        return false;
+    }
+    let compact: String = trimmed
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '_' | '/' | '.'))
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if compact.len() < 7 || compact.len() > 24 {
+        return false;
+    }
+    const PREFIXES: &[&str] = &["CN", "US", "EP", "WO", "JP", "KR", "TW", "DE", "GB", "FR"];
+    PREFIXES.iter().any(|pref| {
+        compact.strip_prefix(pref).is_some_and(|rest| {
+            let digits = rest.chars().filter(|c| c.is_ascii_digit()).count();
+            digits >= 5 && rest.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+    })
+}
+
 /// Batch 5: 专利附图多模态看图联动与标号视觉核对
 /// POST /api/ai/vision-figure-check
 /// 接收 { patent_id?, image_base64_urls?, spec_text? } -> 返回 FigureAnalysisResult JSON
@@ -928,7 +973,17 @@ pub async fn api_ai_vision_figure_check(
     let mut spec_text = req["spec_text"].as_str().unwrap_or("").trim().to_string();
 
     if spec_text.is_empty() && !patent_id.is_empty() {
-        if let Ok(Some(p)) = s.db.get_patent(patent_id) {
+        let db = s.db.clone();
+        let pid = patent_id.to_string();
+        if let Ok(Some(p)) = tokio::task::spawn_blocking(move || match db.get_patent(&pid) {
+            Ok(Some(found)) => Some(found),
+            _ => db
+                .get_patents_by_numbers(&[pid])
+                .ok()
+                .and_then(|mut list| list.pop()),
+        })
+        .await
+        {
             spec_text = format!(
                 "{}\n\n{}\n\n{}\n\n{}",
                 p.title, p.abstract_text, p.claims, p.description
@@ -1124,5 +1179,18 @@ mod oa_matrix_route_tests {
             "应命中本申请说明书段落锚点 [0018]: {}",
             body
         );
+    }
+
+    #[test]
+    fn looks_like_patent_number_distinguishes_numbers_from_prose() {
+        assert!(looks_like_patent_number("CN99990010U"));
+        assert!(looks_like_patent_number("US 20240012345 A1"));
+        assert!(looks_like_patent_number("WO2023/123456A1"));
+        assert!(looks_like_patent_number("CN-118200456-A"));
+        assert!(!looks_like_patent_number(
+            "一种双通道液冷定子结构，包括壳体"
+        ));
+        assert!(!looks_like_patent_number("CN123"));
+        assert!(!looks_like_patent_number("CN99990010U\n第二行正文"));
     }
 }

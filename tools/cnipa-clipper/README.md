@@ -12,7 +12,7 @@
    - **Chrome**：地址栏访问 `chrome://extensions`
    - **Edge**：地址栏访问 `edge://extensions`
    - 开启右上角 **「开发人员模式 / Developer mode」**，点击 **「加载已解压的扩展程序 / Load unpacked」**，选中解压后的目录（包含 `manifest.json` 的目录）。
-3. 点击浏览器右上角扩展图标，确认 **本机服务地址**（默认 `http://127.0.0.1:3001`，若本机运行在 `3000` 请改对应端口）；如服务端开启了 `INNOFORGE_ACCESS_TOKEN`，填入对应 Token 并点 **「测试连接」**。
+3. 点击浏览器右上角扩展图标，确认 **本机服务地址**（默认 `http://127.0.0.1:3000`，若本机运行在其它端口请修改对应端口）；如服务端开启了 `INNOFORGE_ACCESS_TOKEN`，填入对应 Token 并点 **「测试连接」**。
 
 ## 日常使用
 

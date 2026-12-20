@@ -589,6 +589,83 @@ fn normalize_ipc_json(val: Option<&Value>) -> String {
     }
 }
 
+/// Strict image URL validator for stored/rendered patent drawings (#326).
+/// Allows only HTTP(S) URLs without quotes/angle-brackets/whitespace/control chars,
+/// or base64-encoded bitmap data URIs (`png`/`jpeg`/`jpg`/`webp`/`gif`).
+/// Explicitly rejects `data:image/svg+xml` and attribute-escape payloads.
+pub(crate) fn is_safe_image_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '\\'))
+    {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix("data:image/") {
+        let lower = rest.to_ascii_lowercase();
+        let b64 = if let Some(v) = lower.strip_prefix("png;base64,") {
+            Some(v)
+        } else if let Some(v) = lower.strip_prefix("jpeg;base64,") {
+            Some(v)
+        } else if let Some(v) = lower.strip_prefix("jpg;base64,") {
+            Some(v)
+        } else if let Some(v) = lower.strip_prefix("webp;base64,") {
+            Some(v)
+        } else {
+            lower.strip_prefix("gif;base64,")
+        };
+        let Some(payload) = b64 else {
+            return false;
+        };
+        return !payload.is_empty()
+            && payload
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+    }
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        return reqwest::Url::parse(trimmed)
+            .map(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+            .unwrap_or(false);
+    }
+    false
+}
+
+/// Filter a JSON array string of image URLs so only safe entries remain (#326).
+pub(crate) fn sanitize_image_urls_json(raw: &str) -> String {
+    const MAX_IMAGES: usize = 50;
+    const MAX_IMAGE_STR_LEN: usize = 2_000_000;
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "[]".to_string();
+    }
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(trimmed)
+    else {
+        return "[]".to_string();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        let Some(s) = item.as_str() else {
+            continue;
+        };
+        let s = s.trim();
+        if s.len() > MAX_IMAGE_STR_LEN || !is_safe_image_url(s) {
+            continue;
+        }
+        if seen.insert(s.to_string()) {
+            out.push(s.to_string());
+        }
+        if out.len() >= MAX_IMAGES {
+            break;
+        }
+    }
+    serde_json::to_string(&out).unwrap_or_else(|_| "[]".to_string())
+}
+
 fn normalize_clipped_images(raw: Option<&[String]>) -> String {
     const MAX_IMAGES: usize = 20;
     const MAX_IMAGE_STR_LEN: usize = 500_000;
@@ -600,13 +677,7 @@ fn normalize_clipped_images(raw: Option<&[String]>) -> String {
     let mut seen = HashSet::new();
     for entry in items {
         let trimmed = entry.trim();
-        if trimmed.is_empty() || trimmed.len() > MAX_IMAGE_STR_LEN {
-            continue;
-        }
-        let valid_scheme = trimmed.starts_with("https://")
-            || trimmed.starts_with("http://")
-            || trimmed.starts_with("data:image/");
-        if !valid_scheme {
+        if trimmed.is_empty() || trimmed.len() > MAX_IMAGE_STR_LEN || !is_safe_image_url(trimmed) {
             continue;
         }
         if seen.insert(trimmed.to_string()) {
@@ -810,7 +881,27 @@ pub async fn api_clip_patents(
     }
 }
 
-fn build_clipper_zip_bytes() -> anyhow::Result<Vec<u8>> {
+fn resolve_clipper_default_origin(headers: &axum::http::HeaderMap) -> Option<String> {
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)?;
+    if host.is_empty()
+        || host.len() > 255
+        || host
+            .chars()
+            .any(|c| !c.is_ascii_alphanumeric() && !matches!(c, '.' | ':' | '-' | '[' | ']'))
+    {
+        return None;
+    }
+    let origin = format!("http://{host}");
+    reqwest::Url::parse(&origin)
+        .ok()
+        .filter(|u| u.host_str().is_some())
+        .map(|u| u.origin().ascii_serialization())
+}
+
+fn build_clipper_zip_bytes(default_origin: Option<&str>) -> anyhow::Result<Vec<u8>> {
     let mut paths: Vec<String> = CnipaClipperAssets::iter().map(|p| p.to_string()).collect();
     paths.sort();
 
@@ -828,6 +919,19 @@ fn build_clipper_zip_bytes() -> anyhow::Result<Vec<u8>> {
         };
         let archive_path = format!("cnipa-clipper/{}", rel_path.trim_start_matches('/'));
         zip.start_file(archive_path, options)?;
+        let should_rewrite = matches!(
+            rel_path.as_str(),
+            "background.js" | "content.js" | "popup.js" | "popup.html" | "README.md"
+        );
+        if should_rewrite {
+            if let Some(origin) = default_origin {
+                if let Ok(text) = std::str::from_utf8(file.data.as_ref()) {
+                    let rewritten = text.replace("http://127.0.0.1:3000", origin);
+                    zip.write_all(rewritten.as_bytes())?;
+                    continue;
+                }
+            }
+        }
         zip.write_all(file.data.as_ref())?;
     }
 
@@ -836,8 +940,9 @@ fn build_clipper_zip_bytes() -> anyhow::Result<Vec<u8>> {
 }
 
 /// `GET /api/patents/cnipa-clipper.zip` — 实时打包下载 Chrome/Edge 伴侣收录扩展
-pub async fn api_download_cnipa_clipper_zip() -> Response<Body> {
-    match build_clipper_zip_bytes() {
+pub async fn api_download_cnipa_clipper_zip(headers: axum::http::HeaderMap) -> Response<Body> {
+    let default_origin = resolve_clipper_default_origin(&headers);
+    match build_clipper_zip_bytes(default_origin.as_deref()) {
         Ok(bytes) => Response::builder()
             .status(StatusCode::OK)
             .header("Content-Type", "application/zip")
@@ -921,7 +1026,12 @@ mod tests {
 
     #[tokio::test]
     async fn download_cnipa_clipper_zip_contains_valid_mv3_manifest() {
-        let resp = api_download_cnipa_clipper_zip().await;
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::HOST,
+            axum::http::HeaderValue::from_static("192.168.1.8:3921"),
+        );
+        let resp = api_download_cnipa_clipper_zip(headers).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let content_type = resp
             .headers()
@@ -966,6 +1076,30 @@ mod tests {
             .expect("read manifest");
         let manifest_json: Value = serde_json::from_str(&manifest_raw).expect("manifest json");
         assert_eq!(manifest_json["manifest_version"], 3);
+
+        let mut bg_raw = String::new();
+        archive
+            .by_name("cnipa-clipper/background.js")
+            .expect("background entry")
+            .read_to_string(&mut bg_raw)
+            .expect("read background.js");
+        assert!(bg_raw.contains("http://192.168.1.8:3921"));
+        assert!(!bg_raw.contains("http://127.0.0.1:3001"));
+    }
+
+    #[test]
+    fn image_url_sanitizer_blocks_svg_and_attribute_escape() {
+        assert!(is_safe_image_url("https://example.com/fig1.png"));
+        assert!(is_safe_image_url("data:image/png;base64,iVBORw0KGgo="));
+        assert!(is_safe_image_url("data:image/jpeg;base64,/9j/4AAQ="));
+        assert!(!is_safe_image_url("data:image/svg+xml;base64,PHN2Zz4="));
+        assert!(!is_safe_image_url(
+            "data:image/png;base64,AA\"onclick=alert(1)"
+        ));
+        assert!(!is_safe_image_url(
+            "https://example.com/a.png\"onerror=alert(1)"
+        ));
+        assert!(!is_safe_image_url("javascript:alert(1)"));
     }
 
     #[tokio::test]

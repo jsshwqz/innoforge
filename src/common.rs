@@ -65,7 +65,19 @@ fn parse_cors_origin(origin: &str) -> Option<HeaderValue> {
     let uri = origin.parse::<axum::http::Uri>().ok()?;
     let scheme = uri.scheme_str()?;
     let authority = uri.authority()?;
-    if !matches!(scheme, "http" | "https")
+    let valid_scheme = match scheme {
+        "http" | "https" => true,
+        "chrome-extension" => {
+            let host = authority.host();
+            host.len() == 32 && host.bytes().all(|b| (b'a'..=b'p').contains(&b))
+        }
+        "moz-extension" => {
+            let host = authority.host();
+            !host.is_empty() && host.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        }
+        _ => false,
+    };
+    if !valid_scheme
         || authority.as_str().contains('@')
         || uri.path() != "/"
         || uri.query().is_some()
@@ -1446,5 +1458,27 @@ mod static_asset_cache_tests {
         assert_eq!(authed_patent.status().as_u16(), 200);
 
         handle.abort();
+    }
+
+    #[test]
+    fn parse_cors_origin_accepts_valid_extension_origins_and_rejects_malformed() {
+        let valid_chrome = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+        assert!(parse_cors_origin(valid_chrome).is_some());
+        let valid_moz = "moz-extension://12345678-1234-abcd-ef01-23456789abcd";
+        assert!(parse_cors_origin(valid_moz).is_some());
+
+        // 非法扩展 ID、路径/查询串/用户信息或非扩展协议必须拦截
+        assert!(parse_cors_origin("chrome-extension://short").is_none());
+        assert!(parse_cors_origin("chrome-extension://ABCDEFGHijklmnopabcdefghijklmnop").is_none());
+        assert!(
+            parse_cors_origin("chrome-extension://abcdefghijklmnopabcdefghijklmnop/path").is_none()
+        );
+        assert!(
+            parse_cors_origin("chrome-extension://abcdefghijklmnopabcdefghijklmnop?x=1").is_none()
+        );
+        assert!(
+            parse_cors_origin("chrome-extension://user@abcdefghijklmnopabcdefghijklmnop").is_none()
+        );
+        assert!(parse_cors_origin("moz-extension://invalid_chars!").is_none());
     }
 }

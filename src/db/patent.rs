@@ -345,6 +345,36 @@ impl super::Database {
         })
     }
 
+    /// 批量按 ID 查询公开日映射（避免 CSV 导出 N+1 查询，供 `#328` 使用）。
+    pub fn get_publication_dates_for_ids(
+        &self,
+        ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>> {
+        let mut map = std::collections::HashMap::new();
+        if ids.is_empty() {
+            return Ok(map);
+        }
+        self.with_read_conn(|c| {
+            const CHUNK_SIZE: usize = 500;
+            for chunk in ids.chunks(CHUNK_SIZE) {
+                let placeholders = vec!["?"; chunk.len()].join(",");
+                let sql = format!(
+                    "SELECT id, COALESCE(publication_date, '') FROM patents WHERE id IN ({placeholders})"
+                );
+                let mut stmt = c.prepare(&sql)?;
+                let params: Vec<&str> = chunk.iter().map(|id| id.as_str()).collect();
+                let rows =
+                    stmt.query_map(rusqlite::params_from_iter(params.iter().copied()), |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })?;
+                for row in rows.flatten() {
+                    map.insert(row.0, row.1);
+                }
+            }
+            Ok(map)
+        })
+    }
+
     /// 批量按专利号/DOI 查询记录（避免 N+1 逐条查库，直接命中 `idx_patents_norm_pn` 表达式索引，杜绝 `LOWER(patent_number)` 全表扫描）
     pub fn get_patents_by_numbers(&self, numbers: &[String]) -> Result<Vec<Patent>> {
         let normalized: Vec<String> = numbers

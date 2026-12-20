@@ -297,9 +297,12 @@
                        .replace(/on\w+="[^"]*"/gi, '').replace(/on\w+='[^']*'/gi, '');
         }};
     }
-    // Allow inline event handlers in sanitized HTML (needed for dynamically generated UI buttons)
-    if (typeof DOMPurify !== 'undefined' && DOMPurify.setConfig) {
-        DOMPurify.setConfig({ADD_ATTR: ['onclick', 'onkeydown', 'onchange', 'oninput']});
+    // Unified text extractor for getMyPatent() / getOA() / getRefs() entries (string or { content }) (#328)
+    function extractText(val) {
+        if (!val) return '';
+        if (typeof val === 'string') return val;
+        if (typeof val.content === 'string') return val.content;
+        return '';
     }
 
     // ── OA Type Label Helpers ──
@@ -1089,11 +1092,13 @@
     async function showOaPanel() {
         var patent = getMyPatent();
         var oa = getOA();
-        if (!patent || !patent.content || patent.content.length < 50) {
+        var patentText = extractText(patent);
+        var oaText = extractText(oa);
+        if (!patentText || patentText.length < 50) {
             alert(t('oar.alertPatent') || '请先上传或粘贴专利');
             return;
         }
-        if (!oa || !oa.content || oa.content.length < 50) {
+        if (!oaText || oaText.length < 50) {
             alert(t('oar.alertOA') || '请先输入 OA 文本');
             return;
         }
@@ -1117,8 +1122,8 @@
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    my_patent: patent.content,
-                    oa_text: oa.content,
+                    my_patent: extractText(patent),
+                    oa_text: extractText(oa),
                     refs: refsText
                 })
             });
@@ -1149,8 +1154,8 @@
             html += '<div style="display:flex;justify-content:space-between;align-items:center;background:#161b22;padding:8px 12px;border-bottom:1px solid #30363d;">';
             html += '<span style="font-size:13px;color:#8b949e;">多角色会诊</span>';
             html += '<div>';
-            html += '<button onclick="oaPanelCopy()" style="background:#238636;color:#fff;border:none;border-radius:4px;padding:4px 10px;cursor:pointer;font-size:12px;margin-right:6px;">📋 复制全文</button>';
-            html += '<button onclick="oaPanelExport()" style="background:#1f6feb;color:#fff;border:none;border-radius:4px;padding:4px 10px;cursor:pointer;font-size:12px;">📥 导出辩论记录</button>';
+            html += '<button type="button" data-oar-panel-action="copy" style="background:#238636;color:#fff;border:none;border-radius:4px;padding:4px 10px;cursor:pointer;font-size:12px;margin-right:6px;">📋 复制全文</button>';
+            html += '<button type="button" data-oar-panel-action="export" style="background:#1f6feb;color:#fff;border:none;border-radius:4px;padding:4px 10px;cursor:pointer;font-size:12px;">📥 导出辩论记录</button>';
             html += '</div>';
             html += '</div>';
             // 旧版本警告
@@ -1160,7 +1165,7 @@
             // Tab bar
             html += '<div style="display:flex;background:#161b22;border-bottom:1px solid #30363d;">';
             for (var i = 0; i < tabs.length; i++) {
-                html += '<button onclick="switchOaPanelTab(' + i + ')" id="oa-panel-tab-' + i + '" style="flex:1;padding:10px;background:none;border:none;color:#8b949e;cursor:pointer;font-size:13px;border-bottom:2px solid ' + (i===0 ? tabs[i].color : 'transparent') + ';"' + (i===0 ? ' class="active"' : '') + '>' + tabs[i].label + '</button>';
+                html += '<button type="button" data-oar-panel-tab="' + i + '" id="oa-panel-tab-' + i + '" style="flex:1;padding:10px;background:none;border:none;color:#8b949e;cursor:pointer;font-size:13px;border-bottom:2px solid ' + (i===0 ? tabs[i].color : 'transparent') + ';"' + (i===0 ? ' class="active"' : '') + '>' + tabs[i].label + '</button>';
             }
             html += '</div>';
             // Tab content
@@ -1186,6 +1191,19 @@
             }
             html += '</div>';
             container.innerHTML = DOMPurify.sanitize(html);
+            container.querySelectorAll('[data-oar-panel-action]').forEach(function(b) {
+                b.addEventListener('click', function() {
+                    var act = b.getAttribute('data-oar-panel-action');
+                    if (act === 'copy') oaPanelCopy();
+                    else if (act === 'export') oaPanelExport();
+                });
+            });
+            container.querySelectorAll('[data-oar-panel-tab]').forEach(function(b) {
+                b.addEventListener('click', function() {
+                    var idx = parseInt(b.getAttribute('data-oar-panel-tab'), 10);
+                    if (!isNaN(idx)) switchOaPanelTab(idx);
+                });
+            });
             container.style.display = '';
 
             // Store tabs data for switching and export
@@ -1256,8 +1274,8 @@
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    my_patent: patent ? patent.content : '',
-                    oa_text: oa ? oa.content : '',
+                    my_patent: extractText(patent),
+                    oa_text: extractText(oa),
                     response_text: responseText
                 })
             });
@@ -1280,7 +1298,8 @@
     // P2-T3: 对方视角防御分析
     async function defenseAnalysis() {
         var patent = getMyPatent();
-        if (!patent || !patent.content || patent.content.length < 50) {
+        var patentText = extractText(patent);
+        if (!patentText || patentText.length < 50) {
             alert('请先上传或粘贴专利');
             return;
         }
@@ -1292,7 +1311,7 @@
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    my_patent: patent.content,
+                    my_patent: extractText(patent),
                     claims: ''
                 })
             });
@@ -1682,7 +1701,7 @@
         var div = document.createElement('div');
         div.id = 'claim-simulator-panel';
         div.style.cssText = 'margin-top:20px;padding:16px;border:1px solid #30363d;border-radius:8px;background:#0d1117;';
-        var originalClaims = patent ? (patent.content || '') : '';
+        var originalClaims = extractText(patent);
         var html = '<h3 style="color:#58a6ff;">🔧 ' + escapeHtml(t('oa.claimSim.title') || '权利要求修改模拟器') + '</h3>';
         html += '<div style="display:flex;gap:16px;margin:12px 0;flex-wrap:wrap;">';
         html += '<div style="flex:1;min-width:400px;"><label style="color:#8b949e;font-size:13px;">' + escapeHtml(t('oa.claimSim.original') || '原始权利要求') + '</label>';
@@ -1699,15 +1718,17 @@
         }
         html += '<input type="hidden" id="claim-sim-refs">';
         html += '<input type="hidden" id="claim-sim-oa">';
-        html += '<button onclick="runClaimSimulation()" id="btn-claim-sim-run" style="background:#238636;color:#fff;border:none;border-radius:8px;padding:10px 24px;cursor:pointer;font-size:14px;font-weight:600;margin-top:8px;">' + escapeHtml(t('oa.claimSim.simulate') || '模拟审查') + '</button>';
+        html += '<button type="button" id="btn-claim-sim-run" style="background:#238636;color:#fff;border:none;border-radius:8px;padding:10px 24px;cursor:pointer;font-size:14px;font-weight:600;margin-top:8px;">' + escapeHtml(t('oa.claimSim.simulate') || '模拟审查') + '</button>';
         html += '<div id="claim-sim-result" style="margin-top:12px;"></div>';
-        div.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ['onclick'] });
+        div.innerHTML = DOMPurify.sanitize(html);
+        var simRunBtn = div.querySelector('#btn-claim-sim-run');
+        if (simRunBtn) simRunBtn.addEventListener('click', runClaimSimulation);
         var origEl = div.querySelector('#claim-sim-original');
         if (origEl) origEl.value = originalClaims.substring(0, 5000);
         var refsEl = div.querySelector('#claim-sim-refs');
         if (refsEl) refsEl.value = refsText;
         var oaEl = div.querySelector('#claim-sim-oa');
-        if (oaEl) oaEl.value = oa ? (oa.content || '') : '';
+        if (oaEl) oaEl.value = extractText(oa);
         result.appendChild(div);
     }
 
@@ -1931,7 +1952,8 @@
 
     async function autoFetchRefs() {
         var oa = getOA();
-        if (!oa || !oa.content || oa.content.length < 50) {
+        var oaText = extractText(oa);
+        if (!oaText || oaText.length < 50) {
             alert(t('oar.alertOA') || '请先输入 OA 文本');
             return;
         }
@@ -1945,7 +1967,7 @@
             var resp = await fetch('/api/ai/oa-fetch-refs', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ oa_text: oa.content })
+                body: JSON.stringify({ oa_text: oaText })
             });
             var data = await resp.json();
 
@@ -2078,27 +2100,50 @@
     function buildToolbar(options) {
         var html = '<div class="result-toolbar">';
         if (options.copy) {
-            html += '<button onclick="copyResultText()" title="' + t('oar.copy') + '">' + t('oar.copy') + '</button>';
+            html += '<button type="button" data-oar-tb="copy" title="' + escapeHtml(t('oar.copy')) + '">' + escapeHtml(t('oar.copy')) + '</button>';
         }
         if (options.export) {
-            html += '<button onclick="exportResultMarkdown()" title="' + t('oar.export') + '">' + t('oar.export') + '</button>';
-            html += '<button onclick="exportResultDocx()" title="导出为 Word (.docx) 专业报告">📄 导出 Word</button>';
+            html += '<button type="button" data-oar-tb="export-md" title="' + escapeHtml(t('oar.export')) + '">' + escapeHtml(t('oar.export')) + '</button>';
+            html += '<button type="button" data-oar-tb="export-docx" title="导出为 Word (.docx) 专业报告">📄 导出 Word</button>';
         }
         if (options.showDiscussion) {
-            html += '<button onclick="startDiscussion()">' + t('oar.discussBtn') + '</button>';
+            html += '<button type="button" data-oar-tb="discuss">' + escapeHtml(t('oar.discussBtn')) + '</button>';
         }
         if (options.amend) {
-            html += '<button onclick="showAmendmentEditor(getContentForAmend())">' + t('oar.amendBtn') + '</button>';
+            html += '<button type="button" data-oar-tb="amend">' + escapeHtml(t('oar.amendBtn')) + '</button>';
         }
         html += '</div>';
         return html;
+    }
+
+    function bindOarResultHandlers(root) {
+        if (!root) return;
+        root.querySelectorAll('[data-oar-tb]').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+                var act = btn.getAttribute('data-oar-tb');
+                if (act === 'copy') copyResultText();
+                else if (act === 'export-md') exportResultMarkdown();
+                else if (act === 'export-docx') exportResultDocx();
+                else if (act === 'discuss') startDiscussion();
+                else if (act === 'amend') showAmendmentEditor(getContentForAmend());
+            });
+        });
+        root.querySelectorAll('a[data-ref-num]').forEach(function(a) {
+            a.addEventListener('click', function(e) {
+                e.preventDefault();
+                var num = parseInt(a.getAttribute('data-ref-num'), 10);
+                if (!isNaN(num)) scrollToRef(num);
+            });
+        });
     }
 
     function showResult(html, options) {
         options = options || { copy: true, export: true };
         var finalHtml = options.noAnchors ? html : enableAnchorJumps(html);
         var toolbar = buildToolbar(options);
-        document.getElementById('result').innerHTML = '<div class="result-box">' + toolbar + '<div class="result-content">' + finalHtml + '</div></div>';
+        var resEl = document.getElementById('result');
+        resEl.innerHTML = DOMPurify.sanitize('<div class="result-box">' + toolbar + '<div class="result-content">' + finalHtml + '</div></div>');
+        bindOarResultHandlers(resEl);
         clearLoading();
         if (typeof saveOaWorkspaceSnapshot === 'function') saveOaWorkspaceSnapshot();
     }
@@ -2622,7 +2667,7 @@
             html += '<div style="background:' + sectionColor + '15;padding:8px 12px;border-bottom:1px solid ' + sectionColor + '44;border-radius:8px 8px 0 0;display:flex;justify-content:space-between;align-items:center;">';
             html += '<span style="color:' + sectionColor + ';font-weight:600;font-size:14px;">' + (i + 1) + '. ' + s.label + '</span>';
             if (isResponse) {
-                html += '<button onclick="exportResponseDraft()" style="background:#f0883e;color:#fff;border:none;border-radius:4px;padding:4px 12px;cursor:pointer;font-size:12px;">📥 ' + t('oar.exportResponse') + '</button>';
+                html += '<button type="button" class="btn-export-resp-draft" style="background:#f0883e;color:#fff;border:none;border-radius:4px;padding:4px 12px;cursor:pointer;font-size:12px;">📥 ' + t('oar.exportResponse') + '</button>';
             }
             html += '</div>';
             html += '<div style="padding:12px 14px;font-size:13px;line-height:1.8;color:#c9d1d9;">';
@@ -2632,6 +2677,9 @@
 
         html += '</div></div>';
         container.innerHTML = DOMPurify.sanitize(html);
+        container.querySelectorAll('.btn-export-resp-draft').forEach(function(b) {
+            b.addEventListener('click', exportResponseDraft);
+        });
         clearLoading();
     }
 
@@ -2701,7 +2749,7 @@
         html += '</div>';
         html += '<div id="section5-content" style="padding:16px;text-align:center;">';
         html += '<div style="color:#8b949e;font-size:13px;margin-bottom:12px;">' + getGenerateHintText() + '</div>';
-        html += '<button onclick="generateResponseLetter()" style="background:#f0883e;color:#fff;border:none;border-radius:8px;padding:12px 32px;cursor:pointer;font-size:15px;font-weight:600;">';
+        html += '<button type="button" data-oar-act="generate" style="background:#f0883e;color:#fff;border:none;border-radius:8px;padding:12px 32px;cursor:pointer;font-size:15px;font-weight:600;">';
         html += getResponseButtonText();
         html += '</button></div>';
         html += '</div>';
@@ -2711,16 +2759,16 @@
         html += '<div style="background:#1a2332;padding:8px 12px;border-bottom:1px solid #30363d;border-radius:8px 8px 0 0;">';
         html += '<span style="color:#58a6ff;font-weight:600;font-size:14px;">💬 ' + (t('oar.discussTitle') || '讨论区') + '</span>';
         html += '<span style="color:#8b949e;font-size:12px;margin-left:8px;">' + (t('oar.discussDesc') || '对分析内容有疑问或修改意见？在此与 AI 讨论') + '</span>';
-        html += '<button id="oa-discuss-transcript-export" onclick="exportCurrentOADiscussionTranscript()" disabled style="opacity:0.4;cursor:not-allowed;float:right;padding:4px 10px;background:#21262d;color:#c9d1d9;border:1px solid #6e7681;border-radius:5px;cursor:pointer;font-size:12px;">' + (t('oar.exportTranscript') || '📥 导出完整讨论记录') + '</button>';
+        html += '<button type="button" id="oa-discuss-transcript-export" data-oar-act="export-transcript" disabled style="opacity:0.4;cursor:not-allowed;float:right;padding:4px 10px;background:#21262d;color:#c9d1d9;border:1px solid #6e7681;border-radius:5px;cursor:pointer;font-size:12px;">' + (t('oar.exportTranscript') || '📥 导出完整讨论记录') + '</button>';
         html += '</div>';
         html += '<div id="oa-discuss-messages" style="max-height:400px;overflow-y:auto;padding:12px;position:relative;">';
         html += '<div style="color:#8b949e;font-size:13px;padding:8px;text-align:center;">🤖 ' + (t('oar.discussReady') || 'AI 分析已完成，请审阅。有任何疑问可以在此讨论。确认无误后点击下方按钮生成答复书。') + '</div>';
         html += '</div>';
         html += '<div style="border-top:1px solid #30363d;padding:8px 12px;display:flex;gap:8px;">';
-        html += '<input id="oa-discuss-input" type="text" placeholder="' + (t('oar.discussPlaceholder') || '输入讨论内容...') + '" style="flex:1;background:#161b22;border:1px solid #30363d;border-radius:6px;padding:8px 12px;color:#c9d1d9;font-size:13px;" onkeydown="if(event.key===\'Enter\')sendOADiscussion()">';
+        html += '<input id="oa-discuss-input" type="text" placeholder="' + (t('oar.discussPlaceholder') || '输入讨论内容...') + '" style="flex:1;background:#161b22;border:1px solid #30363d;border-radius:6px;padding:8px 12px;color:#c9d1d9;font-size:13px;">';
         html += '<label style="cursor:pointer;color:#58a6ff;font-size:18px;padding:4px 8px;border-radius:6px;user-select:none;" title="上传截图或文件（PDF / DOCX / OFD / PPTX / XLSX / STEP / STL / LaTeX / 图片）">📎<input type="file" id="oa-discuss-file" accept="image/*,.pdf,.docx,.pptx,.xlsx,.ofd,.step,.stp,.iges,.igs,.stl,.txt,.md,.csv,.tsv,.json,.yaml,.yml,.tex,.bib,.html,.htm,.xml,.rtf,.dxf" style="display:none;"></label>';
         html += '<span id="oa-discuss-file-label" style="color:#8b949e;font-size:12px;padding:8px 0;display:none;align-items:center;gap:6px;"></span>';
-        html += '<button onclick="sendOADiscussion()" style="background:#238636;color:#fff;border:none;border-radius:6px;padding:8px 16px;cursor:pointer;font-size:13px;white-space:nowrap;">' + (t('oar.discussSend') || '发送') + '</button>';
+        html += '<button type="button" data-oar-act="send-discuss" style="background:#238636;color:#fff;border:none;border-radius:6px;padding:8px 16px;cursor:pointer;font-size:13px;white-space:nowrap;">' + (t('oar.discussSend') || '发送') + '</button>';
         html += '</div>';
         html += '</div>';
 
@@ -2728,8 +2776,8 @@
         html += '<div id="oa-discuss-history-panel" style="margin-top:12px;padding:12px 16px;border-radius:8px;border:1px solid #30363d;background:#0d1117;">';
         html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">';
         html += '<span style="color:#58a6ff;font-weight:600;font-size:13px;">📂 ' + (t('oar.discussHistoryTitle') || '历史讨论') + '</span>';
-        html += '<button onclick="startNewOADiscuss()" style="padding:4px 12px;font-size:12px;background:#238636;color:#fff;border:none;border-radius:6px;cursor:pointer;" data-i18n="oar.discussHistoryNew">新讨论</button>';
-        html += '<button onclick="showOADiscussImportDialog()" style="padding:4px 12px;font-size:12px;background:#8957e5;color:#fff;border:none;border-radius:6px;cursor:pointer;" data-i18n="oar.discussImport">导入</button>';
+        html += '<button type="button" data-oar-act="new-discuss" style="padding:4px 12px;font-size:12px;background:#238636;color:#fff;border:none;border-radius:6px;cursor:pointer;" data-i18n="oar.discussHistoryNew">新讨论</button>';
+        html += '<button type="button" data-oar-act="import-discuss" style="padding:4px 12px;font-size:12px;background:#8957e5;color:#fff;border:none;border-radius:6px;cursor:pointer;" data-i18n="oar.discussImport">导入</button>';
         html += '</div>';
         html += '<div style="font-size:12px;color:#8b949e;margin-bottom:8px;" data-i18n="oar.discussHistoryDesc">选择历史讨论继续，或开始新讨论</div>';
         html += '<div id="oa-history-list" style="max-height:200px;overflow-y:auto;">';
@@ -2738,7 +2786,7 @@
 
         // ── Generate button ──
         html += '<div style="margin-top:16px;text-align:center;">';
-        html += '<button id="btn-generate-response" onclick="generateResponseLetter()" style="background:#f0883e;color:#fff;border:none;border-radius:8px;padding:12px 32px;cursor:pointer;font-size:15px;font-weight:600;">';
+        html += '<button type="button" id="btn-generate-response" data-oar-act="generate" style="background:#f0883e;color:#fff;border:none;border-radius:8px;padding:12px 32px;cursor:pointer;font-size:15px;font-weight:600;">';
         html += getResponseButtonText();
         html += '</button>';
         html += '<div style="color:#8b949e;font-size:12px;margin-top:6px;">' + getGenerateHintText() + '</div>';
@@ -2747,6 +2795,22 @@
         html += '</div>'; // end result-box
 
         container.innerHTML = DOMPurify.sanitize(html);
+        container.querySelectorAll('[data-oar-act]').forEach(function(b) {
+            b.addEventListener('click', function() {
+                var act = b.getAttribute('data-oar-act');
+                if (act === 'generate') generateResponseLetter();
+                else if (act === 'export-transcript') exportCurrentOADiscussionTranscript();
+                else if (act === 'send-discuss') sendOADiscussion();
+                else if (act === 'new-discuss') startNewOADiscuss();
+                else if (act === 'import-discuss') showOADiscussImportDialog();
+            });
+        });
+        var oaDiscussInpEl = document.getElementById('oa-discuss-input');
+        if (oaDiscussInpEl) {
+            oaDiscussInpEl.addEventListener('keydown', function(event) {
+                if (event.key === 'Enter') sendOADiscussion();
+            });
+        }
         var oaDiscussFileEl = document.getElementById('oa-discuss-file');
         if (oaDiscussFileEl && !oaDiscussFileEl.dataset.boundChange) {
             oaDiscussFileEl.dataset.boundChange = '1';
@@ -3136,9 +3200,16 @@
             // Update section 5 area with rendered markdown
             if (section5Area) {
                 section5Area.innerHTML = DOMPurify.sanitize('<div style="padding:12px 14px;font-size:13px;line-height:1.8;color:#c9d1d9;">' + renderMarkdown(fullText) + '</div>');
-                // Add export button
-                section5Area.innerHTML += '<div style="padding:8px 14px;border-top:1px solid #30363d;text-align:right;">' +
-                    '<button onclick="exportGeneratedResponse(this)" style="background:#f0883e;color:#fff;border:none;border-radius:6px;padding:9px 18px;cursor:pointer;font-size:14px;font-weight:600;">📥 导出 Word 答复书</button></div>';
+                // Add export button via DOM API
+                var exportWrap = document.createElement('div');
+                exportWrap.style.cssText = 'padding:8px 14px;border-top:1px solid #30363d;text-align:right;';
+                var exportBtn = document.createElement('button');
+                exportBtn.type = 'button';
+                exportBtn.textContent = '📥 导出 Word 答复书';
+                exportBtn.style.cssText = 'background:#f0883e;color:#fff;border:none;border-radius:6px;padding:9px 18px;cursor:pointer;font-size:14px;font-weight:600;';
+                exportBtn.addEventListener('click', function() { exportGeneratedResponse(exportBtn); });
+                exportWrap.appendChild(exportBtn);
+                section5Area.appendChild(exportWrap);
             } else if (overlayDiv) {
                 overlayDiv.querySelector('h3').textContent = '✅ 答复书已生成';
                 var contentDiv = overlayDiv.querySelector('#overlay-stream');
@@ -3366,6 +3437,12 @@
         if (argLibVisible) {
             toggle.textContent = '▲';
             content.innerHTML = DOMPurify.sanitize(buildArgLibrary());
+            content.querySelectorAll('[data-arg-tpl-idx]').forEach(function(el) {
+                el.addEventListener('click', function() {
+                    var idx = parseInt(el.getAttribute('data-arg-tpl-idx'), 10);
+                    if (!isNaN(idx)) fillArgTemplate(idx);
+                });
+            });
         } else {
             toggle.textContent = '▼';
             content.innerHTML = '';
@@ -3396,7 +3473,7 @@
         var html = '';
         for (let i = 0; i < items.length; i++) {
             html += '<div style="margin-bottom:10px;padding:10px 12px;background:#0d1117;border:1px solid #21262d;border-radius:6px;">'
-                + '<div style="font-weight:600;color:#d29922;margin-bottom:4px;cursor:pointer;" onclick="fillArgTemplate(' + i + ')">' + items[i].h + '</div>'
+                + '<div style="font-weight:600;color:#d29922;margin-bottom:4px;cursor:pointer;" data-arg-tpl-idx="' + i + '">' + items[i].h + '</div>'
                 + '<div style="color:#8b949e;font-size:12px;line-height:1.6;white-space:pre-wrap;">' + items[i].c + '</div>'
                 + '</div>';
         }
@@ -3540,23 +3617,36 @@
     function renderArgBoard() {
         var list = document.getElementById('arg-list');
         if (!list) return;
-        var active = argList.filter(function(a) { return a.status === 'active'; });
+        var active = [];
+        for (let idx = 0; idx < argList.length; idx++) {
+            if (argList[idx] && argList[idx].status === 'active') {
+                active.push({ item: argList[idx], origIdx: idx });
+            }
+        }
         if (active.length === 0) { list.innerHTML = ''; return; }
         showArgBoard();
         var html = '';
         for (let i = 0; i < active.length; i++) {
-            var a = active[i];
+            var a = active[i].item;
+            var origIdx = active[i].origIdx;
             var typeClass = a.type === 'confirmed' ? 'arg-type-confirmed' : a.type === 'risk' ? 'arg-type-risk' : 'arg-type-pending';
             var typeLabel = a.type === 'confirmed' ? '✅ ' + t('oar.argConfirmed') : a.type === 'risk' ? '⚠️ ' + t('oar.argRisk') : '📌 ' + t('oar.argPending');
-            html += '<div class="arg-card" id="arg-card-' + i + '">'
+            html += '<div class="arg-card" id="arg-card-' + origIdx + '">'
                 + '<div><span class="arg-type ' + typeClass + '">' + typeLabel + '</span></div>'
                 + '<div class="arg-text">' + escapeHtml(a.text) + '</div>'
                 + '<div class="arg-actions">'
-                + '<button onclick="setArgStatus(' + i + ',\'adopted\')" title="' + t('oar.argAdopt') + '">✅</button>'
-                + '<button onclick="setArgStatus(' + i + ',\'rejected\')" title="' + t('oar.argReject') + '">❌</button>'
+                + '<button type="button" data-arg-idx="' + origIdx + '" data-arg-status="adopted" title="' + escapeHtml(t('oar.argAdopt')) + '">✅</button>'
+                + '<button type="button" data-arg-idx="' + origIdx + '" data-arg-status="rejected" title="' + escapeHtml(t('oar.argReject')) + '">❌</button>'
                 + '</div></div>';
         }
         list.innerHTML = DOMPurify.sanitize(html);
+        list.querySelectorAll('[data-arg-idx]').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+                var idx = parseInt(btn.getAttribute('data-arg-idx'), 10);
+                var status = btn.getAttribute('data-arg-status');
+                if (!isNaN(idx) && status) setArgStatus(idx, status);
+            });
+        });
     }
 
     function setArgStatus(idx, status) {
@@ -3798,10 +3888,10 @@
     function enableAnchorJumps(html) {
         // Replace D1/D2/对比文件 X references with clickable anchors
         html = html.replace(/([Dd])(\d+)/g, function(m, d, num) {
-            return '<a href="#" onclick="scrollToRef(' + num + ');return false;" style="color:#58a6ff;text-decoration:underline;cursor:pointer;" title="跳转到对比文件D' + num + '">' + m + '</a>';
+            return '<a href="#" data-ref-num="' + num + '" style="color:#58a6ff;text-decoration:underline;cursor:pointer;" title="跳转到对比文件D' + num + '">' + m + '</a>';
         });
         html = html.replace(/对比文件\s*(\d+)/g, function(m, num) {
-            return '<a href="#" onclick="scrollToRef(' + num + ');return false;" style="color:#d29922;text-decoration:underline;cursor:pointer;" title="跳转到对比文献段落">' + m + '</a>';
+            return '<a href="#" data-ref-num="' + num + '" style="color:#d29922;text-decoration:underline;cursor:pointer;" title="跳转到对比文献段落">' + m + '</a>';
         });
         return html;
     }
@@ -4244,7 +4334,7 @@
             var typeLabel = typeLabels[h.oa_type] || (i18nLang === 'en' ? 'Other' : '其他');
             var typeColor = typeColors[h.oa_type] || '#8b949e';
             var charsUnit = t('common.chars') || (i18nLang === 'en' ? 'chars' : '字');
-            html += '<div class="oa-history-card" onclick="loadOaAnalysis(' + Number(h.id) + ')">'
+            html += '<div class="oa-history-card" data-oa-history-id="' + Number(h.id) + '">'
                 + '<div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;">'
                 + '<span style="background:#1f6feb22;border:1px solid #1f6feb;color:#58a6ff;border-radius:3px;padding:0 5px;font-size:10px;font-weight:600;">v' + escapeHtml(String(ver)) + '</span>'
                 + '<span style="font-size:11px;color:' + typeColor + ';border:1px solid ' + typeColor + '33;background:' + typeColor + '14;border-radius:3px;padding:0 6px;">' + escapeHtml(typeLabel) + '</span>'
@@ -4257,6 +4347,12 @@
                 + '</div></div>';
         }
         container.innerHTML = DOMPurify.sanitize(html);
+        container.querySelectorAll('[data-oa-history-id]').forEach(function(el) {
+            el.addEventListener('click', function() {
+                var hid = Number(el.getAttribute('data-oa-history-id'));
+                if (!isNaN(hid)) loadOaAnalysis(hid);
+            });
+        });
     }
 
     async function loadOaAnalysis(id) {
@@ -4341,16 +4437,18 @@
                 var msgs = d.message_count || 0;
                 var created = d.created_at || '';
                 var displayId = (d.discussion_id || '').substring(0, 12);
-                html += '<div style="padding:8px 12px;border-bottom:1px solid #30363d;cursor:pointer;display:flex;justify-content:space-between;align-items:center;" '
-                      + 'data-id="' + escapeAttr(d.discussion_id) + '" '
-                      + 'onclick="recoverOADiscussion(this.getAttribute(\'data-id\'))" '
-                      + 'onmouseenter="this.style.background=\'rgba(255,255,255,0.05)\'" '
-                      + 'onmouseleave="this.style.background=\'transparent\'">';
+                html += '<div class="oa-discuss-hist-row" style="padding:8px 12px;border-bottom:1px solid #30363d;cursor:pointer;display:flex;justify-content:space-between;align-items:center;" '
+                      + 'data-id="' + escapeAttr(d.discussion_id) + '">';
                 html += '<div><span style="font-family:monospace;font-size:12px;color:#58a6ff;">' + escapeHtml(displayId) + '</span> ';
                 html += '<span style="font-size:11px;color:#8b949e;margin-left:8px;">' + escapeHtml(created) + '</span></div>';
                 html += '<span style="font-size:11px;color:#8b949e;">' + msgs + ' 条</span></div>';
             });
             listEl.innerHTML = DOMPurify.sanitize(html);
+            listEl.querySelectorAll('.oa-discuss-hist-row').forEach(function(row) {
+                row.addEventListener('click', function() { recoverOADiscussion(row.getAttribute('data-id')); });
+                row.addEventListener('mouseenter', function() { row.style.background = 'rgba(255,255,255,0.05)'; });
+                row.addEventListener('mouseleave', function() { row.style.background = 'transparent'; });
+            });
         } catch (e) {
             listEl.innerHTML = DOMPurify.sanitize('<div style="padding:12px;color:#8b949e;text-align:center;">加载失败</div>');
         }
@@ -4518,15 +4616,20 @@
             + '<div style="background:#161b22;border:1px solid #30363d;border-radius:12px;padding:24px;max-width:600px;width:100%;max-height:80vh;display:flex;flex-direction:column;">'
             + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">'
             + '<h3 style="margin:0;color:#c9d1d9;">' + escapeHtml(title) + '</h3>'
-            + '<button onclick="document.getElementById(\'oa-import-dialog\').remove()" style="background:none;border:none;color:#8b949e;font-size:20px;cursor:pointer;padding:0 4px;">&times;</button>'
+            + '<button type="button" data-dialog-act="close" style="background:none;border:none;color:#8b949e;font-size:20px;cursor:pointer;padding:0 4px;">&times;</button>'
             + '</div>'
             + '<p style="margin:0 0 12px 0;color:#8b949e;font-size:13px;line-height:1.5;">' + escapeHtml(desc) + '</p>'
             + '<textarea id="oa-import-textarea" style="width:100%;min-height:200px;flex:1;background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:12px;color:#c9d1d9;font-family:monospace;font-size:13px;resize:vertical;" placeholder="' + escapeAttr(placeholder) + '"></textarea>'
             + '<div style="margin-top:16px;display:flex;justify-content:flex-end;gap:8px;">'
-            + '<button onclick="document.getElementById(\'oa-import-dialog\').remove()" style="padding:8px 16px;background:#21262d;border:1px solid #30363d;border-radius:6px;color:#c9d1d9;cursor:pointer;font-size:13px;">取消</button>'
-            + '<button onclick="doOADiscussImport()" style="padding:8px 16px;background:#8957e5;border:none;border-radius:6px;color:#fff;cursor:pointer;font-size:13px;">' + escapeHtml(btnText) + '</button>'
+            + '<button type="button" data-dialog-act="close" style="padding:8px 16px;background:#21262d;border:1px solid #30363d;border-radius:6px;color:#c9d1d9;cursor:pointer;font-size:13px;">取消</button>'
+            + '<button type="button" data-dialog-act="import" style="padding:8px 16px;background:#8957e5;border:none;border-radius:6px;color:#fff;cursor:pointer;font-size:13px;">' + escapeHtml(btnText) + '</button>'
             + '</div>'
             + '</div>');
+        dialog.querySelectorAll('[data-dialog-act="close"]').forEach(function(b) {
+            b.addEventListener('click', function() { dialog.remove(); });
+        });
+        var importBtn = dialog.querySelector('[data-dialog-act="import"]');
+        if (importBtn) importBtn.addEventListener('click', doOADiscussImport);
 
         document.body.appendChild(dialog);
         document.getElementById('oa-import-textarea').focus();
@@ -4669,13 +4772,13 @@
         html += '<span style="color:#58a6ff;font-weight:600;font-size:14px;">✏️ ' + (t('oar.discussAdd') || '继续讨论') + '</span>';
         html += '</div>';
         html += '<div style="padding:8px 12px;display:flex;gap:8px;">';
-        html += '<textarea id="oa-discuss-input" rows="2" placeholder="输入讨论内容..." style="flex:1;background:#161b22;border:1px solid #30363d;border-radius:6px;padding:8px 12px;color:#c9d1d9;font-size:13px;resize:vertical;" onkeydown="if(event.key===\'Enter\'&&event.shiftKey){}else if(event.key===\'Enter\'){event.preventDefault();sendOADiscussion();}"></textarea>';
-        html += '<button onclick="sendOADiscussion()" style="background:#238636;color:#fff;border:none;border-radius:6px;padding:8px 16px;cursor:pointer;font-size:13px;white-space:nowrap;height:fit-content;margin-top:4px;">' + (t('oar.discussSend') || '发送') + '</button>';
+        html += '<textarea id="oa-discuss-input" rows="2" placeholder="输入讨论内容..." style="flex:1;background:#161b22;border:1px solid #30363d;border-radius:6px;padding:8px 12px;color:#c9d1d9;font-size:13px;resize:vertical;"></textarea>';
+        html += '<button type="button" id="oa-discuss-send-btn" style="background:#238636;color:#fff;border:none;border-radius:6px;padding:8px 16px;cursor:pointer;font-size:13px;white-space:nowrap;height:fit-content;margin-top:4px;">' + (t('oar.discussSend') || '发送') + '</button>';
         html += '</div></div>';
 
         // ── 生成答复书按钮 ──
         html += '<div style="margin-top:8px;text-align:center;">';
-        html += '<button id="btn-generate-response" onclick="generateResponseLetter()" style="background:#f0883e;color:#fff;border:none;border-radius:8px;padding:14px 40px;cursor:pointer;font-size:16px;font-weight:600;box-shadow:0 2px 8px rgba(240,136,62,0.3);">';
+        html += '<button type="button" id="btn-generate-response" style="background:#f0883e;color:#fff;border:none;border-radius:8px;padding:14px 40px;cursor:pointer;font-size:16px;font-weight:600;box-shadow:0 2px 8px rgba(240,136,62,0.3);">';
         html += getResponseButtonText();
         html += '</button>';
         html += '<div style="color:#8b949e;font-size:12px;margin-top:8px;">' + getGenerateHintText() + '</div>';
@@ -4683,6 +4786,19 @@
 
         html += '</div>';
         container.innerHTML = DOMPurify.sanitize(html);
+        var recSendBtn = container.querySelector('#oa-discuss-send-btn');
+        if (recSendBtn) recSendBtn.addEventListener('click', sendOADiscussion);
+        var recGenBtn = container.querySelector('#btn-generate-response');
+        if (recGenBtn) recGenBtn.addEventListener('click', generateResponseLetter);
+        var recInputEl = container.querySelector('#oa-discuss-input');
+        if (recInputEl) {
+            recInputEl.addEventListener('keydown', function(event) {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault();
+                    sendOADiscussion();
+                }
+            });
+        }
         oaInputHistory = initChatHistory('oa-discuss-input');
 
         // 聚焦输入框
@@ -5236,10 +5352,7 @@
     }
 
     function escapeHtmlOa(text) {
-        if (!text) return '';
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
+        return escapeHtml(text);
     }
 
     function getCurrentPatentNumber() {
@@ -5307,9 +5420,9 @@
 
         // P0-2: 改用访问器，禁止直接 getElementById 取输入
         var oaData = getOA();
-        var oaText = oaData ? (oaData.content || oaData) : '';
+        var oaText = extractText(oaData);
         var patentData = getMyPatent();
-        var patentText = patentData ? (patentData.content || patentData) : '';
+        var patentText = extractText(patentData);
         var claimsText = '';  // 权利要求文本包含在专利全文中
         var refsArr = getRefs();
         var refsText = refsArr.map(function(r) { return (r && r.content) ? r.content : (r || ''); }).join('\n\n');
@@ -5408,7 +5521,7 @@
             html += '<div style="margin-top:12px;padding:8px;border:1px solid #f85149;border-radius:4px;">';
             html += '<div style="font-size:12px;color:#f85149;">⚠️ ' + (t('oa.adversarial.weakPoints') || '残留风险点') + ':</div>';
             data.weak_points.forEach(function(w) {
-                html += '<div style="font-size:11px;color:#c9d1d9;margin-top:2px;">• ' + DOMPurify.sanitize(w) + '</div>';
+                html += '<div style="font-size:11px;color:#c9d1d9;margin-top:2px;">• ' + escapeHtmlOa(w) + '</div>';
             });
             html += '</div>';
         }
@@ -5477,10 +5590,10 @@
             var label = t(evidenceTypeLabels[typeKey]) || typeKey;
             var groupId = 'evidence-group-' + typeKey;
             html += '<div style="margin-top:12px;">';
-            html += '<div onclick="toggleEvidenceGroup(\'' + groupId + '\')" style="cursor:pointer;font-weight:600;color:#c9d1d9;font-size:14px;padding:4px 0;">';
-            html += '<span id="' + groupId + '-arrow">▼</span> ' + label + ' (' + groups[typeKey].length + ')';
+            html += '<div class="evidence-group-toggle" data-ev-group="' + escapeAttr(groupId) + '" style="cursor:pointer;font-weight:600;color:#c9d1d9;font-size:14px;padding:4px 0;">';
+            html += '<span id="' + escapeAttr(groupId) + '-arrow">▼</span> ' + escapeHtmlOa(label) + ' (' + groups[typeKey].length + ')';
             html += '</div>';
-            html += '<div id="' + groupId + '" style="margin-top:4px;">';
+            html += '<div id="' + escapeAttr(groupId) + '" style="margin-top:4px;">';
 
             for (var j = 0; j < groups[typeKey].length; j++) {
                 var ev = groups[typeKey][j];
@@ -5490,12 +5603,12 @@
 
                 html += '<div style="margin:4px 0;padding:8px;background:#161b22;border-radius:6px;border-left:3px solid ' + relColor + ';">';
                 html += '<div style="display:flex;justify-content:space-between;align-items:center;">';
-                html += '<span style="font-size:12px;color:#8b949e;">📍 ' + DOMPurify.sanitize(ev.source || '') + '</span>';
-                html += '<label style="font-size:12px;cursor:pointer;"><input type="checkbox" onchange="toggleEvidenceUse(' + evIdx + ', this.checked)" /> ' + (t('oa.evidence.useInResponse') || '用于答复') + '</label>';
+                html += '<span style="font-size:12px;color:#8b949e;">📍 ' + escapeHtmlOa(ev.source || '') + '</span>';
+                html += '<label style="font-size:12px;cursor:pointer;"><input type="checkbox" class="evidence-use-cb" data-ev-idx="' + evIdx + '" /> ' + escapeHtmlOa(t('oa.evidence.useInResponse') || '用于答复') + '</label>';
                 html += '</div>';
-                html += '<div style="margin:4px 0;font-size:13px;color:#c9d1d9;line-height:1.6;">' + DOMPurify.sanitize(ev.content || '') + '</div>';
+                html += '<div style="margin:4px 0;font-size:13px;color:#c9d1d9;line-height:1.6;">' + escapeHtmlOa(ev.content || '') + '</div>';
                 html += '<div style="display:flex;align-items:center;gap:4px;">';
-                html += '<span style="font-size:11px;color:#8b949e;">' + (t('oa.evidence.relevance') || '相关性') + ':</span>';
+                html += '<span style="font-size:11px;color:#8b949e;">' + escapeHtmlOa(t('oa.evidence.relevance') || '相关性') + ':</span>';
                 html += '<div style="flex:1;height:6px;background:#21262d;border-radius:3px;overflow:hidden;">';
                 html += '<div style="width:' + relPct + '%;height:100%;background:' + relColor + ';"></div>';
                 html += '</div>';
@@ -5508,10 +5621,22 @@
         }
 
         if (collectedEvidence.length === 0) {
-            html += '<div style="color:#8b949e;padding:12px;">' + (t('oa.evidence.empty') || '暂无证据') + '</div>';
+            html += '<div style="color:#8b949e;padding:12px;">' + escapeHtmlOa(t('oa.evidence.empty') || '暂无证据') + '</div>';
         }
 
-        div.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ['onchange', 'onclick'] });
+        div.innerHTML = DOMPurify.sanitize(html);
+        div.querySelectorAll('.evidence-group-toggle').forEach(function(el) {
+            el.addEventListener('click', function() {
+                var gid = el.getAttribute('data-ev-group');
+                if (gid) toggleEvidenceGroup(gid);
+            });
+        });
+        div.querySelectorAll('.evidence-use-cb').forEach(function(cb) {
+            cb.addEventListener('change', function() {
+                var idx = parseInt(cb.getAttribute('data-ev-idx'), 10);
+                if (!isNaN(idx)) toggleEvidenceUse(idx, cb.checked);
+            });
+        });
 
         // Insert after the button row
         var btnRow = document.getElementById('btn-collect-evidence');

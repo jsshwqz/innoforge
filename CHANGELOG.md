@@ -4,6 +4,19 @@
 All notable changes are documented here. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ---
+## [v0.9.97] - 2026-12-20
+
+### P1 XSS 纵深收口、国知局插件修复与检索/工作台实盘缺陷闭环 / XSS Hardening, CNIPA Clipper & Workbench Fixes
+
+- **XSS 纵深防御清零（[#326](../issues/326)）**：移除全部 7 个核心模板的 `DOMPurify.setConfig({ADD_ATTR: [...]})` 与局部内联事件放行（`onclick`/`onchange`/`onkeydown`/`oninput` 等），`i18n.js` 切换器、`ai.html` 重试、`search.html` 向量回填、`patent_detail.html` 头部操作/标签/OA 轮次/V-RAG 芯片、`compare.html` 工具栏与历史恢复、`office_action_response.html` 会诊/证据中心/辩论记录/论点看板全部改为 `data-*` 事件绑定或 DOM API；补齐 `escapeHtml`/`esc`/`escapeHtmlOa` 单引号转义并移除 `idea.html` 重复定义；`normalize_clipped_images` 与 `safe_images_json` 统一收口 `is_safe_image_url` / `sanitize_image_urls_json`，禁 `svg+xml`、单次序列化并转义 `<`/`\u2028`/`\u2029`；升级 `tests/xss_hardening_guards.rs` 覆盖全部模板与 `static/i18n.js`。
+- **国知局检索伴侣插件修复（[#327](../issues/327)）**：默认端口统一由 `3001` 改为 `3000`，打包 `.zip` 时按校验后的请求 `Host` 动态回填默认服务地址；`normalizeServerUrl` 严格提取纯 `origin` 并禁内嵌凭据；`extractor.js` 修复 `grant_date`（不再误写 `publication_date`）、合并多段说明书、强制冒号/独立行并防止长正文覆盖发明人/申请人/标题；`background.js` 阻断来自 `sender.tab` 网页上下文的配置读写/测连（返回 403），测试连接不再覆盖已存配置；`content.js` 轻量角标计数不再触发 Canvas 抓取；`manifest.json` 增加 `optional_host_permissions`；`src/common.rs` `parse_cors_origin` 放行合法 `chrome-extension://` 与 `moz-extension://` 来源并补单测与 Node 回归守卫 `tests/cnipa_clipper_327.mjs`。
+- **检索与工作台实盘缺陷闭环（[#328](../issues/328)）**：
+  - `bocha.rs` 过滤非 `http(s)` URL、在错误路径脱敏 API Key，并在在线检索回退链路记入 `AttemptReport`；`classify_literature_kind` 将 `bocha_web` 与无专利号的 `http(s)` 网页线索归类为 `"web"`，检索卡片按安全外链新标签页直开避免 `/patent/https://...` 404；
+  - `api_search_vector` 支持 `page`/`country`/`date_from`/`date_to`/`sort_by` 筛选排序与分页并同步前端请求；`showStats` 覆盖 `online` 模式，`exportCsv` 为 `online`/`omni`/`academic` 前端导出防公式注入的 UTF-8 BOM CSV；`api_export_csv` 批量查库输出真实 `publication_date`；
+  - `openCnipaSite` 在用户手势同步栈内开窗避免弹窗拦截（清空 `opener`），`epub_search` 优先复制 `epub_keyword`；移除上传文献送往 `/idea`、`/ai` 与附件发送时的静默 `.slice()` 截断；
+  - `oa_assist.rs` 对抗推演与附图视觉核对支持公开号查库解析（走 `spawn_blocking`）；`office_action_response.html` 增加 `extractText()` 并修复论点看板筛选态索引错位；`compare.html` 历史恢复清理残留上传态并回填上下文；`settings.html` 保存 Google 凭据时保留 `gemini_cli_enabled`，`api_save_serpapi` 的 `.env` 备份移入 `spawn_blocking`；`ai.html` 无草稿不锁专职角色、停止生成清理加载气泡并在重试时恢复停止按钮；`service-worker.js` 清理 `/static/` 作用域外死分支并升至 `innoforge-v8`；`tests/i18n_runtime_56.mjs` 增加英文词典零汉字断言。
+
+---
 ## [v0.9.96] - 2026-12-18
 
 ### P0 讨论上下文、中文 FTS 回填、远端同步 SSRF 与导入截断安全收口 / Discussion, CJK FTS Backfill, SSRF & Import Limits

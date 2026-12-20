@@ -394,10 +394,6 @@
     <script src="/static/i18n.js"></script>
     <script src="/static/cad.js"></script>
     <script>
-    // Allow inline event handlers in sanitized HTML
-    if (typeof DOMPurify !== 'undefined' && DOMPurify.setConfig) {
-        DOMPurify.setConfig({ADD_ATTR: ['onclick', 'onkeydown', 'onchange', 'oninput']});
-    }
     renderNavbar('idea');
     renderSidebar();
     applyI18nCommon();
@@ -468,7 +464,7 @@
         }
     }
 
-    function esc(s) { return (s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+    function esc(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
     function toggleDimension(id) {
         var el = document.getElementById(id);
@@ -2583,8 +2579,6 @@
         result = result.replace(/\x00TB(\d+)\x00/g, function(_, i) { return tables[parseInt(i)]; });
         return result;
     }
-
-    function esc(s) { return (s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
     function showDiscussionPanel() {
         if (!currentIdeaId) return;

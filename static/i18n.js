@@ -888,6 +888,7 @@ const I18N_COMMON = {
     'cnipa.copiedExpr': '✅ 已复制检索式，粘贴到国知局检索框即可查询。',
     'cnipa.openedAndCopied': '✅ 已复制当前检索式并打开国知局页面，请在你登录后的页面粘贴检索。',
     'cnipa.openedOnly': '🔗 已打开国知局官方页面（当前条件为空，可直接登录检索）。',
+    'cnipa.popupBlocked': '⚠️ 浏览器拦截了新标签页弹窗，请允许弹窗或手动打开国知局页面；检索式已尝试复制。',
     'cnipa.copiedOrigin': '✅ 已复制本机服务地址：',
     'cnipa.copyFailed': '⚠️ 浏览器禁止自动复制，请手动全选复制。',
     'cnipa.queryBuilding': '⏳ 正在生成国知局检索式...',
@@ -1775,6 +1776,7 @@ const I18N_COMMON = {
     'cnipa.copiedExpr': '✅ Query expression copied. Paste into CNIPA search box.',
     'cnipa.openedAndCopied': '✅ Copied expression and opened CNIPA in a new tab.',
     'cnipa.openedOnly': '🔗 Opened CNIPA official page (fill filters above first to auto-build query).',
+    'cnipa.popupBlocked': '⚠️ Browser blocked the new tab popup. Allow popups or open CNIPA manually; query copy was attempted.',
     'cnipa.copiedOrigin': '✅ Copied local server URL: ',
     'cnipa.copyFailed': '⚠️ Clipboard blocked by browser; please copy manually.',
     'cnipa.queryBuilding': '⏳ Building CNIPA query expression...',
@@ -1915,14 +1917,14 @@ function renderSidebar(extraHtml) {
   // Language section
   html += '<div class="sidebar-section">';
   html += '<div class="sidebar-label" data-i18n="sidebar.lang">' + t('sidebar.lang') + '</div>';
-  html += '<select onchange="setI18nLang(this.value)" id="lang-switch">';
+  html += '<select id="lang-switch">';
   html += '<option value="zh"' + (i18nLang === 'zh' ? ' selected' : '') + '>中文</option>';
   html += '<option value="en"' + (i18nLang === 'en' ? ' selected' : '') + '>EN</option>';
   html += '</select>';
   html += '</div>';
   if (extraHtml) html += extraHtml;
-  el.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ['onchange', 'onclick'] });
-  // 显式绑定语言切换事件，防止任何页面 DOMPurify 策略拦截内联 onchange
+  el.innerHTML = DOMPurify.sanitize(html);
+  // 显式绑定语言切换事件，不依赖 DOMPurify 放行内联 onchange
   var langSel = document.getElementById('lang-switch');
   if (langSel) {
     langSel.addEventListener('change', function() { setI18nLang(this.value); });

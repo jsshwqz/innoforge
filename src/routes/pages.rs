@@ -71,26 +71,11 @@ pub async fn office_action_response_page() -> Response {
 }
 
 fn safe_images_json(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return "[]".to_string();
-    }
-    match serde_json::from_str::<serde_json::Value>(trimmed) {
-        Ok(serde_json::Value::Array(_)) => serde_json::to_string(&trimmed)
-            .ok()
-            .and_then(|_| {
-                serde_json::from_str::<serde_json::Value>(trimmed)
-                    .ok()
-                    .and_then(|v| serde_json::to_string(&v).ok())
-            })
-            .map(|s| {
-                s.replace("</", "<\\/")
-                    .replace('\u{2028}', "\\u2028")
-                    .replace('\u{2029}', "\\u2029")
-            })
-            .unwrap_or_else(|| "[]".to_string()),
-        _ => "[]".to_string(),
-    }
+    let cleaned = crate::routes::cnipa_companion::sanitize_image_urls_json(raw);
+    cleaned
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 fn html_and_js_inline_escape(raw: &str) -> String {
@@ -161,10 +146,16 @@ mod tests {
         assert_eq!(safe_images_json("   "), "[]");
         assert_eq!(safe_images_json("not-json"), "[]");
         assert_eq!(safe_images_json("{}"), "[]");
-        let sanitized = safe_images_json(r#"["https://example.com/a.png","</script>"]"#);
-        assert!(sanitized.starts_with('['));
-        assert!(!sanitized.contains("</script>"));
-        assert!(sanitized.contains("<\\/script>"));
+        let sanitized = safe_images_json(
+            r#"["https://example.com/a.png","</script>","data:image/svg+xml;base64,PHN2Zz4=","data:image/png;base64,iVBORw0KGgo=","https://example.com/b.png\"onclick=alert(1)"]"#,
+        );
+        assert_eq!(
+            sanitized,
+            r#"["https://example.com/a.png","data:image/png;base64,iVBORw0KGgo="]"#
+        );
+        assert!(!sanitized.contains('<'));
+        assert!(!sanitized.contains("svg+xml"));
+        assert!(!sanitized.contains("onclick"));
     }
 
     #[tokio::test]

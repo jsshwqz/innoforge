@@ -1444,9 +1444,35 @@ pub async fn api_search_online(
         }
     };
     if let Some(key) = bocha_key {
-        if online_start.elapsed().as_secs() < ONLINE_TOTAL_BUDGET_SECS {
-            if let Ok(provider) = crate::search::providers::bocha::BochaSearchProvider::new(key) {
-                if let Ok(hits) = provider.web_search(&search_query).await {
+        if online_start.elapsed().as_secs() >= ONLINE_TOTAL_BUDGET_SECS {
+            outcome.attempts.push(AttemptReport {
+                source: SourceKind::BochaWeb,
+                status: AttemptStatus::Skipped,
+                latency_ms: 0,
+                hits: 0,
+                error: Some(format!(
+                    "在线检索超时预算已用尽（{}s），博查联网回退未参与",
+                    ONLINE_TOTAL_BUDGET_SECS
+                )),
+                hint: None,
+            });
+        } else {
+            let bocha_start = Instant::now();
+            match crate::search::providers::bocha::BochaSearchProvider::new(key) {
+                Ok(provider) => {
+                    let (hits, status, error_note) = match provider.web_search(&search_query).await
+                    {
+                        Ok(hits) => (hits, AttemptStatus::Success, None),
+                        Err((kind, msg)) => (Vec::new(), AttemptStatus::Failed(kind), Some(msg)),
+                    };
+                    outcome.attempts.push(AttemptReport {
+                        source: SourceKind::BochaWeb,
+                        status,
+                        latency_ms: bocha_start.elapsed().as_millis() as u64,
+                        hits: hits.len(),
+                        error: error_note,
+                        hint: None,
+                    });
                     if !hits.is_empty() {
                         let web_results: Vec<serde_json::Value> = hits
                             .iter()
@@ -1466,7 +1492,7 @@ pub async fn api_search_online(
                             "total": hits.len(),
                             "page": req.page.max(1),
                             "page_size": req.page_size.clamp(1, 50),
-                            "source": "bocha_web",
+                            "source": SourceKind::BochaWeb.as_str(),
                             "attempts": attempts_json(&outcome),
                         });
                         if let Some(h) = upstream_hint.take().filter(|v| !v.is_empty()) {
@@ -1474,6 +1500,16 @@ pub async fn api_search_online(
                         }
                         return Json(out);
                     }
+                }
+                Err(msg) => {
+                    outcome.attempts.push(AttemptReport {
+                        source: SourceKind::BochaWeb,
+                        status: AttemptStatus::Failed(crate::search::model::FailKind::Network),
+                        latency_ms: bocha_start.elapsed().as_millis() as u64,
+                        hits: 0,
+                        error: Some(msg),
+                        hint: None,
+                    });
                 }
             }
         }
@@ -1604,9 +1640,33 @@ pub async fn api_search_vector(
     use crate::patent::SearchType;
 
     let query = req["query"].as_str().unwrap_or("").to_string();
-    let limit = req["limit"].as_u64().unwrap_or(20) as usize;
+    let limit = req["limit"]
+        .as_u64()
+        .or_else(|| req["page_size"].as_u64())
+        .unwrap_or(20)
+        .clamp(1, 100) as usize;
+    let page = req["page"].as_u64().unwrap_or(1).max(1) as usize;
     let k = req["rrf_k"].as_u64().unwrap_or(60) as usize;
     let ipc_raw = req["ipc"].as_str().map(str::to_string);
+    let country_filter = req["country"]
+        .as_str()
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty());
+    let date_from = req["date_from"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let date_to = req["date_to"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let sort_by = req["sort_by"]
+        .as_str()
+        .unwrap_or("relevance")
+        .trim()
+        .to_ascii_lowercase();
 
     if query.is_empty() {
         return Json(json!({"error": "查询不能为空"}));
@@ -1627,16 +1687,16 @@ pub async fn api_search_vector(
         let cjk_subterms = extract_cjk_subterms(&query_terms);
         let cjk_probe_trigrams = extract_cjk_probe_trigrams(&query_terms);
 
-        // 为专利级去重留足候选余量（避免库内多条同号记录把结果截断）
-        let candidate_limit = (limit * 4).clamp(40, 200);
+        // 为专利级去重、筛选和翻页留足候选余量
+        let candidate_limit = (page.saturating_mul(limit).saturating_mul(3)).clamp(60, 400);
 
         // BM25 layer
         let bm25_result: Vec<(String, f64)> = match db.search_smart(
             &query,
             Some(&SearchType::Mixed),
-            None,
-            None,
-            None,
+            country_filter.as_deref(),
+            date_from.as_deref(),
+            date_to.as_deref(),
             1,
             candidate_limit,
         ) {
@@ -1745,7 +1805,8 @@ pub async fn api_search_vector(
         let mut dedup_removed = 0usize;
         let mut ipc_filtered_count = 0usize;
         let mut observed_ipcs: Vec<String> = Vec::new();
-        let mut scored_candidates: Vec<(f64, serde_json::Value, PatentSummary)> = Vec::new();
+        let mut scored_candidates: Vec<(f64, String, serde_json::Value, PatentSummary)> =
+            Vec::new();
 
         for (id, fused_score) in fused {
             let Ok(Some(patent)) = db.get_patent(&id) else {
@@ -1774,6 +1835,29 @@ pub async fn api_search_vector(
                     &locked_ipcs,
                 ) {
                     ipc_filtered_count += 1;
+                    continue;
+                }
+            }
+            if let Some(ref want_country) = country_filter {
+                let p_country = patent.country.trim().to_ascii_uppercase();
+                let p_pn = patent.patent_number.trim().to_ascii_uppercase();
+                if p_country != *want_country && !p_pn.starts_with(want_country) {
+                    continue;
+                }
+            }
+            let patent_date_raw = if !patent.filing_date.trim().is_empty() {
+                patent.filing_date.trim()
+            } else {
+                patent.publication_date.trim()
+            };
+            let patent_date: String = patent_date_raw.chars().take(10).collect();
+            if let Some(ref df) = date_from {
+                if patent_date.is_empty() || patent_date.as_str() < df.as_str() {
+                    continue;
+                }
+            }
+            if let Some(ref dt) = date_to {
+                if patent_date.is_empty() || patent_date.as_str() > dt.as_str() {
                     continue;
                 }
             }
@@ -1910,6 +1994,7 @@ pub async fn api_search_vector(
             };
             scored_candidates.push((
                 rank_key,
+                patent_date,
                 json!({
                     "id": patent.id,
                     "patent_number": patent.patent_number,
@@ -1932,11 +2017,33 @@ pub async fn api_search_vector(
             ));
         }
 
-        scored_candidates
-            .sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        match sort_by.as_str() {
+            "new" | "newest" | "date_desc" => {
+                scored_candidates.sort_by(|a, b| {
+                    b.1.cmp(&a.1)
+                        .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
+                });
+            }
+            "old" | "oldest" | "date_asc" => {
+                scored_candidates.sort_by(|a, b| {
+                    let a_empty = a.1.is_empty();
+                    let b_empty = b.1.is_empty();
+                    a_empty
+                        .cmp(&b_empty)
+                        .then_with(|| a.1.cmp(&b.1))
+                        .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
+                });
+            }
+            _ => {
+                scored_candidates
+                    .sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            }
+        }
+        let total_filtered = scored_candidates.len();
+        let offset = (page.saturating_sub(1)).saturating_mul(limit);
         let mut top_patents: Vec<serde_json::Value> = Vec::new();
         let mut top_summaries: Vec<PatentSummary> = Vec::new();
-        for (_, val, sum) in scored_candidates.into_iter().take(limit) {
+        for (_, _, val, sum) in scored_candidates.into_iter().skip(offset).take(limit) {
             top_patents.push(val);
             top_summaries.push(sum);
         }
@@ -1958,8 +2065,8 @@ pub async fn api_search_vector(
 
         json!({
             "patents": top_patents,
-            "total": top_patents.len(),
-            "page": 1,
+            "total": total_filtered,
+            "page": page,
             "page_size": limit,
             "source": "hybrid",
             "method": "rrf",
@@ -2154,11 +2261,16 @@ pub async fn api_search_single_source(
     }))
 }
 
-/// 根据公开号/DOI 与来源标签判定文献体裁，供全域检索卡片渲染与去重统计复用。
-fn classify_literature_kind(patent_number: &str, source_tag: &str) -> &'static str {
+/// 根据 ID、公开号/DOI 与来源标签判定文献体裁，供全域检索卡片渲染与去重统计复用。
+fn classify_literature_kind(id: &str, patent_number: &str, source_tag: &str) -> &'static str {
     let src = source_tag.to_ascii_lowercase();
     let pn = patent_number.trim();
-    if matches!(
+    let id_lower = id.trim().to_ascii_lowercase();
+    if src == "bocha_web"
+        || (pn.is_empty() && (id_lower.starts_with("http://") || id_lower.starts_with("https://")))
+    {
+        "web"
+    } else if matches!(
         src.as_str(),
         "openalex" | "semantic_scholar" | "pubmed" | "local_paper"
     ) || pn.starts_with("10.")
@@ -2190,6 +2302,7 @@ fn omni_source_display_label(source_tag: &str) -> &'static str {
         "openalex" => "OpenAlex 学术",
         "semantic_scholar" => "Semantic Scholar",
         "pubmed" => "PubMed 医工",
+        "bocha_web" => "博查联网",
         _ => "在线检索",
     }
 }
@@ -2247,7 +2360,7 @@ fn dedup_and_merge_omni_items(
                 entry.summary.filing_date = summary.filing_date;
             }
         } else {
-            let kind = classify_literature_kind(&summary.patent_number, src);
+            let kind = classify_literature_kind(&summary.id, &summary.patent_number, src);
             key_to_idx.insert(dedup_key, entries.len());
             entries.push(MergedEntry {
                 summary,
@@ -2920,7 +3033,7 @@ pub async fn api_export_csv(
     let country = req.country.clone();
     let date_from = req.date_from.clone();
     let date_to = req.date_to.clone();
-    let all_results = tokio::task::spawn_blocking(move || {
+    let (all_results, pub_dates) = tokio::task::spawn_blocking(move || {
         match db.search_smart(
             &query,
             search_type.as_ref(),
@@ -2930,8 +3043,12 @@ pub async fn api_export_csv(
             1,
             10000,
         ) {
-            Ok((p, _, _)) => p,
-            Err(_) => vec![],
+            Ok((p, _, _)) => {
+                let ids: Vec<String> = p.iter().map(|item| item.id.clone()).collect();
+                let dates = db.get_publication_dates_for_ids(&ids).unwrap_or_default();
+                (p, dates)
+            }
+            Err(_) => (vec![], std::collections::HashMap::new()),
         }
     })
     .await
@@ -2940,6 +3057,7 @@ pub async fn api_export_csv(
     let mut csv_data = String::from("专利号,标题,申请人,发明人,申请日,公开日,国家/地区,摘要\n");
     for p in all_results {
         let abstract_preview: String = p.abstract_text.chars().take(150).collect();
+        let pub_date = pub_dates.get(&p.id).map(String::as_str).unwrap_or("");
         let row = format!(
             "{},{},{},{},{},{},{},{}\n",
             escape_csv(&p.patent_number),
@@ -2947,7 +3065,7 @@ pub async fn api_export_csv(
             escape_csv(&p.applicant),
             escape_csv(&p.inventor),
             escape_csv(&p.filing_date),
-            escape_csv(&p.filing_date),
+            escape_csv(pub_date),
             escape_csv(&p.country),
             escape_csv(&abstract_preview)
         );
@@ -4057,5 +4175,155 @@ mod search_dedup_pagination_tests {
         assert_eq!(att["ok"], false);
         assert_eq!(att["status"], "timeout");
         assert_eq!(att["latency_ms"], 10000);
+    }
+
+    #[test]
+    fn classify_literature_kind_marks_bocha_and_url_ids_as_web() {
+        assert_eq!(
+            super::classify_literature_kind("https://example.cn/p/1", "", "bocha_web"),
+            "web"
+        );
+        assert_eq!(
+            super::classify_literature_kind("https://example.cn/p/2", "CN118200456A", "bocha_web"),
+            "web"
+        );
+        assert_eq!(
+            super::classify_literature_kind("https://example.cn/note", "", "other"),
+            "web"
+        );
+        assert_eq!(super::omni_source_display_label("bocha_web"), "博查联网");
+    }
+
+    #[tokio::test]
+    async fn api_search_vector_supports_pagination_country_date_and_sort() {
+        let state = crate::common::init_app_state(":memory:").expect("init app state");
+        let docs = [
+            ("v1", "CN90000001A", "CN", "2022-01-10", "2022-06-10"),
+            ("v2", "CN90000002A", "CN", "2024-03-15", "2024-09-15"),
+            ("v3", "CN90000003A", "CN", "2025-05-20", "2025-11-20"),
+            ("v4", "US90000004A", "US", "2025-07-01", "2025-12-01"),
+        ];
+        for (id, pn, country, fdate, pdate) in docs {
+            let p = crate::patent::Patent {
+                id: id.into(),
+                patent_number: pn.into(),
+                title: "双面液冷碳化硅散热模块".into(),
+                abstract_text: "采用微通道冷板实现双面液冷碳化硅功率模块高效散热。".into(),
+                filing_date: fdate.into(),
+                publication_date: pdate.into(),
+                country: country.into(),
+                ..Default::default()
+            };
+            state.db.insert_patent(&p).expect("insert vector patent");
+        }
+
+        // 国家筛选 + 按最新排序 + 第 1 页与第 2 页互斥
+        let Json(p1) = super::api_search_vector(
+            State(state.clone()),
+            Json(json!({
+                "query": "双面液冷碳化硅",
+                "limit": 2,
+                "page": 1,
+                "country": "CN",
+                "date_from": "2022-01-01",
+                "sort_by": "new"
+            })),
+        )
+        .await;
+        assert_eq!(p1["total"], 3, "CN 过滤后应有 3 条: {p1}");
+        assert_eq!(p1["page"], 1);
+        let arr1 = p1["patents"].as_array().expect("p1 patents");
+        assert_eq!(arr1.len(), 2);
+        assert_eq!(arr1[0]["patent_number"], "CN90000003A");
+        assert_eq!(arr1[1]["patent_number"], "CN90000002A");
+
+        let Json(p2) = super::api_search_vector(
+            State(state.clone()),
+            Json(json!({
+                "query": "双面液冷碳化硅",
+                "limit": 2,
+                "page": 2,
+                "country": "CN",
+                "date_from": "2022-01-01",
+                "sort_by": "new"
+            })),
+        )
+        .await;
+        assert_eq!(p2["total"], 3);
+        assert_eq!(p2["page"], 2);
+        let arr2 = p2["patents"].as_array().expect("p2 patents");
+        assert_eq!(arr2.len(), 1);
+        assert_eq!(arr2[0]["patent_number"], "CN90000001A");
+
+        // 按最旧排序 + date_to 截止
+        let Json(old_res) = super::api_search_vector(
+            State(state),
+            Json(json!({
+                "query": "双面液冷碳化硅",
+                "limit": 10,
+                "page": 1,
+                "country": "CN",
+                "date_to": "2024-12-31",
+                "sort_by": "old"
+            })),
+        )
+        .await;
+        let arr_old = old_res["patents"].as_array().expect("old patents");
+        assert_eq!(
+            arr_old.len(),
+            2,
+            "date_to 过滤后应仅剩 2022/2024: {old_res}"
+        );
+        assert_eq!(arr_old[0]["patent_number"], "CN90000001A");
+        assert_eq!(arr_old[1]["patent_number"], "CN90000002A");
+    }
+
+    #[tokio::test]
+    async fn api_export_csv_outputs_distinct_publication_date() {
+        use axum::body::HttpBody;
+
+        let state = crate::common::init_app_state(":memory:").expect("init app state");
+        let p = crate::patent::Patent {
+            id: "csv-1".into(),
+            patent_number: "CN91000001A".into(),
+            title: "测试导出公开日专利".into(),
+            abstract_text: "验证 CSV 导出公开日与申请日不同。".into(),
+            filing_date: "2024-01-11".into(),
+            publication_date: "2024-08-22".into(),
+            country: "CN".into(),
+            ..Default::default()
+        };
+        state.db.insert_patent(&p).expect("insert csv patent");
+
+        let resp = super::api_export_csv(
+            State(state),
+            Json(crate::patent::SearchRequest {
+                query: "导出公开日".into(),
+                page: 1,
+                page_size: 10,
+                country: None,
+                search_type: None,
+                date_from: None,
+                date_to: None,
+                sort_by: None,
+                region: None,
+                language: None,
+                ipc: None,
+                cpc: None,
+                assignee: None,
+                exact_assignee: false,
+            }),
+        )
+        .await;
+        let mut body = resp.into_body();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = body.data().await {
+            bytes.extend_from_slice(&chunk.expect("csv chunk"));
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            text.contains("2024-01-11,2024-08-22,"),
+            "CSV 必须输出真实申请日与公开日而非重复申请日: {text}"
+        );
     }
 }

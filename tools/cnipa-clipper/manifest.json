@@ -11,6 +11,10 @@
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
   "icons": {
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"

@@ -117,7 +117,7 @@
   async function loadConfig() {
     chrome.runtime.sendMessage({ type: "GET_CONFIG" }, (res) => {
       if (res && res.ok && res.config) {
-        document.getElementById("cfg-server-url").value = res.config.serverUrl || "http://127.0.0.1:3001";
+        document.getElementById("cfg-server-url").value = res.config.serverUrl || "http://127.0.0.1:3000";
         document.getElementById("cfg-token").value = res.config.accessToken || "";
         document.getElementById("cfg-tag").value = res.config.defaultTag || "国知局收录";
       }
@@ -197,7 +197,7 @@
           return;
         }
         setStatus(statusEl, `✅ ${res.message}`, "ok");
-        const base = res.serverUrl || "http://127.0.0.1:3001";
+        const base = res.serverUrl || "http://127.0.0.1:3000";
         const saved = Array.isArray(res.saved) ? res.saved : [];
         openLink.href = saved.length === 1 && saved[0].detail_url
           ? `${base}${saved[0].detail_url}`

@@ -10,12 +10,13 @@
   let clickTimer = null;
   let hideTimer = null;
 
-  function detectNow() {
+  function detectNow(includeDrawings) {
     if (!window.InnoForgeExtractor || typeof window.InnoForgeExtractor.extractPatentsFromDocument !== "function") {
       return { patents: [], selectionMode: "none", pageUrl: window.location.href };
     }
     const res = window.InnoForgeExtractor.extractPatentsFromDocument(document, window.location.href);
     if (
+      includeDrawings &&
       res &&
       Array.isArray(res.patents) &&
       res.patents.length === 1 &&
@@ -131,8 +132,8 @@
       }, 9000);
     }
 
-    function updateBadge() {
-      const detected = detectNow();
+    function updateBadge(includeDrawings) {
+      const detected = detectNow(Boolean(includeDrawings));
       const count = detected.patents.length;
       if (count > 0) {
         badge.textContent = detected.selectionMode === "checked" ? `已选 ${count}` : String(count);
@@ -144,11 +145,11 @@
     }
 
     btnClip.addEventListener("mouseenter", () => {
-      updateBadge();
+      updateBadge(false);
     });
 
     btnClip.addEventListener("click", () => {
-      const detected = updateBadge();
+      const detected = updateBadge(true);
       if (!detected.patents.length) {
         showToast("❌ 当前页未识别到专利条目，请先打开检索结果或专利详情页。", "err");
         return;
@@ -171,11 +172,11 @@
             return;
           }
           const saved = Array.isArray(res.saved) ? res.saved : [];
-          const base = res.serverUrl || "http://127.0.0.1:3001";
+          const base = res.serverUrl || "http://127.0.0.1:3000";
           const linkUrl = saved.length === 1 && saved[0].detail_url
             ? `${base}${saved[0].detail_url}`
             : `${base}/search`;
-          const linkText = saved.length === 1 ? "↗ 打开专利详情" : "↗ 打开创研台查看";
+          const linkText = saved.length === 1 ? "↗ 打开专利详情" : "↗ 在创研台查看";
           showToast(`✅ ${res.message || `已收录 ${res.imported} 件`}`, "ok", linkUrl, linkText);
         }
       );
@@ -267,7 +268,7 @@
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg !== "object") return false;
     if (msg.type === "EXTRACT_CURRENT_PAGE") {
-      sendResponse(detectNow());
+      sendResponse(detectNow(true));
       return true;
     }
     if (msg.type === "CLEAR_PAGE_SELECTION") {

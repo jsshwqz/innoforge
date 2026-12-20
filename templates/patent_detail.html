@@ -24,8 +24,8 @@
                     <button class="ai-btn" onclick="aiSummarize()">🤖 <span data-i18n="detail.analyze"></span></button>
                     <button class="ai-btn" id="load-full-btn" onclick="loadFullText()" data-i18n="detail.loadFullBtn">📄 加载全文</button>
                     <button class="ai-btn" id="view-original-pdf-btn" style="display:none;background:#1f6feb;" onclick="openOriginalPatentPdf()" data-i18n="detail.viewOriginalPdfBtn">📑 查看原版 PDF</button>
-                    <button class="ai-btn violet" onclick="window.open('/api/patent/pdf/{{id}}','_blank')" data-i18n="detail.printPdfBtn">🖨️ 打印 / 保存 PDF</button>
-                    <button class="ai-btn green" onclick="window.location.href='/compare?patent={{patent_number}}&id={{id}}'" data-i18n="detail.compareBtn">⚖️ 对比分析</button>
+                    <button class="ai-btn violet" id="print-pdf-btn" data-patent-id="{{id}}" data-i18n="detail.printPdfBtn">🖨️ 打印 / 保存 PDF</button>
+                    <button class="ai-btn green" id="compare-patent-btn" data-patent-id="{{id}}" data-patent-number="{{patent_number}}" data-i18n="detail.compareBtn">⚖️ 对比分析</button>
                     <button class="ai-btn orange" id="collect-btn" onclick="toggleCollect()" data-i18n="detail.collectBtn">⭐ 收藏</button>
                 </div>
             </div>
@@ -167,10 +167,6 @@
     <script src="/static/i18n.js"></script>
     <script src="/static/cad.js"></script>
     <script>
-    // Allow inline event handlers in sanitized HTML
-    if (typeof DOMPurify !== 'undefined' && DOMPurify.setConfig) {
-        DOMPurify.setConfig({ADD_ATTR: ['onclick', 'onkeydown', 'onchange', 'oninput']});
-    }
     // Ensure DOMPurify never throws even if script failed to load
     if (typeof DOMPurify === 'undefined' || typeof DOMPurify.sanitize !== 'function') {
         window.DOMPurify = { sanitize: function(html) {
@@ -178,6 +174,32 @@
                        .replace(/on\w+="[^"]*"/gi, '').replace(/on\w+='[^']*'/gi, '');
         }};
     }
+    function isSafeImageUrl(url) {
+        if (typeof url !== 'string') return false;
+        var s = url.trim();
+        if (!s || /["'<>\\\s]/.test(s)) return false;
+        if (s.indexOf('data:image/') === 0) {
+            return /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(s);
+        }
+        return s.indexOf('https://') === 0 || s.indexOf('http://') === 0 || s.indexOf('/api/') === 0;
+    }
+    (function() {
+        var printBtn = document.getElementById('print-pdf-btn');
+        if (printBtn) {
+            printBtn.addEventListener('click', function() {
+                var pid = printBtn.getAttribute('data-patent-id') || '';
+                window.open('/api/patent/pdf/' + encodeURIComponent(pid), '_blank');
+            });
+        }
+        var cmpBtn = document.getElementById('compare-patent-btn');
+        if (cmpBtn) {
+            cmpBtn.addEventListener('click', function() {
+                var pid = cmpBtn.getAttribute('data-patent-id') || '';
+                var pnum = cmpBtn.getAttribute('data-patent-number') || '';
+                window.location.href = '/compare?patent=' + encodeURIComponent(pnum) + '&id=' + encodeURIComponent(pid);
+            });
+        }
+    })();
 
     function escapeHtml(s) {
         if (s == null) return '';
@@ -739,8 +761,10 @@
         errDiv.style.color = '#f85149';
         errDiv.innerHTML = DOMPurify.sanitize(
             escapeHtml(errText).replace(/\n/g, '<br>') +
-            '<br><button onclick="retryPatentSend()" class="btn-retry" style="background:#21262d;color:#c9d1d9;border:1px solid #30363d;padding:4px 12px;border-radius:4px;cursor:pointer;margin-top:8px;font-size:0.85em;">' + t('ai.retry') + '</button>'
+            '<br><button type="button" class="btn-retry" style="background:#21262d;color:#c9d1d9;border:1px solid #30363d;padding:4px 12px;border-radius:4px;cursor:pointer;margin-top:8px;font-size:0.85em;">' + escapeHtml(t('ai.retry')) + '</button>'
         );
+        var retryBtn = errDiv.querySelector('.btn-retry');
+        if (retryBtn) retryBtn.addEventListener('click', retryPatentSend);
         loadEl.parentNode.replaceChild(errDiv, loadEl);
     }
 
@@ -999,26 +1023,53 @@
             return;
         }
 
-        var html = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">';
-        html += '<span style="color:#58a6ff;font-weight:bold;">共 ' + images.length + ' 张图纸</span>';
-        html += '</div>';
+        container.innerHTML = '';
+        var safeImages = images.filter(isSafeImageUrl);
+        if (safeImages.length === 0) {
+            var noSafeP = document.createElement('p');
+            noSafeP.style.cssText = 'color:#8b949e;padding:20px;text-align:center;';
+            noSafeP.textContent = '暂无可用附图';
+            container.appendChild(noSafeP);
+            return;
+        }
+        var headerDiv = document.createElement('div');
+        headerDiv.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;';
+        var countSpan = document.createElement('span');
+        countSpan.style.cssText = 'color:#58a6ff;font-weight:bold;';
+        countSpan.textContent = '共 ' + safeImages.length + ' 张图纸';
+        headerDiv.appendChild(countSpan);
+        container.appendChild(headerDiv);
 
-        html += '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;">';
-        images.forEach(function(url, idx) {
+        var gridDiv = document.createElement('div');
+        gridDiv.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;';
+        safeImages.forEach(function(url, idx) {
             // Data URLs (extracted directly from patent PDF) or local API paths render directly;
             // external Google patent image URLs go through the local proxy.
             var proxyUrl = (url.indexOf('data:image/') === 0 || url.indexOf('/api/') === 0)
                 ? url
                 : ('/api/patent/image-proxy?url=' + encodeURIComponent(url));
-            html += '<div class="drawing-card" style="background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:8px;text-align:center;">';
-            html += '<a href="' + proxyUrl + '" target="_blank">';
-            html += '<img src="' + proxyUrl + '" data-orig-url="' + escapeHtml(url) + '" alt="图 ' + (idx + 1) + '" style="max-width:100%;max-height:420px;border-radius:6px;background:#ffffff;padding:12px;box-sizing:border-box;" loading="lazy">';
-            html += '</a>';
-            html += '<div style="color:#8b949e;font-size:0.8em;margin-top:4px;">图 ' + (idx + 1) + '</div>';
-            html += '</div>';
+            var card = document.createElement('div');
+            card.className = 'drawing-card';
+            card.style.cssText = 'background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:8px;text-align:center;';
+            var link = document.createElement('a');
+            link.href = proxyUrl;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            var img = document.createElement('img');
+            img.src = proxyUrl;
+            img.setAttribute('data-orig-url', url);
+            img.alt = '图 ' + (idx + 1);
+            img.style.cssText = 'max-width:100%;max-height:420px;border-radius:6px;background:#ffffff;padding:12px;box-sizing:border-box;';
+            img.loading = 'lazy';
+            link.appendChild(img);
+            card.appendChild(link);
+            var cap = document.createElement('div');
+            cap.style.cssText = 'color:#8b949e;font-size:0.8em;margin-top:4px;';
+            cap.textContent = '图 ' + (idx + 1);
+            card.appendChild(cap);
+            gridDiv.appendChild(card);
         });
-        html += '</div>';
-        container.innerHTML = DOMPurify.sanitize(html);
+        container.appendChild(gridDiv);
         container.querySelectorAll('img').forEach(function(img) {
             img.addEventListener('error', function() {
                 var card = img.closest('.drawing-card');
@@ -1704,7 +1755,7 @@
                 var tagSpan = document.createElement('span');
                 tagSpan.style.cssText = 'background:#1f6feb;color:white;padding:2px 8px;border-radius:10px;font-size:0.8em;cursor:pointer;';
                 tagSpan.textContent = tagName + ' ✕';
-                tagSpan.setAttribute('onclick', "removeTag('" + tagName.replace(/'/g, "\\'") + "')");
+                tagSpan.addEventListener('click', function() { removeTag(tagName); });
                 tagsContainer.appendChild(tagSpan);
                 tagsContainer.appendChild(document.createTextNode(' '));
             });
@@ -1770,12 +1821,12 @@
                 if (round.response_date) html += '<div style="font-size: 13px; color: #666;">' + escapeHtml(t('oa.workflow.responseDate')) + ': ' + escapeHtml(round.response_date) + '</div>';
                 if (round.strategy_used) html += '<div style="font-size: 13px; color: #666;">' + escapeHtml(t('oa.workflow.strategy')) + ': ' + escapeHtml(round.strategy_used) + '</div>';
                 if (round.quality_score != null) html += '<div style="font-size: 13px; color: #666;">' + escapeHtml(t('oa.workflow.qualityScore')) + ': ' + round.quality_score.toFixed(1) + '</div>';
-                html += '<button class="btn-link" onclick="toggleRoundDetail(\'' + roundIdAttr + '\')" data-i18n="oa.workflow.viewDetail" style="margin-top: 8px; font-size: 13px;">' + viewDetailLabel + '</button>';
+                html += '<button type="button" class="btn-link oa-round-toggle-btn" data-round-id="' + roundIdAttr + '" data-i18n="oa.workflow.viewDetail" style="margin-top: 8px; font-size: 13px;">' + viewDetailLabel + '</button>';
                 html += '<div id="round-detail-' + roundIdAttr + '" style="display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid #ddd;">';
                 if (round.oa_text) html += '<div style="margin-bottom: 8px;"><strong>OA:</strong><pre style="white-space: pre-wrap; max-height: 200px; overflow-y: auto; font-size: 13px;">' + escapeHtml(round.oa_text) + '</pre></div>';
                 if (round.response_text) html += '<div style="margin-bottom: 8px;"><strong>答复:</strong><pre style="white-space: pre-wrap; max-height: 200px; overflow-y: auto; font-size: 13px;">' + escapeHtml(round.response_text) + '</pre></div>';
                 if (round.notes) html += '<div style="margin-bottom: 8px;"><strong>' + escapeHtml(t('oa.workflow.notes')) + ':</strong> ' + escapeHtml(round.notes) + '</div>';
-                html += '<div><label>' + escapeHtml(t('oa.workflow.result')) + ':</label> <select id="result-select-' + roundIdAttr + '" onchange="updateRoundResult(\'' + roundIdAttr + '\')">';
+                html += '<div><label>' + escapeHtml(t('oa.workflow.result')) + ':</label> <select id="result-select-' + roundIdAttr + '" class="oa-round-result-select" data-round-id="' + roundIdAttr + '">';
                 html += '<option value="">' + escapeHtml(t('oa.workflow.pending')) + '</option>';
                 html += '<option value="accepted"' + (round.result === 'accepted' ? ' selected' : '') + '>' + escapeHtml(t('oa.workflow.accepted')) + '</option>';
                 html += '<option value="rejected"' + (round.result === 'rejected' ? ' selected' : '') + '>' + escapeHtml(t('oa.workflow.rejected')) + '</option>';
@@ -1784,7 +1835,13 @@
                 html += '</div>';
                 html += '</div>';
             });
-            container.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ['onclick', 'onchange'] });
+            container.innerHTML = DOMPurify.sanitize(html);
+            container.querySelectorAll('.oa-round-toggle-btn').forEach(function(btn) {
+                btn.addEventListener('click', function() { toggleRoundDetail(btn.getAttribute('data-round-id') || ''); });
+            });
+            container.querySelectorAll('.oa-round-result-select').forEach(function(sel) {
+                sel.addEventListener('change', function() { updateRoundResult(sel.getAttribute('data-round-id') || ''); });
+            });
             if (typeof applyI18nCommon === 'function') applyI18nCommon();
         } catch (e) {
             container.innerHTML = '<p class="muted">Error: ' + escapeHtml(e.message) + '</p>';
@@ -1995,7 +2052,7 @@
                 const active = vragActiveNumeral === String(p.number);
                 const bg = active ? '#1f6feb' : '#21262d';
                 const border = active ? '#58a6ff' : '#30363d';
-                html += '<button type="button" class="vrag-part-card" data-part-num="' + num + '" onclick="selectDrawingPart(\'' + num + '\')" '
+                html += '<button type="button" class="vrag-part-card" data-part-num="' + num + '" '
                     + 'style="padding:4px 10px;border-radius:14px;border:1px solid ' + border + ';background:' + bg + ';color:#f0f6fc;cursor:pointer;font-size:12px;white-space:nowrap;">'
                     + '<strong>[' + num + ']</strong> ' + escapeHtml(p.name)
                     + '</button>';
@@ -2019,6 +2076,9 @@
             html += '</div></details>';
         }
         panel.innerHTML = safeSanitize(html);
+        panel.querySelectorAll('.vrag-part-card').forEach(function(btn) {
+            btn.addEventListener('click', function() { selectDrawingPart(btn.getAttribute('data-part-num') || ''); });
+        });
     }
 
     function decorateTextWithNumeralLinks(parts) {
@@ -2041,7 +2101,6 @@
                 const name = String(p.name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
                 if (!num || !name) return;
                 const chipStart = '<span class="vrag-text-ref" data-part-num="' + escapeHtml(p.number) + '" '
-                    + 'onclick="focusDrawingPart(\'' + escapeHtml(p.number) + '\')" '
                     + 'title="点击联动高亮附图与部件 [' + escapeHtml(p.number) + '] ' + escapeHtml(p.name) + '" '
                     + 'style="background:rgba(88,166,255,0.16);border-bottom:1px dashed #58a6ff;color:#79c0ff;cursor:pointer;padding:0 2px;border-radius:3px;">';
                 const reInline = new RegExp('(' + name + '[ \\t]*[（(]?' + num + '[）)]?)', 'g');
@@ -2050,6 +2109,9 @@
                 escaped = escaped.replace(reLegend, chipStart + '$1</span>');
             });
             preEl.innerHTML = safeSanitize(escaped);
+            preEl.querySelectorAll('.vrag-text-ref').forEach(function(span) {
+                span.addEventListener('click', function() { focusDrawingPart(span.getAttribute('data-part-num') || ''); });
+            });
             preEl.dataset.vragDecorated = '1';
         });
     }
@@ -2083,10 +2145,10 @@
         html += '<strong style="color:#ffd33d;">📍 部件 [' + escapeHtml(part.number) + '] ' + escapeHtml(part.name) + ' 正文引用段落 (' + snips.length + ')</strong>';
         html += '<span style="display:flex;gap:6px;">';
         if (part.in_claims) {
-            html += '<button type="button" class="btn-secondary" style="padding:2px 8px;font-size:11px;" onclick="jumpToNumeralInTab(\'claims\', \'' + escapeHtml(part.number) + '\')">跳转权利要求</button>';
+            html += '<button type="button" class="btn-secondary vrag-jump-btn" data-jump-tab="claims" data-part-num="' + escapeHtml(part.number) + '" style="padding:2px 8px;font-size:11px;">跳转权利要求</button>';
         }
         if (part.in_description) {
-            html += '<button type="button" class="btn-secondary" style="padding:2px 8px;font-size:11px;" onclick="jumpToNumeralInTab(\'description\', \'' + escapeHtml(part.number) + '\')">跳转说明书</button>';
+            html += '<button type="button" class="btn-secondary vrag-jump-btn" data-jump-tab="description" data-part-num="' + escapeHtml(part.number) + '" style="padding:2px 8px;font-size:11px;">跳转说明书</button>';
         }
         html += '</span></div>';
         if (snips.length === 0) {
@@ -2099,6 +2161,11 @@
             html += '</div>';
         }
         box.innerHTML = safeSanitize(html);
+        box.querySelectorAll('.vrag-jump-btn').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+                jumpToNumeralInTab(btn.getAttribute('data-jump-tab') || 'claims', btn.getAttribute('data-part-num') || '');
+            });
+        });
         box.style.display = 'block';
     }
 

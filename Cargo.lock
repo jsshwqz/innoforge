@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "innoforge"
-version = "0.9.96"
+version = "0.9.97"
 dependencies = [
  "anyhow",
  "async-stream",
