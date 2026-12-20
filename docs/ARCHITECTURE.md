@@ -174,7 +174,7 @@ PipelineStep 枚举（16 步固定序列）:
 
 ```bash
 cargo build --release --bin innoforge
-./target/release/innoforge    # 默认 http://0.0.0.0:3000
+./target/release/innoforge    # 默认 http://127.0.0.1:3000（回环；INNOFORGE_BIND_HOST 改绑定地址）
 ```
 
 ### 2. Docker 容器 / Docker Container
