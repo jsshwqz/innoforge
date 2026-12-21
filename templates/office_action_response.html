@@ -515,6 +515,9 @@
         if (oaInput) { oaInput.disabled = false; oaInput.value = ''; }
         var oaFileTag = document.getElementById('oa-file-tag');
         if (oaFileTag) oaFileTag.innerHTML = '';
+        // 重置 UI：现行权利要求书
+        var currentClaimsTa = document.getElementById('current-claims');
+        if (currentClaimsTa) { currentClaimsTa.disabled = false; currentClaimsTa.value = ''; }
         // 重置 UI：对比文献 — 只保留第一行，清空内容
         var refRows = document.querySelectorAll('.ref-row');
         for (var i = refRows.length - 1; i >= 1; i--) { refRows[i].remove(); }
@@ -1263,7 +1266,8 @@
         var oa = getOA();
         var responseText = getLastResponseText();
         if (!responseText || responseText.length < 50) {
-            alert(t('oa.preview.needResponse') || '请先生成答复文本');
+            var previewMsg = t('oa.preview.needResponse') || '请先生成答复文本';
+            if (typeof window.showToast === 'function') window.showToast(previewMsg, 'warning');
             return;
         }
         var btn = document.getElementById('btn-examiner-preview');
@@ -1555,7 +1559,8 @@
             }
         }
         if (!responseText || responseText.trim().length < 50) {
-            alert(t('oa.quality.noResponse') || '请先生成答复文本');
+            var qMsg = t('oa.quality.noResponse') || '请先生成答复文本';
+            if (typeof window.showToast === 'function') window.showToast(qMsg, 'warning');
             return;
         }
         var oaContent = typeof oa === 'string' ? oa : ((oa && oa.content) || '');
@@ -1953,8 +1958,9 @@
     async function autoFetchRefs() {
         var oa = getOA();
         var oaText = extractText(oa);
-        if (!oaText || oaText.length < 50) {
-            alert(t('oar.alertOA') || '请先输入 OA 文本');
+        if (!oaText || oaText.trim().length < 10) {
+            var oaMsg = t('oar.alertOA') || '请先输入 OA 文本';
+            if (typeof window.showToast === 'function') window.showToast(oaMsg, 'warning');
             return;
         }
         var btn = document.getElementById('btn-auto-fetch-refs');
@@ -4958,7 +4964,13 @@
             if (oaLabel) oaLabel.textContent = i18nLang === 'en' ? '🎓 Reviewer Comments (Major / Minor)' : '🎓 审稿人意见（Reviewer Comments）';
             if (oaInput) oaInput.placeholder = i18nLang === 'en' ? 'Paste or upload Reviewer #1 / #2 comments' : '直接输入、粘贴或上传审稿人逐条意见全文';
             if (refLabel) refLabel.textContent = i18nLang === 'en' ? '📚 Cited Papers / Experimental Tables (Optional)' : '📚 审稿人提及的对比文献 / 实验数据表（可选）';
-            if (deadlineSec) deadlineSec.style.display = 'none';
+            if (deadlineSec) {
+                if (!deadlineSec.dataset.hiddenByMode) {
+                    deadlineSec.dataset.prevDisplay = deadlineSec.style.display || '';
+                }
+                deadlineSec.dataset.hiddenByMode = '1';
+                deadlineSec.style.display = 'none';
+            }
         } else if (oaType === 'pre_filing_devil') {
             if (myLabel) myLabel.textContent = i18nLang === 'en' ? '😈 Draft Patent / Technical Disclosure' : '😈 待提交专利草稿 / 技术交底书';
             if (myInput) myInput.placeholder = i18nLang === 'en' ? 'Upload or paste your patent draft / disclosure' : '上传、拖入或粘贴待提交专利交底书或权利要求草稿';
@@ -4967,7 +4979,13 @@
             if (oaLabel) oaLabel.textContent = i18nLang === 'en' ? '🎯 Pre-Exam Focus / Target Field (Optional)' : '🎯 预审重点 / 拟投领域说明（可选，不填默认全面挑刺）';
             if (oaInput) oaInput.placeholder = i18nLang === 'en' ? 'Optional: leave blank for a full CNIPA devil-examiner stress test' : '可选：留空则默认按国知局最严实审标准全面挑刺';
             if (refLabel) refLabel.textContent = i18nLang === 'en' ? '📚 Known Prior Art / Competitor Patents (Optional)' : '📚 已知对比专利 / 竞品文献（可选）';
-            if (deadlineSec) deadlineSec.style.display = 'none';
+            if (deadlineSec) {
+                if (!deadlineSec.dataset.hiddenByMode) {
+                    deadlineSec.dataset.prevDisplay = deadlineSec.style.display || '';
+                }
+                deadlineSec.dataset.hiddenByMode = '1';
+                deadlineSec.style.display = 'none';
+            }
         } else {
             if (myLabel) myLabel.textContent = t('oar.myPatent') || '我的专利（本申请）';
             if (myInput) myInput.placeholder = t('oar.myPatentPlaceholder') || '输入专利号或内部 ID';
@@ -4976,6 +4994,12 @@
             if (oaLabel) oaLabel.textContent = t('oar.oaLabel') || '审查意见通知书';
             if (oaInput) oaInput.placeholder = t('oar.oaPlaceholder') || '请粘贴审查意见全文或上传文件';
             if (refLabel) refLabel.textContent = t('oar.refLabel') || '对比文献';
+            if (deadlineSec && deadlineSec.dataset.hiddenByMode === '1') {
+                var restoreDisplay = deadlineSec.dataset.prevDisplay;
+                deadlineSec.style.display = (restoreDisplay && restoreDisplay !== 'none') ? restoreDisplay : '';
+                delete deadlineSec.dataset.hiddenByMode;
+                delete deadlineSec.dataset.prevDisplay;
+            }
         }
     }
 
@@ -5042,6 +5066,8 @@
             select.appendChild(defaultOpt);
             data.rounds.forEach(function(round) {
                 const typeLabel = {
+                    'first_exam': '一审审查意见',
+                    'second_exam': '二审审查意见',
                     'first_rejection': '一审驳回',
                     'second_rejection': '二审驳回',
                     'reexamination': '复审',
@@ -5403,10 +5429,11 @@
                 collectedEvidence = data.evidence || [];
                 renderEvidenceCenter(data);
             } else {
-                alert((data.message || '收集失败'));
+                var evErr = data.message || '收集失败';
+                if (typeof window.showToast === 'function') window.showToast(evErr, 'error');
             }
         } catch (e) {
-            alert('证据收集请求失败: ' + e.message);
+            if (typeof window.showToast === 'function') window.showToast('证据收集请求失败: ' + e.message, 'error');
         }
 
         btn.disabled = false;
@@ -5505,15 +5532,22 @@
             });
         }
 
-        // 终稿
-        html += '<div style="margin-top:16px;padding:12px;border:1px solid #58a6ff;border-radius:6px;background:#161b22;">';
-        var convText = data.converged ? (t('oa.adversarial.converged') || '已收敛') : (t('oa.adversarial.notConverged') || '未完全收敛');
-        var convIcon = data.converged ? '✅' : '⚠️';
-        var goalText = data.goal_achieved ? '🎯 目标达成' : '🎯 目标未达成';
-        var goalColor = data.goal_achieved ? '#3fb950' : '#d29922';
+        // 终稿（若 AI 调用失败中止，必须明确标红失败而非伪装成“终稿答复书”）
+        var aborted = !data.converged && (data.confidence_score === 0 || String(data.final_response || '').indexOf('中止') >= 0 || String(data.final_response || '').indexOf('终稿整合失败') >= 0);
+        var borderColor = aborted ? '#f85149' : '#58a6ff';
+        html += '<div style="margin-top:16px;padding:12px;border:1px solid ' + borderColor + ';border-radius:6px;background:#161b22;">';
+        var convText = aborted
+            ? (i18nLang === 'en' ? 'Aborted (AI unavailable)' : '已中止（AI 调用失败）')
+            : (data.converged ? (t('oa.adversarial.converged') || '已收敛') : (t('oa.adversarial.notConverged') || '未完全收敛'));
+        var convIcon = aborted ? '❌' : (data.converged ? '✅' : '⚠️');
+        var headingTitle = aborted
+            ? (i18nLang === 'en' ? 'Adversarial Deliberation Failed' : '多轮对抗推演未完成')
+            : (t('oa.adversarial.final') || '终稿答复书');
+        var goalText = aborted ? 'AI 服务未就绪/失败，未达成目标' : (data.goal_achieved ? '🎯 目标达成' : '🎯 目标未达成');
+        var goalColor = aborted ? '#f85149' : (data.goal_achieved ? '#3fb950' : '#d29922');
         var thresholdPct = Math.round((data.goal_threshold || 0.85) * 100);
-        html += '<div style="font-size:14px;font-weight:600;color:#58a6ff;">' + convIcon + ' ' + (t('oa.adversarial.final') || '终稿答复书') + ' — ' + (t('oa.adversarial.confidence') || '信心度') + ': ' + Math.round(data.confidence_score * 100) + '% — ' + escapeHtmlOa(convText) + '</div>';
-        html += '<div style="font-size:12px;color:' + goalColor + ';margin-top:4px;">' + escapeHtmlOa(goalText) + '（阈值' + thresholdPct + '%，实际' + Math.round(data.confidence_score * 100) + '%，' + escapeHtmlOa(String(data.rounds_completed || 0)) + '轮）</div>';
+        html += '<div style="font-size:14px;font-weight:600;color:' + borderColor + ';">' + convIcon + ' ' + escapeHtmlOa(headingTitle) + ' — ' + (t('oa.adversarial.confidence') || '信心度') + ': ' + Math.round((data.confidence_score || 0) * 100) + '% — ' + escapeHtmlOa(convText) + '</div>';
+        html += '<div style="font-size:12px;color:' + goalColor + ';margin-top:4px;">' + escapeHtmlOa(goalText) + '（阈值' + thresholdPct + '%，实际' + Math.round((data.confidence_score || 0) * 100) + '%，' + escapeHtmlOa(String(data.rounds_completed || 0)) + '轮）</div>';
         html += '<div style="font-size:13px;line-height:1.8;color:#c9d1d9;margin-top:8px;white-space:pre-wrap;">' + DOMPurify.sanitize(renderMarkdown(data.final_response || '')) + '</div>';
 
         // 风险点

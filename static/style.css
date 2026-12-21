@@ -736,8 +736,8 @@ input[type="checkbox"] { accent-color: var(--accent); color-scheme: dark; }
 .paste-modal h3 { color: var(--text-primary); margin: 0 0 var(--sp-2) 0; font-size: var(--fs-xl); }
 .paste-modal textarea { flex: 1; min-height: 260px; resize: vertical; line-height: 1.6; }
 .paste-modal .modal-btns { display: flex; gap: var(--sp-2); margin-top: var(--sp-3); justify-content: flex-end; }
-.paste-modal .btn-modal-ok { background: var(--accent); color: #fff; }
-.paste-modal .btn-modal-ok:hover { background: var(--accent-hover); }
+.paste-modal .btn-modal-ok, .confirm-modal .btn-modal-ok { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 6px 16px; cursor: pointer; }
+.paste-modal .btn-modal-ok:hover, .confirm-modal .btn-modal-ok:hover { background: var(--accent-hover); }
 .paste-title-input { margin-bottom: var(--sp-2); }
 
 /* ---------- 14. Result / Analysis ---------- */

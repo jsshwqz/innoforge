@@ -143,20 +143,91 @@ pub struct PaperLatexBundle {
     pub plot_data: Option<SimulationPlotData>,
 }
 
+/// 判断创意/特征卡是否明显属于机电、传动、阀门或闭环控制领域（忽略“不含/无需/不涉及”否定子句）
+pub fn ctx_looks_electromechanical(ctx: &PipelineContext, feature_cards: &[FeatureCard]) -> bool {
+    let mut text = format!(
+        "{} {} {} {}",
+        ctx.title,
+        ctx.description,
+        ctx.technical_domain,
+        ctx.keywords.join(" ")
+    )
+    .to_ascii_lowercase();
+    for c in feature_cards {
+        text.push(' ');
+        text.push_str(&c.title.to_ascii_lowercase());
+        text.push(' ');
+        text.push_str(&c.core_structure.to_ascii_lowercase());
+    }
+    const EM_KEYWORDS: &[&str] = &[
+        "闭环控制",
+        "pid控制",
+        "pid调节",
+        "pid 控制器",
+        "plc",
+        "iec 61131",
+        "伺服",
+        "变频",
+        "温控系统",
+        "电机",
+        "执行器",
+        "致动器",
+        "电磁阀",
+        "比例阀",
+        "微阀",
+        "微流控",
+        "阀座",
+        "压电",
+        "膜片",
+        "阀门",
+        "隔膜阀",
+        "阻尼器",
+        "机器人",
+        "传动",
+        "关节",
+        "轴承",
+        "壳体",
+        "传感器",
+        "电控",
+        "机械",
+    ];
+    for clause in text.split(['，', ',', '。', '；', ';', '\n']) {
+        let trimmed = clause.trim();
+        if trimmed.is_empty()
+            || trimmed.contains("不含")
+            || trimmed.contains("不包括")
+            || trimmed.contains("无需")
+            || trimmed.contains("不涉及")
+        {
+            continue;
+        }
+        if EM_KEYWORDS.iter().any(|kw| trimmed.contains(kw)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// 基于流水线上下文、特征卡与沙箱实验指标（`ctx.experiment_results`）生成《工程落地交付包》
 #[allow(dead_code)]
 pub fn build_engineering_bom_pack(
     ctx: &PipelineContext,
     feature_cards: &[FeatureCard],
 ) -> EngineeringDeliverablePack {
+    let is_em = ctx_looks_electromechanical(ctx, feature_cards);
     let bom_items = build_bom_items(ctx, feature_cards);
-    let control_io_spec_md = build_control_io_spec(ctx, &bom_items);
+    let control_io_spec_md = build_control_io_spec_for_domain(ctx, &bom_items, is_em);
     let bench_test_outline_md = build_bench_test_outline(ctx);
 
-    let mut bom_table = String::from(
-        "## 一、机械与电控分类 BOM 清单\n\n\
-         | 序号 | 部件名称 | 类别 | 规格/结构摘要 | 来源特征 |\n\
-         | :---: | :--- | :--- | :--- | :--- |\n",
+    let bom_heading = if is_em {
+        "## 一、机械与电控分类 BOM 清单\n\n"
+    } else {
+        "## 一、物料、配方与关键组件清单\n\n"
+    };
+    let mut bom_table = format!(
+        "{bom_heading}\
+         | 序号 | 部件/物料名称 | 类别 | 规格/结构摘要 | 来源特征 |\n\
+         | :---: | :--- | :--- | :--- | :--- |\n"
     );
     for item in &bom_items {
         bom_table.push_str(&format!(
@@ -170,7 +241,11 @@ pub fn build_engineering_bom_pack(
     }
 
     let domain_label = if ctx.technical_domain.trim().is_empty() {
-        "通用工程与机电控制"
+        if is_em {
+            "通用工程与机电控制"
+        } else {
+            "综合技术方案"
+        }
     } else {
         ctx.technical_domain.trim()
     };
@@ -661,12 +736,47 @@ fn classify_keyword_category(keyword: &str) -> &'static str {
     }
 }
 
+#[allow(dead_code)]
 fn build_control_io_spec(ctx: &PipelineContext, bom_items: &[BomItem]) -> String {
+    build_control_io_spec_for_domain(ctx, bom_items, true)
+}
+
+fn build_control_io_spec_for_domain(
+    ctx: &PipelineContext,
+    bom_items: &[BomItem],
+    is_em: bool,
+) -> String {
     let successful: Vec<&ExperimentResult> = ctx
         .experiment_results
         .iter()
         .filter(|e| e.success)
         .collect();
+
+    if !is_em {
+        let mut md = String::from("## 二、工艺参数、表征指标与实验验证接口\n\n");
+        md.push_str(
+            "- **适用说明**：当前方案暂无显式电控特征（未检测到典型机械/电控/PLC 特征），默认不强制生成电气 IO 分配与状态机代码（若后续增加自动化台架或在线监测，可按需补充控制方案）。\n\n",
+        );
+        if successful.is_empty() {
+            md.push_str(&format!(
+                "- **关键工艺与表征参数**：{tag}（请在「实测实验数据回填」上传 CSV/TSV 曲线或补充台架验证结果，严禁填报估算值）。\n",
+                tag = MISSING_CALIBRATION_TAG
+            ));
+        } else {
+            for (idx, exp) in successful.iter().enumerate() {
+                let metrics_raw = exp.metrics.to_string();
+                let metrics_summary = safe_truncate_chars(metrics_raw.trim(), 200);
+                md.push_str(&format!(
+                    "- **实测/计算基准 #{}（{}，耗时 {} ms）**：`metrics`: `{}`\n",
+                    idx + 1,
+                    exp.language,
+                    exp.duration_ms,
+                    metrics_summary
+                ));
+            }
+        }
+        return md;
+    }
 
     let mut md = String::from("## 二、电气控制 IO 分配与状态机规格\n\n");
 
@@ -1576,9 +1686,22 @@ pub fn build_paper_latex_bundle_with_template(
     fallback_sim: Option<&StepSimulationData>,
     template: PaperLatexTemplate,
 ) -> PaperLatexBundle {
+    build_paper_latex_bundle_with_plot(ctx, feature_cards, db_patents, fallback_sim, None, template)
+}
+
+pub fn build_paper_latex_bundle_with_plot(
+    ctx: &PipelineContext,
+    feature_cards: &[FeatureCard],
+    db_patents: &[Patent],
+    fallback_sim: Option<&StepSimulationData>,
+    real_plot: Option<&SimulationPlotData>,
+    template: PaperLatexTemplate,
+) -> PaperLatexBundle {
     let bib_entries = extract_verified_bib_entries(ctx, db_patents);
     let bibtex_content = format_bibtex(&bib_entries);
-    let plot_data = extract_simulation_plot_data(ctx, fallback_sim);
+    let plot_data = real_plot
+        .cloned()
+        .or_else(|| extract_simulation_plot_data(ctx, fallback_sim));
     let has_step13_simulation = plot_data.as_ref().is_some_and(|p| p.from_step13);
     let simulation_svg = match &plot_data {
         Some(plot) => render_simulation_svg(plot),
@@ -1668,12 +1791,7 @@ pub fn build_paper_latex_bundle_with_template(
             .iter()
             .filter(|e| e.success)
             .collect();
-        if successful.is_empty() {
-            format!(
-                "\\noindent\\textit{{{}}}\n",
-                escape_latex(MISSING_CALIBRATION_TAG)
-            )
-        } else {
+        if !successful.is_empty() {
             let mut tbl = String::from(
                 "\\begin{table}[htbp]\n\\centering\n\\caption{Step 13 Numerical Experiment Metrics}\n\\begin{tabular}{llp{7.5cm}}\n\\toprule\nRun & Duration (ms) & Verified Metrics \\\\\n\\midrule\n",
             );
@@ -1687,6 +1805,43 @@ pub fn build_paper_latex_bundle_with_template(
             }
             tbl.push_str("\\bottomrule\n\\end{tabular}\n\\end{table}\n");
             tbl
+        } else if let Some(p) = &plot_data {
+            if !p.series.is_empty() && !p.x_values.is_empty() {
+                let mut tbl = format!(
+                    "\\begin{{table}}[htbp]\n\\centering\n\\caption{{{}}}\n\\begin{{tabular}}{{lrrrr}}\n\\toprule\nSeries & Points & Min & Max & Last \\\\\n\\midrule\n",
+                    escape_latex(&p.title)
+                );
+                for s in &p.series {
+                    let count = s.values.len();
+                    let min_v = s.values.iter().copied().fold(f64::INFINITY, f64::min);
+                    let max_v = s.values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    let last_v = s.values.last().copied().unwrap_or(0.0);
+                    tbl.push_str(&format!(
+                        "{} & {} & {:.4} & {:.4} & {:.4} \\\\\n",
+                        escape_latex(&s.label),
+                        count,
+                        if min_v.is_finite() { min_v } else { 0.0 },
+                        if max_v.is_finite() { max_v } else { 0.0 },
+                        last_v
+                    ));
+                }
+                tbl.push_str("\\bottomrule\n\\end{tabular}\n\\end{table}\n");
+                tbl.push_str(&format!(
+                    "\\noindent\\textit{{{}}}\n",
+                    escape_latex(&p.summary_note)
+                ));
+                tbl
+            } else {
+                format!(
+                    "\\noindent\\textit{{{}}}\n",
+                    escape_latex(MISSING_CALIBRATION_TAG)
+                )
+            }
+        } else {
+            format!(
+                "\\noindent\\textit{{{}}}\n",
+                escape_latex(MISSING_CALIBRATION_TAG)
+            )
         }
     };
 
@@ -2264,5 +2419,69 @@ mod tests {
                 noise
             );
         }
+    }
+
+    #[test]
+    fn latex_bundle_embeds_real_csv_plot_data_instead_of_pending_placeholder() {
+        let ctx = PipelineContext::new(
+            "idea-csv-tex",
+            "硫化物固态电解质循环验证",
+            "评估不同包覆厚度对循环保持率的影响",
+        );
+        let plot = SimulationPlotData {
+            title: "[Exp:d9a1b3be] TSV循环测试".to_string(),
+            x_label: "cycle".to_string(),
+            y_label: "capacity_pct".to_string(),
+            x_values: vec![0.0, 1.0, 2.0],
+            series: vec![SimulationSeries {
+                label: "y".to_string(),
+                color: "#58a6ff".to_string(),
+                dashed: false,
+                values: vec![10.0, 20.0, 15.0],
+            }],
+            summary_note: "实测数据 3 行".to_string(),
+            from_step13: false,
+        };
+        let bundle = build_paper_latex_bundle_with_plot(
+            &ctx,
+            &[],
+            &[],
+            None,
+            Some(&plot),
+            PaperLatexTemplate::Ctexart,
+        );
+        assert!(
+            !bundle.main_tex.contains(MISSING_CALIBRATION_TAG),
+            "已有 CSV 实测曲线时 main.tex 不得继续输出待标定占位: {}",
+            bundle.main_tex
+        );
+        assert!(bundle.main_tex.contains("d9a1b3be"));
+        assert!(bundle.main_tex.contains("20.0000"));
+    }
+
+    #[test]
+    fn non_electromechanical_chem_idea_avoids_plc_io_and_mechanical_bom_headings() {
+        let ctx = PipelineContext::new(
+            "idea-chem",
+            "硫化物固态电解质涂层配方",
+            "研究卤化物界面包覆层的电化学稳定性，不含任何机械阀或 PID 控制器。",
+        );
+        let pack = build_engineering_bom_pack(&ctx, &[]);
+        assert!(
+            !pack.full_markdown.contains("机械与电控分类 BOM 清单"),
+            "化工配方项目不得硬套机械电控 BOM 标题: {}",
+            pack.full_markdown
+        );
+        assert!(
+            !pack.full_markdown.contains("电气控制 IO 分配与状态机规格"),
+            "化工配方项目不得硬套 PLC IO 状态机标题: {}",
+            pack.full_markdown
+        );
+        assert!(
+            !pack.full_markdown.contains("通用工程与机电控制"),
+            "化工配方项目不得回退为通用工程与机电控制: {}",
+            pack.full_markdown
+        );
+        assert!(pack.full_markdown.contains("物料、配方与关键组件清单"));
     }
 }

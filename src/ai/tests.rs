@@ -145,7 +145,7 @@ mod ua1_publication_number_tests {
         let oa = "对比文件1：CN990001011A\n本申请涉及一种存储装置。";
         let result = extract_publication_numbers(oa);
         assert!(!result.is_empty());
-        assert_eq!(result[0].0, "CN990001011A");
+        assert_eq!(result[0].pub_number, "CN990001011A");
     }
 
     #[test]
@@ -153,7 +153,7 @@ mod ua1_publication_number_tests {
         let oa = "Reference 1: US20210345678A1\nThe present invention differs...";
         let result = extract_publication_numbers(oa);
         assert!(!result.is_empty());
-        assert_eq!(result[0].0, "US20210345678A1");
+        assert_eq!(result[0].pub_number, "US20210345678A1");
     }
 
     #[test]
@@ -161,7 +161,7 @@ mod ua1_publication_number_tests {
         let oa = "D1 = EP3445287B1\n Unterscheidungsmerkmale...";
         let result = extract_publication_numbers(oa);
         assert!(!result.is_empty());
-        assert_eq!(result[0].0, "EP3445287B1");
+        assert_eq!(result[0].pub_number, "EP3445287B1");
     }
 
     #[test]
@@ -169,7 +169,7 @@ mod ua1_publication_number_tests {
         let oa = "D1：WO2021/123456A1\n本申请的区别特征在于...";
         let result = extract_publication_numbers(oa);
         assert!(!result.is_empty());
-        assert_eq!(result[0].0, "WO2021/123456A1");
+        assert_eq!(result[0].pub_number, "WO2021/123456A1");
     }
 
     // ── §6.1 新增：JP / KR 格式、空输入、边界情况 ──
@@ -179,7 +179,7 @@ mod ua1_publication_number_tests {
         let oa = "引证文献1：JP20051234A\n本申请与之不同。";
         let result = extract_publication_numbers(oa);
         assert!(!result.is_empty());
-        assert_eq!(result[0].0, "JP20051234A");
+        assert_eq!(result[0].pub_number, "JP20051234A");
     }
 
     #[test]
@@ -187,7 +187,7 @@ mod ua1_publication_number_tests {
         let oa = "参考文献1：KR102021012345A\n区别特征在于...";
         let result = extract_publication_numbers(oa);
         assert!(!result.is_empty());
-        assert_eq!(result[0].0, "KR102021012345A");
+        assert_eq!(result[0].pub_number, "KR102021012345A");
     }
 
     #[test]
@@ -220,12 +220,12 @@ mod ua1_publication_number_tests {
 对比文件1：CN990001011A\n对比文件2：US20210345678A1\n对比文件3：EP3445287B1\n对比文件4：JP20051234A\n对比文件5：KR102021012345A\n对比文件6：WO2021/123456A1\n";
         let result = extract_publication_numbers(oa);
         assert_eq!(result.len(), 6, "should extract all 6 country formats");
-        assert_eq!(result[0].0, "CN990001011A");
-        assert_eq!(result[1].0, "US20210345678A1");
-        assert_eq!(result[2].0, "EP3445287B1");
-        assert_eq!(result[3].0, "JP20051234A");
-        assert_eq!(result[4].0, "KR102021012345A");
-        assert_eq!(result[5].0, "WO2021/123456A1");
+        assert_eq!(result[0].pub_number, "CN990001011A");
+        assert_eq!(result[1].pub_number, "US20210345678A1");
+        assert_eq!(result[2].pub_number, "EP3445287B1");
+        assert_eq!(result[3].pub_number, "JP20051234A");
+        assert_eq!(result[4].pub_number, "KR102021012345A");
+        assert_eq!(result[5].pub_number, "WO2021/123456A1");
     }
 
     #[test]
@@ -233,6 +233,24 @@ mod ua1_publication_number_tests {
         let oa = "对比文件1：CN990001011A";
         let result = extract_publication_numbers(oa);
         assert!(!result.is_empty());
-        assert!(!result[0].1.is_empty(), "context label should be captured");
+        assert!(
+            !result[0].context_label.is_empty(),
+            "context label should be captured"
+        );
+    }
+
+    #[test]
+    fn ua1_extracts_unnumbered_adjacent_prefix_and_ignores_distant_prose() {
+        let oa = "审查意见指出对比文件CN990001012A和对比文件（CN990001013B）公开了相关特征。";
+        let result = extract_publication_numbers(oa);
+        let pns: Vec<&str> = result.iter().map(|r| r.pub_number.as_str()).collect();
+        assert_eq!(pns, vec!["CN990001012A", "CN990001013B"]);
+
+        let unrelated =
+            "对比文件整体来看并未覆盖本方案的技术构思，另见申请人历史背景资料提及CN990001014A。";
+        assert!(
+            extract_publication_numbers(unrelated).is_empty(),
+            "distant prose mention without numbered/adjacent citation prefix must be ignored"
+        );
     }
 }

@@ -409,6 +409,7 @@ pub async fn run_adversarial_deliberation(
     let mut rounds_completed = 0;
     let mut goal_achieved = false;
 
+    let mut ai_failure: Option<String> = None;
     let mut round = 0;
     while round < max_rounds {
         round += 1;
@@ -424,20 +425,29 @@ pub async fn run_adversarial_deliberation(
                 .unwrap_or_default()
         };
 
-        let examiner_raw = ai
-            .chat_with_system(&examiner_sys, &agent_prev, 0.3)
-            .await
-            .unwrap_or_else(|e| format!("审查员分析失败: {}", e));
+        let examiner_raw = match ai.chat_with_system(&examiner_sys, &agent_prev, 0.3).await {
+            Ok(text) => text,
+            Err(e) => {
+                ai_failure = Some(format!("第{}轮审查员分析失败: {}", round, e));
+                break;
+            }
+        };
 
         let examiner = parse_examiner_turn(round, &examiner_raw);
 
         // --- 代理师回应 ---
         let agent_sys = agent_system_prompt(round, &previous_summary, &examiner.content, params);
 
-        let agent_raw = ai
+        let agent_raw = match ai
             .chat_with_system(&agent_sys, "请针对审查员的质疑进行回应", 0.5)
             .await
-            .unwrap_or_else(|e| format!("代理师回应失败: {}", e));
+        {
+            Ok(text) => text,
+            Err(e) => {
+                ai_failure = Some(format!("第{}轮代理师回应失败: {}", round, e));
+                break;
+            }
+        };
 
         let agent = parse_agent_turn(round, &agent_raw);
 
@@ -477,19 +487,35 @@ pub async fn run_adversarial_deliberation(
         }
     }
 
+    if let Some(err_msg) = ai_failure {
+        return AdversarialResult {
+            transcript,
+            final_response: format!("多轮对抗推演中止（AI 调用失败）：{err_msg}"),
+            confidence_score: 0.0,
+            weak_points: vec![err_msg],
+            rounds_completed,
+            converged: false,
+            goal_achieved: false,
+            goal_threshold,
+        };
+    }
+
     // --- 终稿整合 ---
     let syn_prompt = synthesis_prompt(&transcript, params);
-    let final_response = ai
+    let (final_response, synthesis_failed) = match ai
         .chat_with_system(
             "你是资深专利代理师，请撰写正式的答复意见书。",
             &syn_prompt,
             0.4,
         )
         .await
-        .unwrap_or_else(|e| format!("终稿整合失败: {}", e));
+    {
+        Ok(text) => (text, false),
+        Err(e) => (format!("终稿整合失败: {}", e), true),
+    };
 
     // --- 综合信心度 ---
-    let confidence_score: f32 = if transcript.is_empty() {
+    let confidence_score: f32 = if transcript.is_empty() || synthesis_failed {
         0.0
     } else {
         transcript.iter().map(|r| r.agent.confidence).sum::<f32>() / transcript.len() as f32
@@ -507,9 +533,14 @@ pub async fn run_adversarial_deliberation(
             )
         })
         .collect();
+    if synthesis_failed {
+        converged = false;
+        goal_achieved = false;
+        weak_points.insert(0, "终稿整合 AI 调用失败，未产出有效终稿答复书".to_string());
+    }
 
     // 如果未达标，在 weak_points 中标注具体差距
-    if !goal_achieved {
+    if !goal_achieved && !synthesis_failed {
         if let Some(last_turn) = transcript.last() {
             let last_examiner = &last_turn.examiner;
             let gap = goal_threshold - last_examiner.assessment;
@@ -561,5 +592,30 @@ mod tests {
         );
         assert!(ex.contains("严禁编造") && ag.contains("严禁编造"));
         assert!(ag.contains("第33条"));
+    }
+
+    #[tokio::test]
+    async fn offline_ai_failure_aborts_without_fake_convergence() {
+        let ai =
+            crate::ai::AiClient::with_config("http://127.0.0.1:1/v1", "", "offline-test-model");
+        let params = AdversarialParams {
+            my_patent: "一种散热基板".into(),
+            claims: "1. 一种散热基板。".into(),
+            oa_text: "一通审查意见".into(),
+            refs: "D1".into(),
+            rounds: 3,
+            focus: "创造性".into(),
+            goal_threshold: 0.85,
+        };
+        let res = run_adversarial_deliberation(&ai, &params).await;
+        assert!(!res.converged, "AI 全败严禁假报已收敛: {:?}", res);
+        assert!(!res.goal_achieved, "AI 全败严禁假报目标达成");
+        assert_eq!(res.confidence_score, 0.0, "AI 全败严禁回退为 50% 信心度");
+        assert!(
+            res.final_response.contains("中止"),
+            "got: {}",
+            res.final_response
+        );
+        assert!(!res.weak_points.is_empty());
     }
 }

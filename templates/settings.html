@@ -826,13 +826,16 @@
                 var roles = Array.isArray(data.roles) ? data.roles : [];
                 if (!roles.length) return;
                 box.textContent = '';
+                var isEn = (typeof i18nLang !== 'undefined' && i18nLang === 'en');
                 var wrap = document.createElement('div');
-                wrap.style.overflowX = 'auto';
+                wrap.style.cssText = 'overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;';
                 var tbl = document.createElement('table');
-                tbl.style.cssText = 'width:100%;border-collapse:collapse;font-size:13px;';
+                tbl.style.cssText = 'width:100%;min-width:600px;border-collapse:collapse;font-size:13px;';
                 var thead = document.createElement('thead');
                 var hr = document.createElement('tr');
-                ['角色通道', '解析模型', '状态 / 温度 / 超时', '职责'].forEach(function(h) {
+                (isEn
+                    ? ['Role Channel', 'Resolved Model', 'Status / Temp / Timeout', 'Purpose']
+                    : ['角色通道', '解析模型', '状态 / 温度 / 超时', '职责']).forEach(function(h) {
                     var th = document.createElement('th');
                     th.textContent = h;
                     th.style.cssText = 'text-align:left;padding:6px 10px;border:1px solid #30363d;background:#161b22;color:#58a6ff;white-space:nowrap;';
@@ -844,7 +847,7 @@
                 roles.forEach(function(r) {
                     var tr = document.createElement('tr');
                     var td1 = document.createElement('td');
-                    td1.textContent = r.label_zh || r.role_key || '';
+                    td1.textContent = isEn ? (r.role_key || r.label_zh || '') : (r.label_zh || r.role_key || '');
                     td1.style.cssText = 'padding:6px 10px;border:1px solid #30363d;color:#f0f6fc;font-weight:600;white-space:nowrap;';
                     var td2 = document.createElement('td');
                     td2.textContent = r.resolved_model || '-';
@@ -852,13 +855,13 @@
                     var td3 = document.createElement('td');
                     td3.style.cssText = 'padding:6px 10px;border:1px solid #30363d;color:#c9d1d9;white-space:nowrap;';
                     var badge = document.createElement('span');
-                    badge.textContent = r.ready ? '● 就绪' : '○ 降级';
+                    badge.textContent = r.ready ? (isEn ? '● Ready' : '● 就绪') : (isEn ? '○ Unavailable' : '○ 未就绪');
                     badge.style.color = r.ready ? '#3fb950' : '#d29922';
                     td3.appendChild(badge);
                     td3.appendChild(document.createTextNode(' · T=' + Number(r.default_temperature || 0).toFixed(2) + ' · ' + Number(r.recommended_timeout_secs || 0) + 's'));
                     var td4 = document.createElement('td');
-                    td4.textContent = r.purpose_zh || '';
-                    td4.style.cssText = 'padding:6px 10px;border:1px solid #30363d;color:#8b949e;';
+                    td4.textContent = isEn ? (r.channel || r.purpose_zh || '') : (r.purpose_zh || '');
+                    td4.style.cssText = 'padding:6px 10px;border:1px solid #30363d;color:#8b949e;min-width:180px;';
                     tr.appendChild(td1);
                     tr.appendChild(td2);
                     tr.appendChild(td3);
@@ -1471,7 +1474,7 @@
                     loginBtn.disabled = false;
                 } else {
                     html += '<span style="color:#f0ad4e;">⚠️ ADC 凭据文件未找到</span><br>';
-                    html += '<span style="color:#8b949e;font-size:12px;">请运行: <code style="background:#1e1e1e;padding:1px 4px;border-radius:2px;">gcloud auth application-default login --scopes=https://www.googleapis.com/auth/generative-language,openid,email</code></span>';
+                    html += '<span style="color:#8b949e;font-size:12px;">请运行: <code style="background:#1e1e1e;padding:1px 4px;border-radius:2px;overflow-wrap:anywhere;word-break:break-all;">gcloud auth application-default login --scopes=https://www.googleapis.com/auth/generative-language,openid,email</code></span>';
                     loginBtn.disabled = true;
                 }
                 if (data.is_gcloud_mode && data.has_token && !data.token_expired) {
@@ -1530,7 +1533,7 @@
                     toggle.checked = data.gemini_cli_enabled;
                 } else {
                     statusEl.innerHTML = '<span style="color:#f0ad4e;">⚠️ Gemini CLI 未安装</span>'
-                        + '<br><span style="color:#8b949e;font-size:12px;">请运行: <code style="background:#1e1e1e;padding:1px 4px;border-radius:2px;">npm install -g @google/gemini-cli</code></span>';
+                        + '<br><span style="color:#8b949e;font-size:12px;">请运行: <code style="background:#1e1e1e;padding:1px 4px;border-radius:2px;overflow-wrap:anywhere;word-break:break-all;">npm install -g @google/gemini-cli</code></span>';
                     toggle.disabled = true;
                     toggle.checked = false;
                 }

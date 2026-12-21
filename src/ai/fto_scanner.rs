@@ -371,13 +371,22 @@ pub fn evaluate_patent_fto(patent: &Patent, solution_text: &str) -> FtoHit {
             ),
             build_design_around_options(&patent.patent_number, &matched),
         )
-    } else if missing.is_empty() && equivalent.len() == 1 {
+    } else if missing.is_empty() && !equivalent.is_empty() {
+        let eq_targets = if equivalent.len() == 1 {
+            format!("且有 1 项特征（「{}」）", equivalent[0])
+        } else {
+            format!(
+                "且有 {} 项特征（如「{}」）",
+                equivalent.len(),
+                equivalent[0]
+            )
+        };
         (
             "warn_yellow".to_string(),
             format!(
-                "等同侵权预警：命中 {} 项特征，且有 1 项特征（「{}」）存在手段/功能/效果近似替换风险。",
+                "等同侵权预警：命中 {} 项特征，{}存在手段/功能/效果近似替换风险。",
                 matched.len(),
-                equivalent[0]
+                eq_targets
             ),
             build_design_around_options(&patent.patent_number, &equivalent),
         )
@@ -386,7 +395,7 @@ pub fn evaluate_patent_fto(patent: &Patent, solution_text: &str) -> FtoHit {
             "safe_green".to_string(),
             format!(
                 "绿色安全：缺少 {} 项必要技术特征（不构成全面覆盖）。",
-                missing.len().max(1)
+                missing.len()
             ),
             vec![],
         )
@@ -569,5 +578,40 @@ mod tests {
         assert!(sw_all.contains("数据流") || sw_all.contains("单主体"));
         assert!(!sw_all.contains("凸轮-连杆") && !sw_all.contains("磁耦合"));
         assert!(!sw_all.contains("+5%~8%") && !sw_all.contains("+10%~15%"));
+    }
+
+    #[test]
+    fn multiple_equivalent_features_never_report_safe_green_missing_one() {
+        let p = Patent {
+            patent_number: "CN990001011A".into(),
+            title: "硫化物固态电解质卤化物包覆复合正极材料".into(),
+            claims: "1. 一种硫化物固态电解质复合正极材料，其特征在于，包括基体10和设于基体表面的卤化物界面包覆层20，所述硫化物固态电解质涂层配方厚度为5nm。".into(),
+            legal_status: "Active".into(),
+            ..Default::default()
+        };
+        let hit = evaluate_patent_fto(
+            &p,
+            "一种基体与卤化物界面包覆层，硫化物固态电解质涂层配方厚度约5nm，不含任何机械阀或 PID 控制器。",
+        );
+        assert!(hit.missing_features.is_empty(), "got: {:?}", hit);
+        assert!(
+            !hit.equivalent_features.is_empty(),
+            "expected equivalent features: {:?}",
+            hit
+        );
+        assert_eq!(
+            hit.risk_level, "warn_yellow",
+            "缺失特征为空且存在等同特征时严禁假绿: {:?}",
+            hit
+        );
+        assert!(
+            !hit.rationale.contains("缺少 1 项必要技术特征"),
+            "missing 为空时严禁凭空捏造缺少 1 项: {}",
+            hit.rationale
+        );
+        assert!(
+            !hit.design_arounds.is_empty(),
+            "warn_yellow 应产出领域适配的规避设计方案"
+        );
     }
 }

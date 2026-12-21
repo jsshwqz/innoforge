@@ -198,6 +198,8 @@ fn strip_inline_prefixes(raw: &str) -> String {
         "固定安装有",
         "并安装有",
         "还设置有",
+        "还涉及",
+        "涉及",
         "连接在",
         "固定在",
         "安装在",
@@ -563,6 +565,24 @@ fn find_explicit_legend_blocks(text: &str) -> Vec<(usize, usize)> {
                     end_rel = end_rel.min(dbl_crlf);
                 }
             }
+            // 单换行场景：若下一行以 `[0012]` 等 CNIPA 段落号开头，说明图例段已结束、正文开始
+            let mut line_off = 0usize;
+            for raw_line in rest.split_inclusive('\n') {
+                let t = raw_line.trim_start();
+                let is_para_tag = line_off > 4
+                    && t.starts_with('[')
+                    && t.get(1..5)
+                        .is_some_and(|digits| digits.chars().all(|c| c.is_ascii_digit()))
+                    && t.as_bytes().get(5) == Some(&b']');
+                if is_para_tag {
+                    end_rel = end_rel.min(line_off);
+                    break;
+                }
+                line_off += raw_line.len();
+                if line_off >= end_rel {
+                    break;
+                }
+            }
         }
         for stop in STOP_HEADERS {
             if let Some(pos) = rest.find(stop) {
@@ -848,7 +868,7 @@ fn extract_legend_designators_with_ranges(
     )
     .ok();
     let legend_direct_num_name_re =
-        regex::Regex::new(r"(?:^|[，,。；;\n\r\t ：:])(\d{1,3})([\u4e00-\u9fa5]{2,14})").ok();
+        regex::Regex::new(r"(?:^|[，,。；;\n\r\t ：:])(\d{1,3})[ \t]*([\u4e00-\u9fa5]{2,14})").ok();
     let legend_name_num_re =
         regex::Regex::new(r"^([\u4e00-\u9fa5]{2,14})\s*[（(]?(\d{1,3})[）)]?$").ok();
 
@@ -1026,7 +1046,17 @@ fn extract_inline_designators(text: &str) -> Vec<PartDesignator> {
         if !is_parenthesized {
             if let Ok(n_val) = number.parse::<u32>() {
                 let is_typical_subpart = n_val >= 100 && (n_val % 100) <= 20;
-                if n_val > 35 && !is_typical_subpart {
+                let is_tens_numeral = (40..=90).contains(&n_val) && n_val % 10 == 0;
+                let after = text.get(num_m.end()..).unwrap_or("");
+                let explicitly_marked_unshown = after.starts_with("（图中未示出）")
+                    || after.starts_with("(图中未示出)")
+                    || after.starts_with("（未示出）")
+                    || after.starts_with("(未示出)");
+                if n_val > 35
+                    && !is_typical_subpart
+                    && !is_tens_numeral
+                    && !explicitly_marked_unshown
+                {
                     continue;
                 }
             }
@@ -1493,6 +1523,36 @@ mod tests {
             report.parts.is_empty(),
             "公式/测量值叙述中的数值不应误判为附图标号: {:?}",
             report.parts
+        );
+    }
+
+    #[test]
+    fn space_separated_legend_and_unshown_tens_numeral_are_detected() {
+        let claims =
+            "1. 一种硫化物固态电解质复合正极材料，包括基体10和设于基体表面的卤化物界面包覆层20。";
+        let desc = "附图标记说明：10 基体；20 卤化物界面包覆层；30 未定义测试件。\n\
+                    [0012] 本实施例采用卤化物界面包覆层20。\n\
+                    [0024] 本申请还涉及多孔缓冲结构40（图中未示出）。";
+        let report = check_numeral_consistency(claims, desc, None);
+        assert!(
+            !report.passed,
+            "存在 30 孤儿图例和 40 图中未示出时严禁假绿通过: {:?}",
+            report
+        );
+        let codes: Vec<(&str, &str)> = report
+            .issues
+            .iter()
+            .map(|i| (i.numeral.as_str(), i.code.as_str()))
+            .collect();
+        assert!(
+            codes.contains(&("30", "FIGURE_OR_LEGEND_ONLY")),
+            "必须检出 30 图例孤儿标号: {:?}",
+            codes
+        );
+        assert!(
+            codes.contains(&("40", "TEXT_ONLY_MISSING_IN_FIGURE")),
+            "必须检出 40 正文有号附图缺失: {:?}",
+            codes
         );
     }
 }

@@ -99,6 +99,37 @@ pub async fn execute(ctx: &mut PipelineContext) -> Result<()> {
         top5.iter().sum::<f64>() / top5.len() as f64
     };
 
+    // 所有候选文献综合相似度全为 0（如离线缺正文/词元完全无交集）时，不得误报 100 分“高度原创”
+    if max_similarity <= 1e-6 && avg_top5 <= 1e-6 {
+        ctx.novelty_status = NoveltyStatus::InsufficientEvidence;
+        ctx.novelty_score = 0.0;
+        ctx.score_breakdown = ScoreBreakdown::default();
+        ctx.research_state.verified_claims.retain(|c| {
+            !c.starts_with("新颖性评分 ")
+                && !c.starts_with("新颖性无法评估")
+                && !c.starts_with("开放式行业调研模式")
+        });
+        ctx.research_state
+            .verified_claims
+            .push("新颖性无法评估：候选对比文献未形成有效相似度重叠（证据不足）".to_string());
+        ctx.evidence_chain.push(Evidence {
+            id: uuid::Uuid::new_v4().to_string(),
+            idea_id: ctx.idea_id.clone(),
+            claim: "候选对比文献相似度全为 0，无法可靠评估新颖性".to_string(),
+            source_type: "scoring".to_string(),
+            source_id: "novelty_score".to_string(),
+            source_title: "算法评分".to_string(),
+            source_url: String::new(),
+            claim_number: None,
+            excerpt: "evidence_status=insufficient_evidence, max_similarity=0".to_string(),
+            relation: "neutral".to_string(),
+            confidence: 1.0,
+            produced_by: "ScoreNovelty".to_string(),
+            created_at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        });
+        return Ok(());
+    }
+
     // 矛盾信号加分：每个矛盾 +3 分，最多 +10 分
     let contradiction_bonus = (ctx.contradictions.len() as f64 * 3.0).min(10.0);
 
@@ -344,6 +375,27 @@ mod tests {
             .evidence_chain
             .iter()
             .all(|e| !e.claim.contains("高新颖性") && !e.claim.contains("92.0")));
+        assert!(ctx
+            .research_state
+            .verified_claims
+            .iter()
+            .all(|c| !c.starts_with("新颖性评分 ")));
+    }
+
+    #[tokio::test]
+    async fn all_zero_similarity_scores_return_insufficient_evidence() {
+        let mut ctx = PipelineContext::new("zero-sim-1", "测试方案", "无重叠候选文献测试");
+        ctx.similarity_scores = vec![SimilarityEntry {
+            source_id: "p0".into(),
+            source_title: "无关专利".into(),
+            source_type: "patent".into(),
+            tfidf_score: 0.0,
+            jaccard_score: 0.0,
+            combined_score: 0.0,
+        }];
+        execute(&mut ctx).await.expect("scoring ok");
+        assert_eq!(ctx.novelty_status, NoveltyStatus::InsufficientEvidence);
+        assert_eq!(ctx.novelty_score, 0.0);
         assert!(ctx
             .research_state
             .verified_claims

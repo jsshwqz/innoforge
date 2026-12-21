@@ -2259,16 +2259,15 @@ pub fn build_paper_latex_bundle_zip_with_template(
         &sample,
     );
 
-    let mut bundle = crate::pipeline::steps::deliverables::build_paper_latex_bundle_with_template(
+    let bundle = crate::pipeline::steps::deliverables::build_paper_latex_bundle_with_plot(
         &ctx,
         &cards,
         &db_patents,
         None,
+        real_exp_plot.as_ref(),
         template,
     );
     let figure_desc = if let Some(ref exp_plot) = real_exp_plot {
-        bundle.simulation_svg =
-            crate::pipeline::steps::deliverables::render_simulation_svg(exp_plot);
         format!(
             "figures/simulation_curve.svg (Uploaded CSV/TSV Experiment {})",
             exp_plot.title
@@ -2346,8 +2345,14 @@ pub fn build_paper_docx_bytes(db: &crate::db::Database, idea: &Idea) -> Result<V
     } else {
         ctx.title.trim()
     };
+    let is_em_domain =
+        crate::pipeline::steps::deliverables::ctx_looks_electromechanical(&ctx, &cards);
     let domain = if ctx.technical_domain.trim().is_empty() {
-        "通用工程与机电控制"
+        if is_em_domain {
+            "通用工程与机电控制"
+        } else {
+            "综合技术方案"
+        }
     } else {
         ctx.technical_domain.trim()
     };
@@ -2357,7 +2362,11 @@ pub fn build_paper_docx_bytes(db: &crate::db::Database, idea: &Idea) -> Result<V
         crate::ai::client::safe_truncate_chars(ctx.description.trim(), 500)
     };
     let keywords_line = if ctx.keywords.is_empty() {
-        "工程设计；闭环控制；实验验证".to_string()
+        if is_em_domain {
+            "工程设计；闭环控制；实验验证".to_string()
+        } else {
+            "技术方案；机理分析；实验验证".to_string()
+        }
     } else {
         ctx.keywords.join("；")
     };

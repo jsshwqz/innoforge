@@ -232,8 +232,37 @@ pub async fn api_oa_timeline(
     Path(patent_id): Path<String>,
     State(s): State<AppState>,
 ) -> Json<Value> {
-    let rounds = s.db.list_oa_rounds(&patent_id).unwrap_or_default();
-    let analyses = s.db.list_oa_analyses(&patent_id).unwrap_or_default();
+    let mut query_keys = vec![patent_id.clone()];
+    let matched_patent = match s.db.get_patent(&patent_id) {
+        Ok(Some(p)) => Some(p),
+        _ => s.db.find_patent_by_number(&patent_id).ok().flatten(),
+    };
+    if let Some(p) = matched_patent {
+        if !p.id.trim().is_empty() && !query_keys.iter().any(|k| k == &p.id) {
+            query_keys.push(p.id.clone());
+        }
+        if !p.patent_number.trim().is_empty() && !query_keys.iter().any(|k| k == &p.patent_number) {
+            query_keys.push(p.patent_number.clone());
+        }
+    }
+
+    let mut rounds = Vec::new();
+    let mut seen_rounds = std::collections::HashSet::new();
+    let mut analyses = Vec::new();
+    let mut seen_analyses = std::collections::HashSet::new();
+    for key in &query_keys {
+        for r in s.db.list_oa_rounds(key).unwrap_or_default() {
+            if seen_rounds.insert(r.id.clone()) {
+                rounds.push(r);
+            }
+        }
+        for a in s.db.list_oa_analyses(key).unwrap_or_default() {
+            if seen_analyses.insert(a.id) {
+                analyses.push(a);
+            }
+        }
+    }
+    rounds.sort_by_key(|r| r.round_number);
 
     // 为每轮附加分析记录
     let timeline: Vec<Value> = rounds
@@ -447,5 +476,44 @@ mod tests {
         assert_eq!(diff_resp.0["status"], "ok");
         assert_eq!(diff_resp.0["total_rounds"], 0);
         assert_eq!(diff_resp.0["transitions"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn api_oa_timeline_resolves_both_internal_id_and_patent_number() {
+        let state = init_app_state(":memory:").unwrap();
+        state
+            .db
+            .insert_patent(&crate::patent::Patent {
+                id: "qa-pat-uuid-1".into(),
+                patent_number: "CN990001011A".into(),
+                title: "测试专利".into(),
+                ..Default::default()
+            })
+            .expect("insert patent");
+        state
+            .db
+            .save_oa_round(&crate::db::oa::OaRound {
+                id: "qa-oar-uuid-1".into(),
+                patent_id: "CN990001011A".into(),
+                round_number: 1,
+                round_type: "first_exam".into(),
+                oa_date: Some("2026-11-01".into()),
+                oa_text: Some("一通原文".into()),
+                response_date: None,
+                response_text: None,
+                result: None,
+                result_date: None,
+                strategy_used: None,
+                quality_score: None,
+                notes: None,
+                created_at: "2026-11-01T00:00:00Z".into(),
+                updated_at: "2026-11-01T00:00:00Z".into(),
+            })
+            .expect("insert oa round");
+
+        let resp = api_oa_timeline(Path("qa-pat-uuid-1".to_string()), State(state)).await;
+        assert_eq!(resp.0["status"], "ok");
+        assert_eq!(resp.0["summary"]["total_rounds"], 1);
+        assert_eq!(resp.0["timeline"][0]["round"]["patent_id"], "CN990001011A");
     }
 }
