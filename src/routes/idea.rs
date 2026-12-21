@@ -495,7 +495,7 @@ pub async fn api_idea_evidence(
 
 /// GET /api/idea/:id/kernel-report — 证据内核 v2 的结构化核验报告（EK-v2）。
 ///
-/// 数据源是 pipeline 快照里的 `ctx.kernel_report`（Finalize 步写入；ADR-8 不加表）。
+/// 数据源优先取运行期 pipeline 快照，流程完成后快照被清理则回退到 `idea_versions` 的最新 `main` 检查点。
 /// 三种明确状态：ok（带报告）/ no_snapshot / no_kernel_report（旧快照或 quick 模式），
 /// 不把"没有"伪装成"通过"。
 pub async fn api_idea_kernel_report(
@@ -508,10 +508,20 @@ pub async fn api_idea_kernel_report(
         if idea.is_none() {
             return Ok(None);
         }
-        db.load_pipeline_snapshot(&idea_id).map(Some)
+        if let Some((ctx_json, step)) = db.load_pipeline_snapshot(&idea_id)? {
+            return Ok(Some(Some((ctx_json, step, "active_snapshot"))));
+        }
+        if let Some(ver) = db.get_latest_version(&idea_id, "main")? {
+            return Ok(Some(Some((
+                ver.context_json,
+                ver.current_step,
+                "latest_version",
+            ))));
+        }
+        Ok::<_, anyhow::Error>(Some(None))
     })
     .await;
-    let (context_json, current_step) = match loaded {
+    let (context_json, current_step, snapshot_source) = match loaded {
         Ok(Ok(None)) => return Json(json!({"status": "error", "message": "创意不存在"})),
         Ok(Ok(Some(Some(snapshot)))) => snapshot,
         Ok(Ok(Some(None))) => {
@@ -540,6 +550,7 @@ pub async fn api_idea_kernel_report(
             Ok(report) => Json(json!({
                 "status": "ok",
                 "current_step": current_step,
+                "snapshot_source": snapshot_source,
                 "kernel_report": report
             })),
             Err(e) => Json(json!({
@@ -550,7 +561,8 @@ pub async fn api_idea_kernel_report(
         None => Json(json!({
             "status": "no_kernel_report",
             "message": "快照无内核报告（旧版本快照或分析未到达 Finalize）",
-            "current_step": current_step
+            "current_step": current_step,
+            "snapshot_source": snapshot_source
         })),
     }
 }
@@ -1748,5 +1760,51 @@ mod pipeline_resume_tests {
             items[1].description.chars().count(),
             IDEA_LIST_DESC_MAX_CHARS
         );
+    }
+
+    #[tokio::test]
+    async fn kernel_report_falls_back_to_latest_main_version_after_snapshot_deleted() {
+        let state = crate::common::init_app_state(":memory:").expect("init state");
+        let idea_id = "kr-fallback-1";
+        let now = "2026-12-21T00:00:00Z".to_string();
+        state
+            .db
+            .insert_idea(&crate::patent::Idea {
+                id: idea_id.to_string(),
+                title: "快照回退验证".to_string(),
+                description: "测试完成态清理 active snapshot 后仍可读 kernel_report".to_string(),
+                input_type: "text".to_string(),
+                status: "completed".to_string(),
+                analysis: String::new(),
+                web_results: "[]".to_string(),
+                patent_results: "[]".to_string(),
+                novelty_score: None,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                discussion_summary: String::new(),
+            })
+            .expect("insert idea");
+        let mut ctx =
+            crate::pipeline::context::PipelineContext::new(idea_id, "快照回退验证", "desc");
+        ctx.kernel_report =
+            Some(serde_json::json!({ "allow_decision": false, "summary": "阻断验证" }).to_string());
+        state
+            .db
+            .insert_idea_version(&crate::db::version::IdeaVersion {
+                id: "ver-kr-1".to_string(),
+                idea_id: idea_id.to_string(),
+                version_number: 1,
+                context_json: serde_json::to_string(&ctx).expect("serialize ctx"),
+                current_step: "Finalize".to_string(),
+                branch_id: "main".to_string(),
+                created_at: now,
+            })
+            .expect("insert version");
+        let _ = state.db.delete_pipeline_snapshot(idea_id);
+
+        let Json(body) = api_idea_kernel_report(State(state), Path(idea_id.to_string())).await;
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["snapshot_source"], "latest_version");
+        assert_eq!(body["kernel_report"]["allow_decision"], false);
     }
 }

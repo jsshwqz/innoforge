@@ -213,6 +213,151 @@ fn parse_number(s: &str) -> Option<u32> {
     t.parse::<u32>().ok()
 }
 
+/// 从本申请全文、现行权利要求书、通知书与对比文件原文构建真实 [`ChunkIndex`]。
+///
+/// 只提取显式存在的段落标记（`[0012]` / `【0012】` / `第0012段`）与权利要求号（`权利要求N` / 行首 `N.` / `N、`），
+/// 严禁把正文里的普通数字当成段号或权项号。
+pub fn build_chunk_index_from_documents(
+    my_patent_text: &str,
+    current_claims: &str,
+    references: &[(&str, &str)],
+) -> ChunkIndex {
+    let mut idx = ChunkIndex::new();
+    if !my_patent_text.trim().is_empty() {
+        index_document_anchors(&mut idx, "本申请", my_patent_text);
+        index_document_anchors(&mut idx, "本专利", my_patent_text);
+    }
+    if !current_claims.trim().is_empty() {
+        index_claim_markers(&mut idx, "本申请", current_claims);
+        index_claim_markers(&mut idx, "本专利", current_claims);
+        index_claim_markers(&mut idx, "权利要求", current_claims);
+    }
+    for (label, text) in references {
+        let doc = label.trim();
+        if !doc.is_empty() && !text.trim().is_empty() {
+            index_document_anchors(&mut idx, doc, text);
+            // 同步兼容 `对比文件1` -> `D1` / `D1` -> `对比文件1` 两种写法
+            if let Some(num) = doc.strip_prefix('D').or_else(|| doc.strip_prefix('d')) {
+                if parse_number(num).is_some() {
+                    let alias = format!("对比文件{num}");
+                    index_document_anchors(&mut idx, &alias, text);
+                }
+            } else if let Some(num) = doc.strip_prefix("对比文件") {
+                if parse_number(num).is_some() {
+                    let alias = format!("D{num}");
+                    index_document_anchors(&mut idx, &alias, text);
+                }
+            }
+        }
+    }
+    idx
+}
+
+fn index_document_anchors(idx: &mut ChunkIndex, doc_id: &str, text: &str) {
+    // 1. 段落号：[0012] / 【0012】 / 第0012段 / 第12段
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(n) = leading_bracket_paragraph(trimmed) {
+            idx.insert(Anchor::paragraph(doc_id, n));
+        }
+        // 扫描行内 `第N段` 与 `权利要求N`
+        index_inline_markers(idx, doc_id, trimmed);
+    }
+    // 2. 独立权项开头 `1.` / `1、`（仅限 1..=999，避免年份误报）
+    index_claim_markers(idx, doc_id, text);
+}
+
+fn leading_bracket_paragraph(line: &str) -> Option<u32> {
+    let rest = line
+        .strip_prefix('[')
+        .map(|s| (s, ']'))
+        .or_else(|| line.strip_prefix('【').map(|s| (s, '】')));
+    let (after, close) = rest?;
+    let end = after.find(close)?;
+    let inner = after.get(..end)?.trim();
+    if inner.is_empty() || inner.len() > 5 || !inner.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    inner.parse::<u32>().ok().filter(|&n| n > 0)
+}
+
+fn index_inline_markers(idx: &mut ChunkIndex, doc_id: &str, text: &str) {
+    let mut rest = text;
+    while let Some(pos) = rest.find('第') {
+        let Some(after) = rest.get(pos + '第'.len_utf8()..) else {
+            break;
+        };
+        let digit_len = after
+            .char_indices()
+            .take_while(|(_, c)| c.is_ascii_digit())
+            .last()
+            .map(|(i, c)| i + c.len_utf8())
+            .unwrap_or(0);
+        if digit_len > 0 && digit_len <= 5 {
+            if let Some(num_str) = after.get(..digit_len) {
+                if let Some(tail) = after.get(digit_len..) {
+                    if tail.starts_with('段') {
+                        if let Ok(n) = num_str.parse::<u32>() {
+                            if n > 0 {
+                                idx.insert(Anchor::paragraph(doc_id, n));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        rest = after;
+    }
+    let mut rest_c = text;
+    while let Some(pos) = rest_c.find("权利要求") {
+        let Some(after) = rest_c.get(pos + "权利要求".len()..) else {
+            break;
+        };
+        let trimmed = after.trim_start();
+        let digit_len = trimmed
+            .char_indices()
+            .take_while(|(_, c)| c.is_ascii_digit())
+            .last()
+            .map(|(i, c)| i + c.len_utf8())
+            .unwrap_or(0);
+        if digit_len > 0 && digit_len <= 4 {
+            if let Some(num_str) = trimmed.get(..digit_len) {
+                if let Ok(n) = num_str.parse::<u32>() {
+                    if n > 0 {
+                        idx.insert(Anchor::claim(doc_id, n));
+                    }
+                }
+            }
+        }
+        rest_c = after;
+    }
+}
+
+fn index_claim_markers(idx: &mut ChunkIndex, doc_id: &str, text: &str) {
+    for line in text.lines() {
+        let t = line.trim();
+        let digit_len = t
+            .char_indices()
+            .take_while(|(_, c)| c.is_ascii_digit())
+            .last()
+            .map(|(i, c)| i + c.len_utf8())
+            .unwrap_or(0);
+        if digit_len == 0 || digit_len > 3 {
+            continue;
+        }
+        let (Some(num_str), Some(after)) = (t.get(..digit_len), t.get(digit_len..)) else {
+            continue;
+        };
+        if after.starts_with('.') || after.starts_with('．') || after.starts_with('、') {
+            if let Ok(n) = num_str.parse::<u32>() {
+                if (1..=500).contains(&n) {
+                    idx.insert(Anchor::claim(doc_id, n));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,6 +464,25 @@ mod tests {
         let r = verify_anchors("这段话里没有任何锚点。", &ChunkIndex::new());
         assert_eq!(r.verified.len() + r.unverified.len() + r.unparsed.len(), 0);
         assert!(!r.has_unverified());
+    }
+
+    #[test]
+    fn build_chunk_index_matches_real_and_blocks_fake_anchors() {
+        let idx = build_chunk_index_from_documents(
+            "[0012] 本申请采用双面液冷通道。\n【0024】钛合金基体抗菌涂层。",
+            "1. 一种骨科植入物。\n2. 根据权利要求1所述的植入物。",
+            &[("D1", "[0005] 常规单面散热。\n1. 一种散热装置。")],
+        );
+        let good = verify_anchors(
+            "依据 [本申请:第0012段]、[本申请:权利要求2]、[对比文件1:第5段] 与 [D1:权利要求1]。",
+            &idx,
+        );
+        assert_eq!(good.verified.len(), 4, "{good:?}");
+        assert!(good.unverified.is_empty());
+
+        let fake = verify_anchors("参见 [D1:第9999段] 与 [D1:权利要求9]。", &idx);
+        assert_eq!(fake.unverified.len(), 2, "虚构段号与权项必须拦截: {fake:?}");
+        assert!(fake.verified.is_empty());
     }
 
     /// 朴素实现会这样取数字：只看冒号之后的"目标"部分（第2段 → "2"），

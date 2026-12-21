@@ -352,6 +352,29 @@
                     <div id="fto-scan-summary" class="muted" style="margin:8px 0; font-size:0.9em;"></div>
                     <div id="fto-scan-hits"></div>
                 </div>
+                <div id="kernel-report-panel" class="panel-box" style="margin-top:16px;">
+                    <div class="page-header-row">
+                        <h3 style="margin:0;">🧾 证据内核核验摘要</h3>
+                        <button class="ai-btn" style="width:auto; padding:6px 14px; font-size:0.85em;" onclick="loadKernelReport(currentIdeaId)">刷新核验</button>
+                    </div>
+                    <div id="kernel-report-summary" class="muted" style="margin-top:8px; font-size:0.88em;">打开项目后自动读取最新流水线快照或检查点核验报告。</div>
+                </div>
+                <div id="experiment-backfill-panel" class="panel-box" style="margin-top:16px;">
+                    <div class="page-header-row">
+                        <h3 style="margin:0;">📊 实测实验数据回填（CSV/TSV → [Exp:ID] 与真实曲线）</h3>
+                        <input type="file" id="experiment-file-input" accept=".csv,.tsv,.txt" style="max-width:200px; font-size:0.82em;" onchange="handleExperimentFileUpload(this)">
+                    </div>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; margin:8px 0;">
+                        <input type="text" id="experiment-title-input" placeholder="实验名称（例如：双面水冷温升台架测试）" style="flex:1; min-width:180px;">
+                        <select id="experiment-format-select" style="width:90px;">
+                            <option value="csv">CSV</option>
+                            <option value="tsv">TSV</option>
+                        </select>
+                        <button class="ai-btn blue" style="width:auto; padding:6px 14px; font-size:0.85em;" onclick="submitExperimentCsv()">保存并绘制曲线</button>
+                    </div>
+                    <textarea id="experiment-raw-input" rows="4" style="width:100%; font-family:Consolas,monospace; font-size:12px;" placeholder="示例：&#10;temp_c,efficiency_pct,loss_w&#10;25,80.5,12.0&#10;50,84.0,10.5&#10;75,88.5,8.0"></textarea>
+                    <div id="experiment-records-list" style="margin-top:10px;"></div>
+                </div>
             </div>
 
             <!-- Tab: 版本历史与步骤级检查点回滚（v0.9.68） -->
@@ -617,6 +640,8 @@
             loadFindings(ideaId);
             loadFeatureCards(ideaId);
             loadIdeaTokenUsage(ideaId);
+            loadKernelReport(ideaId);
+            loadIdeaExperiments(ideaId);
             showDiscussionPanel && showDiscussionPanel();
             return idea;
         } catch(e) { return null; }
@@ -2784,12 +2809,22 @@
 
     async function runBatchFtoScan() {
         if (!currentIdeaId) {
-            alert('请先选择或创建项目');
+            if (typeof window.showToast === 'function') window.showToast('请先选择或创建项目', 'warning');
             return;
         }
         var btn = document.getElementById('btn-run-fto-scan');
         if (btn) btn.disabled = true;
         try {
+            var adoptedSet = {};
+            try {
+                var rsResp = await fetch('/api/idea/' + encodeURIComponent(currentIdeaId) + '/research-state');
+                if (rsResp.ok) {
+                    var rsData = await rsResp.json();
+                    var excl = (rsData.research_state && rsData.research_state.excluded_paths) || rsData.excluded_paths || [];
+                    excl.forEach(function(item) { adoptedSet[item] = true; });
+                }
+            } catch (_ignore) {}
+
             var resp = await fetch('/api/ideas/' + encodeURIComponent(currentIdeaId) + '/fto-scan', {
                 method: 'POST'
             });
@@ -2835,16 +2870,43 @@
                         txt.textContent = (opt.title || '') + ': ' + (opt.approach || '') + ' [' + (opt.bom_cost_impact || '') + '] ';
                         optRow.appendChild(txt);
 
+                        var expectedKey = 'FTO规避[' + (hit.patent_number || '未指定专利') + ']: ' + (opt.title || '') + ' — ' + (opt.approach || '');
                         var adoptBtn = document.createElement('button');
                         adoptBtn.className = 'ai-btn';
                         adoptBtn.style.width = 'auto';
                         adoptBtn.style.padding = '2px 8px';
                         adoptBtn.style.fontSize = '0.8em';
-                        adoptBtn.textContent = '采纳规避方案';
-                        adoptBtn.addEventListener('click', function() {
-                            adoptBtn.textContent = '✅ 已采纳';
+                        if (adoptedSet[expectedKey]) {
+                            adoptBtn.textContent = '✅ 已采纳（已落库）';
                             adoptBtn.disabled = true;
-                        });
+                        } else {
+                            adoptBtn.textContent = '采纳规避方案';
+                            adoptBtn.addEventListener('click', async function() {
+                                adoptBtn.disabled = true;
+                                try {
+                                    var aResp = await fetch('/api/ideas/' + encodeURIComponent(currentIdeaId) + '/fto/adopt-design-around', {
+                                        method: 'POST',
+                                        headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify({
+                                            patent_number: hit.patent_number || '',
+                                            title: opt.title || '',
+                                            approach: opt.approach || ''
+                                        })
+                                    });
+                                    if (!aResp.ok) throw new Error('HTTP ' + aResp.status);
+                                    var aData = await aResp.json();
+                                    adoptBtn.textContent = '✅ 已采纳（已落库）';
+                                    var exclEl = document.getElementById('excluded-paths-list');
+                                    if (exclEl && Array.isArray(aData.excluded_paths)) {
+                                        exclEl.textContent = aData.excluded_paths.join('；');
+                                    }
+                                    if (typeof window.showToast === 'function') window.showToast('已写入跨轮次排除路径，后续推演不会重走', 'success');
+                                } catch (e) {
+                                    adoptBtn.disabled = false;
+                                    if (typeof window.showToast === 'function') window.showToast('采纳失败: ' + e.message, 'error');
+                                }
+                            });
+                        }
                         optRow.appendChild(adoptBtn);
                         card.appendChild(optRow);
                     });
@@ -2853,9 +2915,153 @@
                 });
             }
         } catch (err) {
-            alert('FTO 扫描失败: ' + err.message);
+            if (typeof window.showToast === 'function') window.showToast('FTO 扫描失败: ' + err.message, 'error');
         } finally {
             if (btn) btn.disabled = false;
+        }
+    }
+
+    async function loadKernelReport(ideaId) {
+        var el = document.getElementById('kernel-report-summary');
+        if (!el || !ideaId) return;
+        try {
+            var resp = await fetch('/api/idea/' + encodeURIComponent(ideaId) + '/kernel-report');
+            if (!resp.ok) {
+                el.textContent = '读取核验摘要失败（HTTP ' + resp.status + '）';
+                return;
+            }
+            var data = await resp.json();
+            if (data.status === 'ok') {
+                var kr = data.kernel_report || {};
+                var srcLabel = data.snapshot_source === 'latest_version' ? '最新检查点快照' : '运行期快照';
+                var allow = kr.allow_decision;
+                var gateText = allow === false ? '⛔ 已拦截申请建议' : (allow === true ? '✅ 核验放行' : 'ℹ️ 已记录报告');
+                el.textContent = gateText + ' · 来源：' + srcLabel + ' · 步骤：' + (data.current_step || '-') + (kr.summary ? (' · ' + kr.summary) : '');
+            } else {
+                el.textContent = 'ℹ️ ' + (data.message || data.status || '暂无核验报告');
+            }
+        } catch (e) {
+            el.textContent = '读取核验摘要异常：' + e.message;
+        }
+    }
+
+    function handleExperimentFileUpload(inputEl) {
+        var file = inputEl && inputEl.files && inputEl.files[0];
+        if (!file) return;
+        var fmtSel = document.getElementById('experiment-format-select');
+        if (fmtSel) {
+            fmtSel.value = file.name.toLowerCase().endsWith('.tsv') ? 'tsv' : 'csv';
+        }
+        var titleEl = document.getElementById('experiment-title-input');
+        if (titleEl && !titleEl.value.trim()) {
+            titleEl.value = file.name.replace(/\.(csv|tsv|txt)$/i, '');
+        }
+        var reader = new FileReader();
+        reader.onload = function(ev) {
+            var rawEl = document.getElementById('experiment-raw-input');
+            if (rawEl && typeof ev.target.result === 'string') {
+                rawEl.value = ev.target.result;
+            }
+        };
+        reader.readAsText(file, 'utf-8');
+    }
+
+    async function loadIdeaExperiments(ideaId) {
+        var listEl = document.getElementById('experiment-records-list');
+        if (!listEl || !ideaId) return;
+        try {
+            var resp = await fetch('/api/ideas/' + encodeURIComponent(ideaId) + '/experiments');
+            if (!resp.ok) return;
+            var data = await resp.json();
+            listEl.textContent = '';
+            var items = data.experiments || [];
+            if (items.length === 0) {
+                var empty = document.createElement('div');
+                empty.className = 'muted';
+                empty.style.fontSize = '0.86em';
+                empty.textContent = '暂无实测实验记录。上传或粘贴 CSV/TSV 后将生成唯一 [Exp:ID] 锚点与真实 SVG 曲线（同步嵌入论文与归档包）。';
+                listEl.appendChild(empty);
+                return;
+            }
+            items.forEach(function(rec) {
+                var box = document.createElement('div');
+                box.style.cssText = 'border:1px solid var(--border-color, #30363d);border-radius:6px;padding:10px;margin-bottom:10px;';
+                var top = document.createElement('div');
+                top.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;';
+                var head = document.createElement('div');
+                head.style.fontWeight = '600';
+                head.textContent = (rec.anchor || '') + ' ' + (rec.title || '') + '（' + (rec.row_count || 0) + ' 行）';
+                top.appendChild(head);
+                var delBtn = document.createElement('button');
+                delBtn.className = 'ai-btn';
+                delBtn.style.cssText = 'width:auto;padding:2px 8px;font-size:0.78em;';
+                delBtn.textContent = '删除';
+                delBtn.addEventListener('click', function() { deleteIdeaExperiment(ideaId, rec.id); });
+                top.appendChild(delBtn);
+                box.appendChild(top);
+                var stats = (rec.summary_stats || []).map(function(s) {
+                    return s.column + ': min=' + s.min + ', max=' + s.max + ', mean=' + s.mean + ', Δ=' + s.delta;
+                }).join(' | ');
+                var meta = document.createElement('div');
+                meta.className = 'muted';
+                meta.style.cssText = 'font-size:0.82em;margin:4px 0 8px;';
+                meta.textContent = stats;
+                box.appendChild(meta);
+                var img = document.createElement('img');
+                img.src = '/api/ideas/' + encodeURIComponent(ideaId) + '/experiments/' + encodeURIComponent(rec.id) + '/svg';
+                img.alt = rec.anchor || 'experiment-curve';
+                img.style.cssText = 'max-width:100%;height:auto;border-radius:4px;background:#fff;';
+                box.appendChild(img);
+                listEl.appendChild(box);
+            });
+        } catch (_err) {}
+    }
+
+    async function submitExperimentCsv() {
+        if (!currentIdeaId) {
+            if (typeof window.showToast === 'function') window.showToast('请先选择或创建项目', 'warning');
+            return;
+        }
+        var titleEl = document.getElementById('experiment-title-input');
+        var fmtEl = document.getElementById('experiment-format-select');
+        var rawEl = document.getElementById('experiment-raw-input');
+        var raw = rawEl ? rawEl.value : '';
+        if (!raw.trim()) {
+            if (typeof window.showToast === 'function') window.showToast('请先粘贴或上传 CSV/TSV 实测数据', 'warning');
+            return;
+        }
+        try {
+            var resp = await fetch('/api/ideas/' + encodeURIComponent(currentIdeaId) + '/experiments', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    title: (titleEl && titleEl.value.trim()) || '实测实验数据',
+                    format: (fmtEl && fmtEl.value) || 'csv',
+                    raw_data: raw
+                })
+            });
+            var data = await resp.json();
+            if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+            if (rawEl) rawEl.value = '';
+            if (typeof window.showToast === 'function') {
+                window.showToast('已保存实测数据 ' + (data.experiment && data.experiment.anchor ? data.experiment.anchor : ''), 'success');
+            }
+            await loadIdeaExperiments(currentIdeaId);
+        } catch (err) {
+            if (typeof window.showToast === 'function') window.showToast('保存实验数据失败: ' + err.message, 'error');
+        }
+    }
+
+    async function deleteIdeaExperiment(ideaId, expId) {
+        try {
+            var resp = await fetch('/api/ideas/' + encodeURIComponent(ideaId) + '/experiments/' + encodeURIComponent(expId), {
+                method: 'DELETE'
+            });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            if (typeof window.showToast === 'function') window.showToast('已删除实验记录', 'info');
+            await loadIdeaExperiments(ideaId);
+        } catch (err) {
+            if (typeof window.showToast === 'function') window.showToast('删除失败: ' + err.message, 'error');
         }
     }
 

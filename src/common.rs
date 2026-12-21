@@ -826,7 +826,7 @@ pub fn build_router_with_token(
         .route("/api/export/docx", post(routes::api_export_markdown_docx))
         .route(
             "/api/oa/:case_id/export/docx",
-            get(routes::api_oa_case_export_docx),
+            get(routes::api_oa_case_export_docx).post(routes::api_oa_case_export_docx_post),
         )
         // OA 分析结果服务端导出 (R10-A1)
         .route(
@@ -928,6 +928,22 @@ pub fn build_router_with_token(
             post(routes::api_idea_control_prototype),
         )
         .route("/api/ideas/:id/fto-scan", post(routes::api_idea_fto_scan))
+        .route(
+            "/api/ideas/:id/fto/adopt-design-around",
+            post(routes::api_idea_fto_adopt_design_around),
+        )
+        .route(
+            "/api/ideas/:id/experiments",
+            get(routes::api_idea_experiments_list).post(routes::api_idea_experiments_create),
+        )
+        .route(
+            "/api/ideas/:id/experiments/:exp_id",
+            axum::routing::delete(routes::api_idea_experiments_delete),
+        )
+        .route(
+            "/api/ideas/:id/experiments/:exp_id/svg",
+            get(routes::api_idea_experiments_svg),
+        )
         .route(
             "/api/ideas/:id/archive/zip",
             get(routes::api_idea_archive_zip),

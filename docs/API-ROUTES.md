@@ -5,7 +5,7 @@
 > `node scripts/gen_route_inventory.js`
 > 逐条「收什么、回什么」的契约（路径参数 / 请求体字段 / 响应键）见 `docs/API-CONTRACTS.md`，同样自动生成。
 
-共 **188** 条路由：页面/静态 9 条，`/api` 接口 179 条。
+共 **192** 条路由：页面/静态 9 条，`/api` 接口 183 条。
 
 ## 说明：清单只回答「有哪些端点」
 
@@ -112,7 +112,7 @@
 | 96 | POST | `/api/oa/discussions/import` | `routes::api_oa_discussion_import` | src/common.rs:820 |
 | 97 | POST | `/api/oa/export-docx` | `routes::api_oa_export_docx` | src/common.rs:825 |
 | 98 | POST | `/api/export/docx` | `routes::api_export_markdown_docx` | src/common.rs:826 |
-| 99 | GET | `/api/oa/:case_id/export/docx` | `routes::api_oa_case_export_docx` | src/common.rs:827 |
+| 99 | GET / POST | `/api/oa/:case_id/export/docx` | `routes::api_oa_case_export_docx` | src/common.rs:827 |
 | 100 | POST | `/api/oa/export` | `routes::oa_export::api_oa_export_post` | src/common.rs:832 |
 | 101 | GET | `/api/oa/export/:filename` | `routes::oa_export::api_oa_export_get` | src/common.rs:836 |
 | 102 | GET | `/api/oa/rounds/:patent_id` | `routes::api_oa_rounds_get` | src/common.rs:841 |
@@ -154,51 +154,55 @@
 | 138 | GET | `/api/ideas/:id/delivery-pack/xlsx` | `routes::api_idea_delivery_pack_xlsx` | src/common.rs:922 |
 | 139 | POST | `/api/ideas/:id/control-prototype` | `routes::api_idea_control_prototype` | src/common.rs:926 |
 | 140 | POST | `/api/ideas/:id/fto-scan` | `routes::api_idea_fto_scan` | src/common.rs:930 |
-| 141 | GET | `/api/ideas/:id/archive/zip` | `routes::api_idea_archive_zip` | src/common.rs:931 |
-| 142 | GET | `/api/ideas/:id/paper/latex-bundle` | `routes::api_idea_paper_latex_bundle` | src/common.rs:935 |
-| 143 | GET | `/api/ideas/:id/paper/docx` | `routes::api_idea_paper_docx` | src/common.rs:939 |
-| 144 | GET | `/api/feature-cards/diff` | `routes::api_feature_card_diff` | src/common.rs:943 |
-| 145 | PUT | `/api/ideas/:id/claims` | `routes::api_idea_claims_replace` | src/common.rs:947 |
-| 146 | POST | `/api/ideas/:id/claims/validate` | `routes::api_idea_claims_validate` | src/common.rs:951 |
-| 147 | GET / POST | `/api/idea/:id/claim-tree` | `routes::api_idea_claim_tree` | src/common.rs:956 |
-| 148 | DELETE | `/api/idea/:id/claim-tree/:claim_id` | `routes::api_idea_claim_node_delete` | src/common.rs:960 |
-| 149 | POST | `/api/idea/:id/iterate` | `routes::api_idea_iterate` | src/common.rs:964 |
-| 150 | GET | `/api/idea/:id/checkpoints` | `routes::api_idea_checkpoints` | src/common.rs:965 |
-| 151 | POST | `/api/idea/:id/checkpoint/rollback` | `routes::api_idea_checkpoint_rollback` | src/common.rs:969 |
-| 152 | GET | `/api/idea/:id/versions` | `routes::api_idea_versions` | src/common.rs:973 |
-| 153 | GET | `/api/idea/:id/branches` | `routes::api_idea_branches` | src/common.rs:974 |
-| 154 | GET | `/api/idea/:id/findings` | `routes::api_idea_findings` | src/common.rs:975 |
-| 155 | GET / POST | `/api/idea/:id/memory` | `routes::api_idea_memory` | src/common.rs:977 |
-| 156 | DELETE | `/api/idea/:id/memory/:entry_id` | `routes::api_idea_memory_delete` | src/common.rs:981 |
-| 157 | GET | `/api/ipc/tree` | `routes::api_ipc_tree` | src/common.rs:986 |
-| 158 | GET | `/api/ipc/:code/patents` | `routes::api_ipc_patents` | src/common.rs:987 |
-| 159 | POST | `/api/patents/import` | `routes::api_import_patents` | src/common.rs:989 |
-| 160 | POST | `/api/patents/import-table` | `routes::api_import_patent_table` | src/common.rs:990 |
-| 161 | GET / POST | `/api/patents/sync-folder` | `routes::api_get_patent_sync_folder` | src/common.rs:994 |
-| 162 | GET | `/api/patents/sync-folder/progress` | `routes::api_get_patent_sync_progress` | src/common.rs:998 |
-| 163 | POST | `/api/patents/sync-folder/cancel` | `routes::api_cancel_patent_sync` | src/common.rs:1002 |
-| 164 | GET / POST | `/api/patents/remote-sync` | `routes::api_get_patent_remote_sync` | src/common.rs:1006 |
-| 165 | GET | `/api/patents/remote-sync/progress` | `routes::api_get_patent_remote_sync_progress` | src/common.rs:1010 |
-| 166 | POST | `/api/patents/remote-sync/cancel` | `routes::api_cancel_patent_remote_sync` | src/common.rs:1014 |
-| 167 | POST | `/api/patents/cnipa-query` | `routes::api_build_cnipa_query` | src/common.rs:1018 |
-| 168 | POST | `/api/patents/clip` | `routes::api_clip_patents` | src/common.rs:1022 |
-| 169 | GET | `/api/patents/cnipa-clipper.zip` | `routes::api_download_cnipa_clipper_zip` | src/common.rs:1023 |
-| 170 | POST | `/api/backup/export` | `routes::api_backup_export` | src/common.rs:1027 |
-| 171 | POST | `/api/backup/check` | `routes::api_backup_check` | src/common.rs:1028 |
-| 172 | GET / POST | `/api/collections` | `routes::api_list_collections` | src/common.rs:1030 |
-| 173 | DELETE | `/api/collections/:id` | `routes::api_delete_collection` | src/common.rs:1034 |
-| 174 | GET | `/api/collections/:id/patents` | `routes::api_get_collection_patents` | src/common.rs:1038 |
-| 175 | POST | `/api/collections/:id/add` | `routes::api_add_to_collection` | src/common.rs:1042 |
-| 176 | DELETE | `/api/collections/:id/remove/:patent_id` | `routes::api_remove_from_collection` | src/common.rs:1046 |
-| 177 | GET / POST | `/api/patents/:id/tags` | `routes::api_get_patent_tags` | src/common.rs:1051 |
-| 178 | DELETE | `/api/patents/:id/tags/:tag` | `routes::api_remove_tag` | src/common.rs:1055 |
-| 179 | GET | `/api/patents/:id/collections` | `routes::api_get_patent_collections` | src/common.rs:1059 |
-| 180 | GET | `/api/tags` | `routes::api_list_all_tags` | src/common.rs:1063 |
-| 181 | POST | `/api/upload/compare` | `routes::api_upload_compare` | src/common.rs:1065 |
-| 182 | POST | `/api/upload/ingest-local` | `routes::api_upload_ingest_local` | src/common.rs:1066 |
-| 183 | POST | `/api/upload/extract` | `routes::api_upload_extract` | src/common.rs:1070 |
-| 184 | POST | `/api/upload/extract/stream` | `routes::api_upload_extract_stream` | src/common.rs:1071 |
-| 185 | POST | `/api/upload/pdf-store` | `routes::api_upload_pdf_store` | src/common.rs:1075 |
-| 186 | GET | `/api/patent/:id/numeral-check` | `routes::api_patent_numeral_check` | src/common.rs:1077 |
-| 187 | POST | `/api/ai/numeral-consistency-check` | `routes::api_ai_numeral_consistency_check` | src/common.rs:1081 |
-| 188 | GET | `/static/*path` | `serve_static_embedded` | src/common.rs:1088 |
+| 141 | POST | `/api/ideas/:id/fto/adopt-design-around` | `routes::api_idea_fto_adopt_design_around` | src/common.rs:931 |
+| 142 | GET / POST | `/api/ideas/:id/experiments` | `routes::api_idea_experiments_list` | src/common.rs:935 |
+| 143 | DELETE | `/api/ideas/:id/experiments/:exp_id` | `routes::api_idea_experiments_delete` | src/common.rs:939 |
+| 144 | GET | `/api/ideas/:id/experiments/:exp_id/svg` | `routes::api_idea_experiments_svg` | src/common.rs:943 |
+| 145 | GET | `/api/ideas/:id/archive/zip` | `routes::api_idea_archive_zip` | src/common.rs:947 |
+| 146 | GET | `/api/ideas/:id/paper/latex-bundle` | `routes::api_idea_paper_latex_bundle` | src/common.rs:951 |
+| 147 | GET | `/api/ideas/:id/paper/docx` | `routes::api_idea_paper_docx` | src/common.rs:955 |
+| 148 | GET | `/api/feature-cards/diff` | `routes::api_feature_card_diff` | src/common.rs:959 |
+| 149 | PUT | `/api/ideas/:id/claims` | `routes::api_idea_claims_replace` | src/common.rs:963 |
+| 150 | POST | `/api/ideas/:id/claims/validate` | `routes::api_idea_claims_validate` | src/common.rs:967 |
+| 151 | GET / POST | `/api/idea/:id/claim-tree` | `routes::api_idea_claim_tree` | src/common.rs:972 |
+| 152 | DELETE | `/api/idea/:id/claim-tree/:claim_id` | `routes::api_idea_claim_node_delete` | src/common.rs:976 |
+| 153 | POST | `/api/idea/:id/iterate` | `routes::api_idea_iterate` | src/common.rs:980 |
+| 154 | GET | `/api/idea/:id/checkpoints` | `routes::api_idea_checkpoints` | src/common.rs:981 |
+| 155 | POST | `/api/idea/:id/checkpoint/rollback` | `routes::api_idea_checkpoint_rollback` | src/common.rs:985 |
+| 156 | GET | `/api/idea/:id/versions` | `routes::api_idea_versions` | src/common.rs:989 |
+| 157 | GET | `/api/idea/:id/branches` | `routes::api_idea_branches` | src/common.rs:990 |
+| 158 | GET | `/api/idea/:id/findings` | `routes::api_idea_findings` | src/common.rs:991 |
+| 159 | GET / POST | `/api/idea/:id/memory` | `routes::api_idea_memory` | src/common.rs:993 |
+| 160 | DELETE | `/api/idea/:id/memory/:entry_id` | `routes::api_idea_memory_delete` | src/common.rs:997 |
+| 161 | GET | `/api/ipc/tree` | `routes::api_ipc_tree` | src/common.rs:1002 |
+| 162 | GET | `/api/ipc/:code/patents` | `routes::api_ipc_patents` | src/common.rs:1003 |
+| 163 | POST | `/api/patents/import` | `routes::api_import_patents` | src/common.rs:1005 |
+| 164 | POST | `/api/patents/import-table` | `routes::api_import_patent_table` | src/common.rs:1006 |
+| 165 | GET / POST | `/api/patents/sync-folder` | `routes::api_get_patent_sync_folder` | src/common.rs:1010 |
+| 166 | GET | `/api/patents/sync-folder/progress` | `routes::api_get_patent_sync_progress` | src/common.rs:1014 |
+| 167 | POST | `/api/patents/sync-folder/cancel` | `routes::api_cancel_patent_sync` | src/common.rs:1018 |
+| 168 | GET / POST | `/api/patents/remote-sync` | `routes::api_get_patent_remote_sync` | src/common.rs:1022 |
+| 169 | GET | `/api/patents/remote-sync/progress` | `routes::api_get_patent_remote_sync_progress` | src/common.rs:1026 |
+| 170 | POST | `/api/patents/remote-sync/cancel` | `routes::api_cancel_patent_remote_sync` | src/common.rs:1030 |
+| 171 | POST | `/api/patents/cnipa-query` | `routes::api_build_cnipa_query` | src/common.rs:1034 |
+| 172 | POST | `/api/patents/clip` | `routes::api_clip_patents` | src/common.rs:1038 |
+| 173 | GET | `/api/patents/cnipa-clipper.zip` | `routes::api_download_cnipa_clipper_zip` | src/common.rs:1039 |
+| 174 | POST | `/api/backup/export` | `routes::api_backup_export` | src/common.rs:1043 |
+| 175 | POST | `/api/backup/check` | `routes::api_backup_check` | src/common.rs:1044 |
+| 176 | GET / POST | `/api/collections` | `routes::api_list_collections` | src/common.rs:1046 |
+| 177 | DELETE | `/api/collections/:id` | `routes::api_delete_collection` | src/common.rs:1050 |
+| 178 | GET | `/api/collections/:id/patents` | `routes::api_get_collection_patents` | src/common.rs:1054 |
+| 179 | POST | `/api/collections/:id/add` | `routes::api_add_to_collection` | src/common.rs:1058 |
+| 180 | DELETE | `/api/collections/:id/remove/:patent_id` | `routes::api_remove_from_collection` | src/common.rs:1062 |
+| 181 | GET / POST | `/api/patents/:id/tags` | `routes::api_get_patent_tags` | src/common.rs:1067 |
+| 182 | DELETE | `/api/patents/:id/tags/:tag` | `routes::api_remove_tag` | src/common.rs:1071 |
+| 183 | GET | `/api/patents/:id/collections` | `routes::api_get_patent_collections` | src/common.rs:1075 |
+| 184 | GET | `/api/tags` | `routes::api_list_all_tags` | src/common.rs:1079 |
+| 185 | POST | `/api/upload/compare` | `routes::api_upload_compare` | src/common.rs:1081 |
+| 186 | POST | `/api/upload/ingest-local` | `routes::api_upload_ingest_local` | src/common.rs:1082 |
+| 187 | POST | `/api/upload/extract` | `routes::api_upload_extract` | src/common.rs:1086 |
+| 188 | POST | `/api/upload/extract/stream` | `routes::api_upload_extract_stream` | src/common.rs:1087 |
+| 189 | POST | `/api/upload/pdf-store` | `routes::api_upload_pdf_store` | src/common.rs:1091 |
+| 190 | GET | `/api/patent/:id/numeral-check` | `routes::api_patent_numeral_check` | src/common.rs:1093 |
+| 191 | POST | `/api/ai/numeral-consistency-check` | `routes::api_ai_numeral_consistency_check` | src/common.rs:1097 |
+| 192 | GET | `/static/*path` | `serve_static_embedded` | src/common.rs:1104 |

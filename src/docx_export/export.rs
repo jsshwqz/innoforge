@@ -132,6 +132,11 @@ pub struct MarkdownDocxParams {
 }
 
 /// 生成通用结构化 Markdown 报告 `.docx` 字节流（支持标题、加粗/行内代码、列表、引用块、代码块与表格）
+/// 供其他 `.docx` 导出器复用的富文本 Markdown → OOXML `<w:p>/<w:tbl>` 渲染入口。
+pub fn render_rich_markdown_xml(markdown: &str) -> String {
+    format_rich_markdown(markdown)
+}
+
 pub fn generate_markdown_docx(params: &MarkdownDocxParams) -> Result<Vec<u8>, String> {
     let cursor = Cursor::new(Vec::new());
     let mut zip = ZipWriter::new(cursor);

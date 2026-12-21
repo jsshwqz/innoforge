@@ -123,39 +123,182 @@ fn feature_overlap_ratio(feature: &str, solution_bigrams: &HashSet<String>) -> f
     (hits as f64) / (f_bg.len() as f64)
 }
 
-/// 为标红/标黄碰撞专利生成 3 套可落地的工程规避替代方案。
+/// 为标红/标黄碰撞专利生成 3 套按技术领域自适应、锚定真实命中权利要求特征的规避设计方向。
 pub fn build_design_around_options(
     patent_number: &str,
     key_features: &[String],
 ) -> Vec<DesignAroundOption> {
     let target = key_features
         .first()
-        .cloned()
-        .unwrap_or_else(|| "核心耦合机构".to_string());
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("核心必要技术特征");
+    let joined = key_features.join(" ");
+
+    let is_chem_bio = [
+        "电池",
+        "电解",
+        "材料",
+        "涂层",
+        "配方",
+        "合金",
+        "催化",
+        "聚合物",
+        "溶液",
+        "植入",
+        "抗菌",
+        "蛋白",
+        "制剂",
+        "药",
+        "电极",
+    ]
+    .iter()
+    .any(|kw| joined.contains(kw));
+    let is_software = [
+        "算法",
+        "模型",
+        "神经网络",
+        "识别",
+        "分类",
+        "调度",
+        "协议",
+        "数据",
+        "加密",
+        "推理",
+        "特征提取",
+        "软件",
+    ]
+    .iter()
+    .any(|kw| joined.contains(kw));
+    let is_electronic = [
+        "电路",
+        "芯片",
+        "传感器",
+        "光",
+        "激光",
+        "波导",
+        "电源",
+        "信号",
+        "天线",
+        "功率",
+        "MOS",
+        "晶体管",
+        "控制",
+    ]
+    .iter()
+    .any(|kw| joined.contains(kw));
+
+    if is_chem_bio {
+        return vec![
+            DesignAroundOption {
+                title: format!("方案 A（组分/配比替代 — 规避 {patent_number}）"),
+                approach: format!(
+                    "围绕「{target}」替换关键活性组分/基体体系或脱离其限定含量区间，并通过对照实验验证技术效果不落入等同范围。"
+                ),
+                bom_cost_impact: "【待配方试产与原料询价评估】".to_string(),
+                performance_impact: "需通过理化/耐久性实验复核关键性能指标".to_string(),
+            },
+            DesignAroundOption {
+                title: format!("方案 B（工艺路径重构 — 规避 {patent_number}）"),
+                approach: format!(
+                    "将「{target}」限定的制备工序、温压窗口或前驱体反应路径拆解重组，使产品微结构或步骤顺序产生实质性区别。"
+                ),
+                bom_cost_impact: "【待工艺节拍与良率评估】".to_string(),
+                performance_impact: "重点核验批次一致性与接口可靠性".to_string(),
+            },
+            DesignAroundOption {
+                title: format!("方案 C（省略非核心限定特征 — 规避 {patent_number}）"),
+                approach: format!(
+                    "依据全面覆盖原则，评估是否可完全省略「{target}」中的特定改性层/辅料限定，采用外部封装或物理隔离实现目标功能。"
+                ),
+                bom_cost_impact: "【待 BOM 核价】有望简化步骤，需评估辅材成本".to_string(),
+                performance_impact: "需开展稳定性边界验证确认不引入新失效模式".to_string(),
+            },
+        ];
+    }
+
+    if is_software {
+        return vec![
+            DesignAroundOption {
+                title: format!("方案 A（处理流程与输入重构 — 规避 {patent_number}）"),
+                approach: format!(
+                    "针对「{target}」改换特征表征维度或数据流顺序，避免与权利要求限定的输入-中间态-输出映射关系形成一一对应。"
+                ),
+                bom_cost_impact: "主要为研发工时与回归测试成本（硬件 BOM 无新增）".to_string(),
+                performance_impact: "需在同测试集上复核准确率、延迟与内存开销".to_string(),
+            },
+            DesignAroundOption {
+                title: format!("方案 B（决策机制替换 — 规避 {patent_number}）"),
+                approach: format!(
+                    "省略「{target}」中的单一判据/模块，改用不同机理的规则约束、分阶段解耦架构或端云协同执行方式。"
+                ),
+                bom_cost_impact: "【待算力与部署成本评估】".to_string(),
+                performance_impact: "需评估异常边界与可解释性变化".to_string(),
+            },
+            DesignAroundOption {
+                title: format!("方案 C（交互拓扑拆分 — 规避 {patent_number}）"),
+                approach: format!(
+                    "将权利要求中由同一主体连续执行的「{target}」步骤拆分到不同终端/服务侧，阻断单主体全面覆盖侵权认定。"
+                ),
+                bom_cost_impact: "涉及接口与通信开销（【待实测评估】）".to_string(),
+                performance_impact: "需验证端到端时延与断网容错能力".to_string(),
+            },
+        ];
+    }
+
+    if is_electronic {
+        return vec![
+            DesignAroundOption {
+                title: format!("方案 A（拓扑/器件代换 — 规避 {patent_number}）"),
+                approach: format!(
+                    "围绕「{target}」替换关键电路拓扑、传感方式或光学耦合路径，消除必要连接关系与功能等同性。"
+                ),
+                bom_cost_impact: "【待元器件选型询价评估】".to_string(),
+                performance_impact: "需复测功耗、噪声裕度与温漂指标".to_string(),
+            },
+            DesignAroundOption {
+                title: format!("方案 B（信号域与调制重构 — 规避 {patent_number}）"),
+                approach: format!(
+                    "将「{target}」中采用的触发/采样/驱动方式切换为不同物理域（如模拟↔数字、时域↔频域）或异步事件驱动机制。"
+                ),
+                bom_cost_impact: "【待 MCU/ASIC 资源与 BOM 核算】".to_string(),
+                performance_impact: "需验证 EMC 与极端工况鲁棒性".to_string(),
+            },
+            DesignAroundOption {
+                title: format!("方案 C（必要特征省略 — 规避 {patent_number}）"),
+                approach: format!(
+                    "逐项核对权利要求中「{target}」是否确为必需，若可用软件校准或系统级补偿替代，则直接移除对应硬件单元。"
+                ),
+                bom_cost_impact: "【待 BOM 核价】可能降低器件数量".to_string(),
+                performance_impact: "需实测标定周期与精度补偿边界".to_string(),
+            },
+        ];
+    }
+
     vec![
         DesignAroundOption {
-            title: format!("方案 A（传动机构替换 — 规避 {patent_number}）"),
+            title: format!("方案 A（省略必要技术特征 — 规避 {patent_number}）"),
             approach: format!(
-                "取消「{target}」中的刚性直驱结构，改用柔性联轴或凸轮-连杆分步传动，使技术手段与效果产生实质性差异。"
+                "依据全面覆盖原则，优先评估能否完全去除「{target}」或其限定子部件，改由既有系统级能力直接承担目标功能。"
             ),
-            bom_cost_impact: "中等（增加标准连杆/联轴件约 +5%~8%）".to_string(),
-            performance_impact: "响应略柔顺，抗冲击与寿命提升".to_string(),
+            bom_cost_impact: "【待 BOM 询价与工时核算】".to_string(),
+            performance_impact: "需实测确认缺失该限定后的功能与可靠性边界".to_string(),
         },
         DesignAroundOption {
-            title: format!("方案 B（非接触隔离改型 — 规避 {patent_number}）"),
+            title: format!("方案 B（非等同原理替换 — 规避 {patent_number}）"),
             approach: format!(
-                "将「{target}」涉及的接触式密封/导向改为磁耦合或气隙非接触隔离，消除权利要求中的必要接触限定。"
+                "围绕「{target}」采用完全不同的物理/化学/信息作用原理（避免仅做常规尺寸或参数微调），并同步复核是否落入等同原则。"
             ),
-            bom_cost_impact: "略增（磁耦合组件成本 +10%~15%）".to_string(),
-            performance_impact: "零磨损、免维护，显著降低泄漏风险".to_string(),
+            bom_cost_impact: "【待供应链报价与试制验证】".to_string(),
+            performance_impact: "需通过对比测试证明技术手段与效果具有实质差异".to_string(),
         },
         DesignAroundOption {
-            title: format!("方案 C（控制闭环条件重构 — 规避 {patent_number}）"),
+            title: format!("方案 C（关系重组与参数脱区 — 规避 {patent_number}）"),
             approach: format!(
-                "修改控制算法触发条件与传感器反馈路径，采用分时双闭环前馈补偿替代「{target}」的单一阈值反馈。"
+                "重新划定「{target}」与其他特征间的连接/协同/时序关系，使整体方案脱离该独立权利要求的字面范围与保护区间。"
             ),
-            bom_cost_impact: "极低（仅软件/ST控制逻辑调整，BOM 零新增）".to_string(),
-            performance_impact: "稳态精度相当，超调量可进一步压缩".to_string(),
+            bom_cost_impact: "【待工程变更成本评估】".to_string(),
+            performance_impact: "需同步评估专利法第 22/26 条下的自身可专利性空间".to_string(),
         },
     ]
 }
@@ -397,5 +540,34 @@ mod tests {
             let hit = evaluate_patent_fto(&p, "一种电磁阀，包括电磁驱动线圈。");
             assert_eq!(hit.risk_level, "safe_green");
         }
+    }
+
+    #[test]
+    fn design_around_adapts_to_domain_without_mechanical_hardcoding() {
+        let chem =
+            build_design_around_options("CN990001011A", &["硫化物固态电解质涂层配方".to_string()]);
+        let chem_all = chem
+            .iter()
+            .map(|o| format!("{}{}", o.title, o.approach))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(chem_all.contains("组分") || chem_all.contains("工艺"));
+        assert!(
+            !chem_all.contains("凸轮-连杆") && !chem_all.contains("刚性直驱"),
+            "化学/电池专利绝不可硬套机械连杆方案: {chem_all}"
+        );
+
+        let sw = build_design_around_options(
+            "CN990001012A",
+            &["基于神经网络的特征提取调度算法".to_string()],
+        );
+        let sw_all = sw
+            .iter()
+            .map(|o| format!("{}{}", o.title, o.approach))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(sw_all.contains("数据流") || sw_all.contains("单主体"));
+        assert!(!sw_all.contains("凸轮-连杆") && !sw_all.contains("磁耦合"));
+        assert!(!sw_all.contains("+5%~8%") && !sw_all.contains("+10%~15%"));
     }
 }

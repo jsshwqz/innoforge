@@ -1327,6 +1327,17 @@ fn escape_svg_text(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// 当既无真实 CSV/TSV 实验记录、也无第 13 步沙箱仿真数据时，输出诚实占位图（严禁伪造 PID 曲线充数）。
+pub fn render_unexecuted_simulation_svg() -> String {
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 900 320\" width=\"900\" height=\"320\">\
+<rect width=\"900\" height=\"320\" fill=\"#f8fafc\" stroke=\"#cbd5e1\" stroke-width=\"2\" rx=\"8\"/>\
+<text x=\"450\" y=\"132\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"22\" font-weight=\"600\" fill=\"#334155\">【待实测 / 未执行仿真】</text>\
+<text x=\"450\" y=\"174\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"15\" fill=\"#64748b\">尚未导入 CSV/TSV 实测实验数据（[Exp:&lt;id&gt;]），亦未完成第 13 步沙箱数值仿真。</text>\
+<text x=\"450\" y=\"206\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"14\" fill=\"#94a3b8\">请勿将模板演示数据作为实验依据提交；在项目页回填实测表后自动生成真实曲线。</text>\
+</svg>"
+        .to_string()
+}
+
 /// 纯本地高分辨率 SVG 仿真曲线渲染器（含坐标轴标注、刻度网格、标题与图例）
 pub fn render_simulation_svg(plot: &SimulationPlotData) -> String {
     let width = 900.0_f64;
@@ -1571,40 +1582,7 @@ pub fn build_paper_latex_bundle_with_template(
     let has_step13_simulation = plot_data.as_ref().is_some_and(|p| p.from_step13);
     let simulation_svg = match &plot_data {
         Some(plot) => render_simulation_svg(plot),
-        None => {
-            let default_sim =
-                crate::pipeline::steps::control_proto::run_closed_loop_step_simulation(
-                    &crate::pipeline::steps::control_proto::default_calibration_table(),
-                );
-            let default_plot = SimulationPlotData {
-                title: "Closed-Loop Step Response Simulation".to_string(),
-                x_label: "Time (ms)".to_string(),
-                y_label: "Response Value (%)".to_string(),
-                x_values: default_sim.time_ms,
-                series: vec![
-                    SimulationSeries {
-                        label: "Setpoint".to_string(),
-                        color: "#64748b".to_string(),
-                        dashed: true,
-                        values: default_sim.setpoint,
-                    },
-                    SimulationSeries {
-                        label: "Actual Response".to_string(),
-                        color: "#2563eb".to_string(),
-                        dashed: false,
-                        values: default_sim.actual_value,
-                    },
-                ],
-                summary_note: format!(
-                    "Overshoot: {:.2}% | Steady-State Error: {:.2} | Settling Time: {:.1} ms",
-                    default_sim.metrics.overshoot_pct,
-                    default_sim.metrics.steady_state_error,
-                    default_sim.metrics.settling_time_ms
-                ),
-                from_step13: false,
-            };
-            render_simulation_svg(&default_plot)
-        }
+        None => render_unexecuted_simulation_svg(),
     };
 
     let title = if ctx.title.trim().is_empty() {
@@ -1681,7 +1659,7 @@ pub fn build_paper_latex_bundle_with_template(
             escape_latex(&p.title),
             escape_latex(&p.summary_note)
         ),
-        None => "Closed-loop step response simulation curve.".to_string(),
+        None => "Unexecuted simulation placeholder (pending CSV experiment data or Step 13 sandbox validation).".to_string(),
     };
 
     let exp_rows_tex = {

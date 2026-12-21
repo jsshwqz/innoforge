@@ -3,7 +3,6 @@
 use crate::ai::client::{safe_truncate_chars, AiClient};
 use crate::patent::FeatureCard;
 use serde::{Deserialize, Serialize};
-use std::process::Command;
 
 /// 多段标定/控制映射点（开度/设定百分比 -> 输出频率/流量/占空比）
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -81,33 +80,33 @@ pub fn interpolate_calibration(points: &[CalibrationPoint], input_pct: f64) -> f
     sorted[sorted.len() - 1].output_val
 }
 
-/// 生成默认多段标定表（5 点非线性补偿映射）。
+/// 生成默认多段标定表模板（5 点演示映射，仅在用户主动生成控制原型模板时使用，非实测数据）。
 pub fn default_calibration_table() -> Vec<CalibrationPoint> {
     vec![
         CalibrationPoint {
             input_pct: 0.0,
             output_val: 0.0,
-            label: "零位死区关闭".to_string(),
+            label: "零位死区关闭（演示模板）".to_string(),
         },
         CalibrationPoint {
             input_pct: 25.0,
             output_val: 18.0,
-            label: "低开度精细调节段".to_string(),
+            label: "低开度精细调节段（演示模板）".to_string(),
         },
         CalibrationPoint {
             input_pct: 50.0,
             output_val: 48.0,
-            label: "中位线性工作段".to_string(),
+            label: "中位线性工作段（演示模板）".to_string(),
         },
         CalibrationPoint {
             input_pct: 75.0,
             output_val: 78.0,
-            label: "高负荷响应段".to_string(),
+            label: "高负荷响应段（演示模板）".to_string(),
         },
         CalibrationPoint {
             input_pct: 100.0,
             output_val: 100.0,
-            label: "额定满量程上限".to_string(),
+            label: "额定满量程上限（演示模板）".to_string(),
         },
     ]
 }
@@ -197,65 +196,9 @@ pub fn build_deterministic_st_block(idea_title: &str, cards: &[FeatureCard]) -> 
     )
 }
 
-/// 运行闭环阶跃响应数值仿真（优先沙箱 Python，失败则无损回退 Rust 确定性数值仿真）。
+/// 运行纯 Rust 二阶阻尼闭环阶跃响应解析仿真（严格依据输入标定表计算增益，零宿主机子进程逃逸）。
 pub fn run_closed_loop_step_simulation(calibration: &[CalibrationPoint]) -> StepSimulationData {
-    if let Some(sim) = try_python_step_simulation() {
-        return sim;
-    }
     deterministic_rust_step_simulation(calibration)
-}
-
-fn try_python_step_simulation() -> Option<StepSimulationData> {
-    let script = r#"
-import json
-dt = 0.05
-sp = 80.0
-y = 0.0
-v = 0.0
-integral = 0.0
-prev_e = 0.0
-kp, ki, kd = 1.6, 1.1, 0.25
-t_arr, sp_arr, y_arr = [], [], []
-for i in range(61):
-    t_ms = round(i * dt * 1000.0, 1)
-    e = sp - y
-    integral = max(-40.0, min(100.0, integral + e * dt))
-    deriv = (e - prev_e) / dt
-    u = max(0.0, min(100.0, kp * e + ki * integral + kd * deriv))
-    # 二阶阻尼对象模型
-    a = (u - 1.4 * v - y) / 0.35
-    v += a * dt
-    y += v * dt
-    prev_e = e
-    t_arr.append(t_ms)
-    sp_arr.append(sp)
-    y_arr.append(round(y, 2))
-peak = max(y_arr)
-overshoot = round(max(0.0, (peak - sp) / sp * 100.0), 2)
-sse = round(abs(sp - y_arr[-1]), 2)
-settling = t_arr[-1]
-for idx in range(len(y_arr) - 1, -1, -1):
-    if abs(y_arr[idx] - sp) > sp * 0.02:
-        settling = t_arr[min(idx + 1, len(t_arr) - 1)]
-        break
-print(json.dumps({
-    "time_ms": t_arr,
-    "setpoint": sp_arr,
-    "actual_value": y_arr,
-    "metrics": {"overshoot_pct": overshoot, "steady_state_error": sse, "settling_time_ms": settling}
-}))
-"#;
-
-    let output = Command::new("python3")
-        .arg("-c")
-        .arg(script)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    serde_json::from_str::<StepSimulationData>(stdout.trim()).ok()
 }
 
 fn deterministic_rust_step_simulation(calibration: &[CalibrationPoint]) -> StepSimulationData {

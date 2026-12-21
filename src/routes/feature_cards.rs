@@ -449,6 +449,13 @@ fn lcs_last_row(a: &[char], b: &[char]) -> Vec<u32> {
     prev
 }
 
+/// 供全仓复用的 Hirschberg 线性空间字符级 LCS 差异计算（空间 O(n)，无 m*n 矩阵爆炸）。
+pub(crate) fn lcs_diff_chars(a: &[char], b: &[char]) -> Vec<(char, char)> {
+    let mut ops = Vec::with_capacity(a.len() + b.len());
+    lcs_diff_ops(a, b, &mut ops);
+    ops
+}
+
 /// Hirschberg 分治：线性空间重建 LCS 编辑序列 / Linear-space LCS reconstruction
 ///
 /// 输出顺序与旧全表回溯一致（从左到右）：'='（保留）/'-'（删除）/'+'（新增）。
