@@ -21,12 +21,15 @@ mod cad;
 mod chat;
 mod cnipa_companion;
 mod collections;
+mod experiments;
 mod feature_cards;
 mod idea;
 mod ipc;
 mod oa_diff;
 pub mod oa_export;
-pub use oa_export::{api_export_markdown_docx, api_oa_case_export_docx};
+pub use oa_export::{
+    api_export_markdown_docx, api_oa_case_export_docx, api_oa_case_export_docx_post,
+};
 mod oa_rounds;
 mod pages;
 mod patent;
@@ -42,6 +45,7 @@ pub use cad::*;
 pub use chat::*;
 pub use cnipa_companion::*;
 pub use collections::*;
+pub use experiments::*;
 pub use feature_cards::*;
 pub use idea::*;
 pub use ipc::*;

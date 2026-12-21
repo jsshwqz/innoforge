@@ -1418,6 +1418,13 @@ fn resolve_pipeline_context_for_deliverables(
             return ctx;
         }
     }
+    if let Ok(Some(ver)) = db.get_latest_version(&idea.id, "main") {
+        if let Ok(ctx) =
+            serde_json::from_str::<crate::pipeline::context::PipelineContext>(&ver.context_json)
+        {
+            return ctx;
+        }
+    }
     let mut ctx =
         crate::pipeline::context::PipelineContext::new(&idea.id, &idea.title, &idea.description);
     ctx.ai_analysis = idea.analysis.clone();
@@ -1763,9 +1770,6 @@ pub async fn api_idea_fto_scan(
                     .unwrap_or_default();
             }
         }
-        if ids.is_empty() {
-            ids = db.list_recent_patent_ids(20).unwrap_or_default();
-        }
         let patents = if ids.is_empty() {
             Vec::new()
         } else {
@@ -1777,8 +1781,13 @@ pub async fn api_idea_fto_scan(
     .unwrap_or_default();
 
     let solution_desc = format!("{}\n{}", idea.title, idea.description);
-    let report =
+    let mut report =
         crate::ai::fto_scanner::run_batch_fto_scan(&idea.id, &solution_desc, &cards, &patents);
+    if patents.is_empty() {
+        report.summary =
+            "本地库未检索到与本方案相关的在先专利（已禁用无关最近 20 件兜底），请先执行查新入库或导入相关专利后再扫描。"
+                .to_string();
+    }
 
     // 同步沉淀至 idea_memory 供 Batch 10 一键归档使用
     let now = chrono::Utc::now().to_rfc3339();
@@ -1788,13 +1797,167 @@ pub async fn api_idea_fto_scan(
         concept_name: "fto_report".to_string(),
         concept_type: "decision".to_string(),
         content: serde_json::to_string_pretty(&report).unwrap_or_default(),
-        confidence: 0.85,
+        confidence: if patents.is_empty() { 0.0 } else { 0.85 },
         source_step: Some("BatchFtoScan".to_string()),
         created_at: now.clone(),
         updated_at: now,
     });
 
     (StatusCode::OK, Json(json!(report))).into_response()
+}
+
+/// POST /api/ideas/:id/fto/adopt-design-around — 将用户采纳的 FTO 规避方案持久化到 ResearchState.excluded_paths 与项目记忆。
+pub async fn api_idea_fto_adopt_design_around(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<serde_json::Value>,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    let patent_number = req
+        .get("patent_number")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let option_title = req
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let approach = req
+        .get("approach")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    if option_title.is_empty() && approach.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "status": "error", "error": "缺少规避方案内容" })),
+        )
+            .into_response();
+    }
+
+    let entry = format!(
+        "FTO规避[{}]: {} — {}",
+        if patent_number.is_empty() {
+            "未指定专利"
+        } else {
+            &patent_number
+        },
+        option_title,
+        approach
+    );
+    let db = s.db.clone();
+    let idea_id = id.clone();
+    let entry_clone = entry.clone();
+    let saved = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<Vec<String>>> {
+        if db.get_idea(&idea_id)?.is_none() {
+            return Ok(None);
+        }
+        let mut rs = db.get_research_state(&idea_id)?.unwrap_or_default();
+        if !rs.excluded_paths.iter().any(|p| p == &entry_clone) {
+            rs.excluded_paths.push(entry_clone.clone());
+        }
+        db.upsert_research_state(&idea_id, &rs)?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let content = serde_json::to_string_pretty(&rs.excluded_paths).unwrap_or_default();
+        let _ = db.save_memory(&crate::db::memory::IdeaMemory {
+            id: format!("fto-adopted-{idea_id}"),
+            idea_id: idea_id.clone(),
+            concept_name: "fto_adopted_design_arounds".to_string(),
+            concept_type: "decision".to_string(),
+            content,
+            confidence: 0.9,
+            source_step: Some("FtoAdoptDesignAround".to_string()),
+            created_at: now.clone(),
+            updated_at: now,
+        });
+        Ok(Some(rs.excluded_paths))
+    })
+    .await;
+
+    match saved {
+        Ok(Ok(Some(excluded_paths))) => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "ok",
+                "adopted": entry,
+                "excluded_paths": excluded_paths,
+            })),
+        )
+            .into_response(),
+        Ok(Ok(None)) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "status": "error", "error": "Idea not found" })),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "status": "error", "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "status": "error", "error": format!("task join error: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+fn idea_looks_control_related(idea: &Idea, cards: &[crate::patent::FeatureCard]) -> bool {
+    let mut text = format!("{} {}", idea.title, idea.description).to_ascii_lowercase();
+    for c in cards {
+        text.push(' ');
+        text.push_str(&c.title.to_ascii_lowercase());
+    }
+    let positive_keywords = [
+        "闭环控制",
+        "pid控制",
+        "pid调节",
+        "pid 控制器",
+        "plc控制",
+        "iec 61131",
+        "伺服控制",
+        "变频调速",
+        "温控系统",
+        "电磁阀控制",
+    ];
+    for clause in text.split(['，', ',', '。', '；', ';', '\n']) {
+        let trimmed = clause.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // 跳过显式否定子句（例如“不含任何机械阀或 PID 控制器”）
+        if trimmed.contains("不含")
+            || trimmed.contains("不包括")
+            || trimmed.contains("无需")
+            || trimmed.contains("不涉及")
+        {
+            continue;
+        }
+        if positive_keywords.iter().any(|kw| trimmed.contains(kw)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn resolve_real_experiment_plot(
+    db: &crate::db::Database,
+    idea_id: &str,
+) -> Option<crate::pipeline::steps::deliverables::SimulationPlotData> {
+    db.list_experiment_records(idea_id)
+        .ok()
+        .and_then(|mut list| {
+            list.drain(..)
+                .next()
+                .map(|rec| crate::routes::experiments::experiment_record_to_plot_data(&rec))
+        })
 }
 
 /// 生成全链路 5 目录标准化项目归档 `.zip` 内存字节流。
@@ -1810,24 +1973,23 @@ pub async fn build_project_archive_zip(
     let pack = crate::pipeline::steps::deliverables::build_engineering_bom_pack(&ctx, &cards);
     let journal = crate::pipeline::steps::deliverables::build_journal_manuscript_draft(&ctx);
     let xlsx_bytes = build_delivery_pack_xlsx(db, idea)?;
-    let ctrl_proto = crate::pipeline::steps::control_proto::generate_control_prototype(
-        &idea.id,
-        &idea.title,
-        &cards,
-        None,
-    )
-    .await;
-    let fallback_sim = crate::pipeline::steps::control_proto::run_closed_loop_step_simulation(
-        &crate::pipeline::steps::control_proto::default_calibration_table(),
-    );
+    let exp_records = db.list_experiment_records(&idea.id).unwrap_or_default();
+    let is_control_idea = idea_looks_control_related(idea, &cards);
     let dois = crate::pipeline::steps::deliverables::extract_verified_dois(&ctx);
     let db_patents = db.get_patents_by_numbers(&dois).unwrap_or_default();
     let latex_bundle = crate::pipeline::steps::deliverables::build_paper_latex_bundle(
         &ctx,
         &cards,
         &db_patents,
-        Some(&fallback_sim),
+        None,
     );
+    let effective_svg = if let Some(rec) = exp_records.first() {
+        crate::pipeline::steps::deliverables::render_simulation_svg(
+            &crate::routes::experiments::experiment_record_to_plot_data(rec),
+        )
+    } else {
+        latex_bundle.simulation_svg.clone()
+    };
     let paper_docx_bytes = build_paper_docx_bytes(db, idea)?;
     let docx_bytes = crate::routes::oa_export::build_oa_docx_bytes(
         &idea.title,
@@ -1866,57 +2028,88 @@ pub async fn build_project_archive_zip(
             .join("\n")
     );
 
-    let sim_json = serde_json::to_string_pretty(&ctrl_proto.simulation).unwrap_or_default();
+    let mut entries: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "01_Research_and_FTO/research_and_fto.md",
+            research_md.into_bytes(),
+        ),
+        (
+            "02_CAD_and_Mechanics/part_topology_and_cad.md",
+            cad_md.into_bytes(),
+        ),
+    ];
+
+    if let Some(rec) = exp_records.first() {
+        entries.push((
+            "03_Control_and_Simulation/experiment_curve.svg",
+            effective_svg.clone().into_bytes(),
+        ));
+        entries.push((
+            "03_Control_and_Simulation/experiment_summary.json",
+            serde_json::to_string_pretty(rec)
+                .unwrap_or_default()
+                .into_bytes(),
+        ));
+    } else if is_control_idea {
+        let ctrl_proto = crate::pipeline::steps::control_proto::generate_control_prototype(
+            &idea.id,
+            &idea.title,
+            &cards,
+            None,
+        )
+        .await;
+        entries.push((
+            "03_Control_and_Simulation/FB_ClosedLoopControl_template.st",
+            ctrl_proto.st_code.into_bytes(),
+        ));
+        entries.push((
+            "03_Control_and_Simulation/analytical_template_note.md",
+            "提示：本 ST 功能块为演示模板（未接真实台架标定）；请导入 CSV/TSV 实测数据获取 [Exp:<id>] 实测曲线。"
+                .to_string()
+                .into_bytes(),
+        ));
+    } else {
+        entries.push((
+            "03_Control_and_Simulation/README.md",
+            "# 实验与仿真档案\n\n【待实测/未执行仿真】\n当前项目既未导入 CSV/TSV 实测实验数据（`[Exp:<id>]`），亦未记录通过的第 13 步沙箱仿真。\n本归档不自动填充无关 PID 阶跃曲线。"
+                .to_string()
+                .into_bytes(),
+        ));
+    }
+
+    entries.extend([
+        (
+            "04_BOM_and_Delivery/engineering_delivery_pack.xlsx",
+            xlsx_bytes,
+        ),
+        (
+            "04_BOM_and_Delivery/bom_and_bench_outline.md",
+            pack.full_markdown.into_bytes(),
+        ),
+        (
+            "05_IP_and_Paper/journal_manuscript_draft.md",
+            journal.full_markdown.into_bytes(),
+        ),
+        (
+            "05_IP_and_Paper/main.tex",
+            latex_bundle.main_tex.into_bytes(),
+        ),
+        (
+            "05_IP_and_Paper/references.bib",
+            latex_bundle.bibtex_content.into_bytes(),
+        ),
+        (
+            "05_IP_and_Paper/figures/simulation_curve.svg",
+            effective_svg.into_bytes(),
+        ),
+        ("05_IP_and_Paper/paper_manuscript.docx", paper_docx_bytes),
+        ("05_IP_and_Paper/oa_response_kit.docx", docx_bytes),
+    ]);
 
     let mut buf = std::io::Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut buf);
         let opts = SimpleFileOptions::default();
-
-        let entries: Vec<(&str, Vec<u8>)> = vec![
-            (
-                "01_Research_and_FTO/research_and_fto.md",
-                research_md.into_bytes(),
-            ),
-            (
-                "02_CAD_and_Mechanics/part_topology_and_cad.md",
-                cad_md.into_bytes(),
-            ),
-            (
-                "03_Control_and_Simulation/FB_ClosedLoopControl.st",
-                ctrl_proto.st_code.into_bytes(),
-            ),
-            (
-                "03_Control_and_Simulation/simulation_metrics.json",
-                sim_json.into_bytes(),
-            ),
-            (
-                "04_BOM_and_Delivery/engineering_delivery_pack.xlsx",
-                xlsx_bytes,
-            ),
-            (
-                "04_BOM_and_Delivery/bom_and_bench_outline.md",
-                pack.full_markdown.into_bytes(),
-            ),
-            (
-                "05_IP_and_Paper/journal_manuscript_draft.md",
-                journal.full_markdown.into_bytes(),
-            ),
-            (
-                "05_IP_and_Paper/main.tex",
-                latex_bundle.main_tex.into_bytes(),
-            ),
-            (
-                "05_IP_and_Paper/references.bib",
-                latex_bundle.bibtex_content.into_bytes(),
-            ),
-            (
-                "05_IP_and_Paper/figures/simulation_curve.svg",
-                latex_bundle.simulation_svg.into_bytes(),
-            ),
-            ("05_IP_and_Paper/paper_manuscript.docx", paper_docx_bytes),
-            ("05_IP_and_Paper/oa_response_kit.docx", docx_bytes),
-        ];
 
         for (entry_path, data) in entries {
             if entry_path.contains("..") || entry_path.starts_with('/') {
@@ -2059,22 +2252,32 @@ pub fn build_paper_latex_bundle_zip_with_template(
     let cards = db.get_feature_cards_by_idea(&idea.id).unwrap_or_default();
     let dois = crate::pipeline::steps::deliverables::extract_verified_dois(&ctx);
     let db_patents = db.get_patents_by_numbers(&dois).unwrap_or_default();
-    let fallback_sim = crate::pipeline::steps::control_proto::run_closed_loop_step_simulation(
-        &crate::pipeline::steps::control_proto::default_calibration_table(),
-    );
+    let real_exp_plot = resolve_real_experiment_plot(db, &idea.id);
     let sample = format!("{} {} {}", ctx.title, ctx.description, ctx.ai_analysis);
     let template = crate::pipeline::steps::deliverables::PaperLatexTemplate::from_query_or_content(
         template_param,
         &sample,
     );
 
-    let bundle = crate::pipeline::steps::deliverables::build_paper_latex_bundle_with_template(
+    let mut bundle = crate::pipeline::steps::deliverables::build_paper_latex_bundle_with_template(
         &ctx,
         &cards,
         &db_patents,
-        Some(&fallback_sim),
+        None,
         template,
     );
+    let figure_desc = if let Some(ref exp_plot) = real_exp_plot {
+        bundle.simulation_svg =
+            crate::pipeline::steps::deliverables::render_simulation_svg(exp_plot);
+        format!(
+            "figures/simulation_curve.svg (Uploaded CSV/TSV Experiment {})",
+            exp_plot.title
+        )
+    } else if bundle.has_step13_simulation {
+        "figures/simulation_curve.svg (Step 13 Experiment Validation)".to_string()
+    } else {
+        "figures/simulation_curve.svg (Unexecuted Placeholder — Pending Real Data)".to_string()
+    };
 
     let readme = format!(
         "InnoForge Journal Submission LaTeX Bundle\n\
@@ -2082,7 +2285,7 @@ pub fn build_paper_latex_bundle_zip_with_template(
          Project: {}\n\
          Template: {}\n\
          Verified DOI Citations: {}\n\
-         Step 13 Numerical Simulation Figure: {}\n\n\
+         Experiment / Simulation Figure: {}\n\n\
          Files:\n\
          - main.tex\n\
          - references.bib\n\
@@ -2091,11 +2294,7 @@ pub fn build_paper_latex_bundle_zip_with_template(
         idea.title,
         bundle.template.as_str(),
         bundle.bib_entries.len(),
-        if bundle.has_step13_simulation {
-            "figures/simulation_curve.svg (Step 13 Experiment Validation)"
-        } else {
-            "figures/simulation_curve.svg (Closed-Loop Control Step Simulation)"
-        },
+        figure_desc,
         crate::pipeline::steps::deliverables::NOVELTY_LOCK_TEXT_PLAIN,
     );
 
@@ -2128,7 +2327,7 @@ pub fn build_paper_latex_bundle_zip_with_template(
     Ok(buf.into_inner())
 }
 
-/// 生成学术期刊投稿 Word `.docx` 字节流（置顶防破新颖性安全锁、真实 DOI 文献与仿真数据表）
+/// 生成学术期刊投稿 Word `.docx` 字节流（置顶防破新颖性安全锁、真实 DOI 文献与实测/仿真数据表）
 pub fn build_paper_docx_bytes(db: &crate::db::Database, idea: &Idea) -> Result<Vec<u8>, String> {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
@@ -2139,13 +2338,8 @@ pub fn build_paper_docx_bytes(db: &crate::db::Database, idea: &Idea) -> Result<V
     let db_patents = db.get_patents_by_numbers(&dois).unwrap_or_default();
     let bib_entries =
         crate::pipeline::steps::deliverables::extract_verified_bib_entries(&ctx, &db_patents);
-    let fallback_sim = crate::pipeline::steps::control_proto::run_closed_loop_step_simulation(
-        &crate::pipeline::steps::control_proto::default_calibration_table(),
-    );
-    let plot_data = crate::pipeline::steps::deliverables::extract_simulation_plot_data(
-        &ctx,
-        Some(&fallback_sim),
-    );
+    let plot_data = resolve_real_experiment_plot(db, &idea.id)
+        .or_else(|| crate::pipeline::steps::deliverables::extract_simulation_plot_data(&ctx, None));
 
     let title = if ctx.title.trim().is_empty() {
         "工程系统设计与实验验证手稿"
@@ -2250,9 +2444,13 @@ pub fn build_paper_docx_bytes(db: &crate::db::Database, idea: &Idea) -> Result<V
         .iter()
         .filter(|e| e.success)
         .collect();
-    if successful_exp.is_empty() {
+    if successful_exp.is_empty() && plot_data.is_none() {
         body.push_str(&docx_text_p(
-            "【待台架标定】第 13 步尚未记录通过的沙箱实验，以下附带确定性闭环阶跃响应仿真参考数据。",
+            "【待实测/未执行仿真】尚未导入 CSV/TSV 实测实验数据（[Exp:<id>]），亦未记录通过的第 13 步沙箱实验。",
+        ));
+    } else if successful_exp.is_empty() {
+        body.push_str(&docx_text_p(
+            "第 13 步沙箱未执行；本节数据表直接取自已上传并落库的实测 CSV/TSV 实验记录。",
         ));
     } else {
         let exp_rows: Vec<Vec<String>> = successful_exp
@@ -2677,7 +2875,7 @@ mod deliverables_report_tests {
                 success: true,
             });
         let ctx_json = serde_json::to_string(&ctx).expect("serialize ctx");
-        db.save_pipeline_snapshot(&idea.id, "Finalize", &ctx_json)
+        db.save_pipeline_snapshot(&idea.id, &ctx_json, "Finalize")
             .expect("save snapshot");
 
         let bytes = super::build_paper_latex_bundle_zip_with_template(&db, &idea, None)
@@ -2730,6 +2928,10 @@ mod deliverables_report_tests {
         assert!(svg.contains("Time (ms)"));
         assert!(svg.contains("class=\"legend\""));
         assert!(svg.contains("<polyline"));
+        assert!(
+            !svg.contains("3000"),
+            "必须绘制真实 Step 13 的 0..100ms 序列，而非旧假 3000ms 阶跃曲线: {svg}"
+        );
 
         // 显式选择 ?template=ieee 应生成 IEEEtran 文档类
         let ieee_bytes =

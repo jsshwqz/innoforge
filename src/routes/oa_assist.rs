@@ -20,32 +20,23 @@ pub async fn api_ai_oa_fetch_refs(
         );
     }
 
-    // 2. 逐个查本地库
-    let mut refs = Vec::new();
-    for (context, pub_num) in &pub_numbers {
-        let found = match s.db.get_patent(pub_num) {
-            Ok(Some(p)) => {
-                refs.push(json!({
-                    "pub_number": pub_num,
-                    "context": context,
-                    "title": p.title,
-                    "abstract": p.abstract_text,
-                    "full_text": format!("{}\n\n{}", p.title, p.abstract_text),
-                    "found": true,
-                    "source": "local"
-                }));
-                true
+    // 2. 批量在阻塞线程池查本地库（避免异步路由阻塞），返回完整 claims + description
+    let db = s.db.clone();
+    let pub_numbers_cloned = pub_numbers.clone();
+    let local_results = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::with_capacity(pub_numbers_cloned.len());
+        for (context, pub_num) in pub_numbers_cloned {
+            let direct = db
+                .find_patent_by_number(&pub_num)
+                .ok()
+                .flatten()
+                .or_else(|| db.get_patent(&pub_num).ok().flatten());
+            if let Some(p) = direct {
+                out.push((context, pub_num, Some((p, "local"))));
+                continue;
             }
-            Ok(None) => false,
-            Err(e) => {
-                tracing::warn!("查询专利 {} 失败: {}", pub_num, e);
-                false
-            }
-        };
-        if !found {
-            // 本地未找到，尝试用 search_smart_exact 搜索
-            match s.db.search_smart_exact(
-                pub_num,
+            match db.search_smart_exact(
+                &pub_num,
                 Some(&crate::types::search::SearchType::PatentNumber),
                 None,
                 None,
@@ -55,24 +46,52 @@ pub async fn api_ai_oa_fetch_refs(
                 false,
             ) {
                 Ok((patents, total, _)) if total > 0 && !patents.is_empty() => {
-                    let p = &patents[0];
-                    refs.push(json!({
-                        "pub_number": pub_num,
-                        "context": context,
-                        "title": p.title.clone(),
-                        "abstract": p.abstract_text.clone(),
-                        "full_text": format!("{}\n\n{}", p.title, p.abstract_text.clone()),
-                        "found": true,
-                        "source": "search"
-                    }));
+                    let full_patent = db.get_patent(&patents[0].id).ok().flatten().or_else(|| {
+                        db.find_patent_by_number(&patents[0].patent_number)
+                            .ok()
+                            .flatten()
+                    });
+                    if let Some(p) = full_patent {
+                        out.push((context, pub_num, Some((p, "search"))));
+                    } else {
+                        out.push((context, pub_num, None));
+                    }
                 }
-                _ => {
-                    // 本地未找到，尝试在线搜索链（SerpAPI → Google Patents → EPO OPS）
-                    let online_ref =
-                        try_online_search(s.db.clone(), s.config.clone(), pub_num, context).await;
-                    refs.push(online_ref);
-                }
+                _ => out.push((context, pub_num, None)),
             }
+        }
+        out
+    })
+    .await
+    .unwrap_or_default();
+
+    let mut refs = Vec::with_capacity(local_results.len());
+    for (context, pub_num, found) in local_results {
+        if let Some((p, source)) = found {
+            let full_parts: Vec<&str> = [
+                p.title.trim(),
+                p.abstract_text.trim(),
+                p.claims.trim(),
+                p.description.trim(),
+            ]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect();
+            refs.push(json!({
+                "pub_number": pub_num,
+                "context": context,
+                "title": p.title,
+                "abstract": p.abstract_text,
+                "claims": p.claims,
+                "description": p.description,
+                "full_text": full_parts.join("\n\n"),
+                "found": true,
+                "source": source
+            }));
+        } else {
+            let online_ref =
+                try_online_search(s.db.clone(), s.config.clone(), &pub_num, &context).await;
+            refs.push(online_ref);
         }
     }
 

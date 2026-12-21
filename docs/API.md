@@ -687,7 +687,18 @@ Response:
 
 **POST** `/api/ideas/:id/fto-scan`
 
-对项目与同领域专利库执行全面覆盖/等同原则批量 FTO 扫描，区分有效授权/已失效状态并返回红/黄/绿碰撞清单与 3 套规避设计方案。
+对项目与同领域专利库执行全面覆盖/等同原则批量 FTO 扫描，区分有效授权/已失效状态并返回红/黄/绿碰撞清单与按领域自适应的 3 套规避设计方案（零命中时诚实返回空列表，不兜底抓无关最近 20 件专利）。
+
+**POST** `/api/ideas/:id/fto/adopt-design-around`
+
+将用户采纳的 FTO 规避方案持久化写入 `research_states.excluded_paths` 与 `idea_memory`（`fto_adopted_design_arounds`），后续推演不会重走。
+
+### 7.5) 实测实验数据回填与曲线 / CSV/TSV Experiment Data Backfill
+
+- **POST** `/api/ideas/:id/experiments`：上传或粘贴 CSV/TSV 实测表格（`{ title, format?: "csv"|"tsv", raw_data, x_column?, notes? }`），严格校验有限实数、落库 `experiment_records` 并返回确定性统计、`[Exp:<id>]` 锚点及 SVG 预览。
+- **GET** `/api/ideas/:id/experiments`：列出项目下已回填的实测实验记录与 `[Exp:<id>]` 锚点。
+- **DELETE** `/api/ideas/:id/experiments/:exp_id`：按项目隔离删除指定实测实验记录。
+- **GET** `/api/ideas/:id/experiments/:exp_id/svg`：直接输出 `image/svg+xml` 真实实测曲线图（自动嵌入 LaTeX 论文包、Word 稿与项目归档包）。
 
 ### 8) 一键导出全项目 5 目录归档包 / Export Full Project ZIP Archive
 
@@ -1373,10 +1384,14 @@ Response:
 - 请求字段：`claims`、`spec_text`、`refs`（D1/D2/D3 数组）。
 - 成功响应（`200`）：`MultiDocFeatureMatrix`（原子特征列表、本案 A33 锚点、D1/D2/D3 公开状态与结合障碍）。
 
-### GET `/api/oa/:case_id/export/docx`
+### POST / GET `/api/oa/:case_id/export/docx`
 
-- 导出带红色删除线（`<w:strike/>`）与蓝色下划线（`<w:u w:val="single"/>`）的《权利要求书修改对照页》与三段式《意见陈述书》`.docx`。
-- 失败：缺关键字段时返回 `{ "error": "..." }`。
+- 推荐使用 **POST**（JSON 体 `{ old_claims, new_claims, anchor_note, statement }`，避免敏感权要进入 GET URL）；保留 GET 向后兼容。
+- 导出原生 Word 修订模式（`word/settings.xml` 启用 `<w:trackRevisions/>`）OA 三件套 `.docx`：
+  1. 《一、权利要求书修改对照页》（`<w:del>/<w:delText>` + `<w:strike/>` 与 `<w:ins>` + `<w:u w:val="single"/>`，逐条权利要求独立 `<w:p>`）；
+  2. 《二、权利要求书替换页（干净稿）》；
+  3. 《三、意见陈述书》（Markdown 标题/加粗/表格渲染为原生 OOXML）。
+- 失败：内部错误返回 `500` 及错误信息。
 
 ---
 

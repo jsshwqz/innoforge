@@ -4,6 +4,25 @@
 All notable changes are documented here. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ---
+## [v0.9.100] - 2026-12-21
+
+### 检索 2.0（一）+ 诚实可信与真实交付闭环（自 `v0.9.98` 以来首个正式功能大包） / Retrieval 2.0 Part 1 + Trustworthy Delivery & Native Track Changes
+
+- **实测实验数据 CSV/TSV 回填与真实曲线（Schema `v29`）**：新增 `experiment_records` 表、`src/db/experiments.rs` 与 `src/routes/experiments.rs`（`POST/GET /api/ideas/:id/experiments`、`DELETE /api/ideas/:id/experiments/:exp_id`、`GET /api/ideas/:id/experiments/:exp_id/svg`），严格校验有限实数、生成确定性统计与 `[Exp:<id>]` 真实出处锚点；曲线同步嵌入项目归档包、LaTeX 论文包与期刊 Word 稿，并在项目页提供粘贴/文件上传、预览与删除闭环。
+- **彻底清零假数据、假交互与无门禁子进程**：
+  - 移除 `deliverables.rs` 与 `idea_reports.rs` 无条件塞入 `default_calibration_table()` 假 PID 阶跃曲线的行为，非控制类项目无实测数据时诚实输出 `【待实测 / 未执行仿真】` 占位图与说明；
+  - 移除 `control_proto.rs` 中绕过 `sandbox.rs` 且忽略标定表的同步 `Command::new("python3")`；
+  - 修复 `api_idea_kernel_report` 与 `resolve_pipeline_context_for_deliverables` 在流程完成清理运行期快照后返回 `no_snapshot` 的断链问题，回退读取 `idea_versions` 最新 `main` 检查点并在项目页实时展示核验摘要；
+  - 修复 `fto_scanner.rs` 对化学/软件专利硬编码机械“凸轮-连杆”模板及假 BOM 百分比，移除 FTO 零命中兜底抓取无关最近 20 件专利；新增 `POST /api/ideas/:id/fto/adopt-design-around` 真实写入 `research_states.excluded_paths` 并在前端回显持久化状态；
+  - 移除 `adversarial.rs` 引导编造复审案号的提示词并补齐 `<user_input>` 隔离与专利法第 33 条红线；
+  - 修复 `oa_assist.rs` `api_ai_oa_fetch_refs` 漏拼 `claims`/`description` 且在异步循环内同步查库的问题。
+- **真实 `ChunkIndex` 锚点核验与原生 Word 修订模式 OA 三件套**：
+  - 在 `src/ai/anchor_verify.rs` 新增 `build_chunk_index_from_documents` 并实接入 `oa_core.rs`，不再传入空 `ChunkIndex::new()`；索引非空出现虚构段号/权项时精确列出幻觉锚点并将 `submission_ready` 置为 `false`；
+  - 升级 `src/routes/oa_export.rs` 复用 Hirschberg `O(n)` LCS 与 `docx_export::render_rich_markdown_xml`，输出含 `<w:trackRevisions/>`、`<w:del>/<w:delText>`、`<w:ins>`、逐条权要段落、替换页（干净稿）及富文本意见陈述书的原生修订模式 `.docx`；新增 `POST /api/oa/:case_id/export/docx`，`/oa-response` 改用 POST JSON 提交完整旧/新权要与正文（不再将敏感权要拼进 URL）。
+- **检索 2.0（一）双语技术词典与双轨并发（合自前一 PR）**：412 对双向 CN↔EN 专业词典（不短路未覆盖词）、专利/学术 `run_dual_track` 并发不饿死、跨语种相关性门禁以及全域检索 `PubMed`/`EPO OPS`/熔断冷却与筛选参数。
+- **永久反假闭环机器守卫**：新增 `tests/anti_fake_wiring_guards.rs` 与 `tests/plan_a_honesty_e2e.rs`，把本次发现的 7 类假实现模式固化进 CI 扫描。
+
+---
 ## [v0.9.99] - 2026-12-21
 
 ### 大库并发降级、CSV/TSV 流式导入与全仓异步/弹窗债务清零 / Bulk-Write Degradation, Streaming CSV Import & Async/Toast Cleanup

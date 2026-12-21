@@ -834,7 +834,7 @@ pub async fn api_ai_oa_generate_response_letter(
     let precheck_refs = if extra_refs.trim().is_empty() {
         office_action.clone()
     } else if office_action.trim().is_empty() {
-        extra_refs
+        extra_refs.clone()
     } else {
         format!("{}\n\n{}", office_action, extra_refs)
     };
@@ -949,10 +949,51 @@ pub async fn api_ai_oa_generate_response_letter(
             &my_patent_text,
             &current_claims,
         );
-        // 锚点核验（#79）：本路由拿不到检索分块元数据（依赖 #78 的 section_tag），
-        // 因此只做"引用了哪些锚点、能不能精确对上"，对不上就如实报，不假装核验过。
+        // 锚点核验（#79 / v0.9.100 实接线）：从本申请正文、现行权项与已提供对比文件构建真实 ChunkIndex，
+        // 若索引非空仍匹配失败，则列出具体幻觉候选锚点并将 submission_ready 设为 false（实质门禁）。
+        let mut labeled_refs: Vec<(String, String)> = Vec::new();
+        if let Some(arr) = req.get("references").and_then(|v| v.as_array()) {
+            for (i, item) in arr.iter().enumerate() {
+                if let Some(obj) = item.as_object() {
+                    let label = obj
+                        .get("label")
+                        .or_else(|| obj.get("doc_id"))
+                        .or_else(|| obj.get("name"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("D{}", i + 1));
+                    let content = obj
+                        .get("content")
+                        .or_else(|| obj.get("full_text"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !content.trim().is_empty() {
+                        labeled_refs.push((label, content.to_string()));
+                    }
+                } else if let Some(s) = item.as_str() {
+                    if !s.trim().is_empty() {
+                        labeled_refs.push((format!("D{}", i + 1), s.to_string()));
+                    }
+                }
+            }
+        } else if !extra_refs.trim().is_empty() {
+            labeled_refs.push(("D1".to_string(), extra_refs.clone()));
+        }
+        let ref_slices: Vec<(&str, &str)> = labeled_refs
+            .iter()
+            .map(|(l, c)| (l.as_str(), c.as_str()))
+            .collect();
+        let chunk_index = crate::ai::anchor_verify::build_chunk_index_from_documents(
+            &my_patent_text,
+            &current_claims,
+            &ref_slices,
+        );
         let anchor_report =
-            crate::ai::anchor_verify::verify_anchors(&header_fill.letter, &crate::ai::anchor_verify::ChunkIndex::new());
+            crate::ai::anchor_verify::verify_anchors(&header_fill.letter, &chunk_index);
+        let anchor_unverified_block =
+            !chunk_index.is_empty() && anchor_report.has_unverified();
         let estoppel_check = drift_report
             .as_ref()
             .filter(|r| !r.consistency_redlines.is_empty())
@@ -987,20 +1028,41 @@ pub async fn api_ai_oa_generate_response_letter(
             body.push_str(&direction);
         }
         if anchor_report.has_unverified() {
-            body.push_str(&format!(
-                "> ℹ️ 锚点核验：本稿引用了 {} 处形如 [D1:第N段] / [D1:权利要求N] 的锚点，本次未提供对应文档的分块元数据，无法逐条核对；请人工确认这些段落号/权项号确实存在于被引文件。
-
-",
-                anchor_report.unverified.len()
-            ));
+            if chunk_index.is_empty() {
+                body.push_str(&format!(
+                    "> ℹ️ 锚点核验：本稿引用了 {} 处形如 [D1:第N段] / [D1:权利要求N] 的锚点，但本次输入未包含带编号的段落或权利要求元数据，无法逐条核对；请人工核实。\n\n",
+                    anchor_report.unverified.len()
+                ));
+            } else {
+                let bad_list: Vec<String> = anchor_report
+                    .unverified
+                    .iter()
+                    .take(10)
+                    .map(|a| match a.kind {
+                        crate::ai::anchor_verify::AnchorKind::Claim => {
+                            format!("[{}:权利要求{}]", a.doc_id, a.number)
+                        }
+                        crate::ai::anchor_verify::AnchorKind::Paragraph => {
+                            format!("[{}:第{}段]", a.doc_id, a.number)
+                        }
+                    })
+                    .collect();
+                body.push_str(&format!(
+                    "> ⛔ **锚点核验阻断（疑似幻觉引用）**：以下 {} 处锚点在已提供的申请文本/对比文件中未找到精确匹配：{}{}（已验证命中 {} 处）。请核实或删除后再提交。\n\n",
+                    anchor_report.unverified.len(),
+                    bad_list.join("、"),
+                    if anchor_report.unverified.len() > 10 { " 等" } else { "" },
+                    anchor_report.verified.len()
+                ));
+            }
         }
         body.push_str(&gate.gated_text);
         for frame in split_sse_frames(&body, 240) {
             yield Ok(Event::default().data(sse_encode(&frame)));
         }
-        // 结构化维度：amendment_unsupported=N 与提交度维度（N>0 即 False）
+        // 结构化维度：amendment_unsupported=N 与提交度维度（N>0 或锚点幻觉阻断即 False）
         yield Ok(Event::default().event("meta").data(format!(
-            "{{\"source\":\"{analysis_source}\",\"amendment_unsupported\":{},\"amendment_marked\":{},\"amendment_merged\":{},\"amendment_unlocated\":{},\"broadening_count\":{},\"broadening_checked\":{},\"amendment_assertions_downgraded\":{},\"amendment_claims\":{},\"amendment_features\":{},\"corpus_claims\":{},\"amendment_gate\":\"{}\",\"anchor_verified\":{},\"anchor_unverified\":{},\"anchor_unparsed\":{},\"anchor_hallucination_rate\":{:.3},\"submission_ready\":{},\"header_known\":{},\"header_filled\":{},\"header_unresolved_count\":{},\"header_unresolved\":\"{}\",\"header_unresolved_marks\":{},\"drift_constraints_applied\":{},\"drift_redlines_count\":{},\"estoppel_blocked\":{}}}",
+            "{{\"source\":\"{analysis_source}\",\"amendment_unsupported\":{},\"amendment_marked\":{},\"amendment_merged\":{},\"amendment_unlocated\":{},\"broadening_count\":{},\"broadening_checked\":{},\"amendment_assertions_downgraded\":{},\"amendment_claims\":{},\"amendment_features\":{},\"corpus_claims\":{},\"amendment_gate\":\"{}\",\"anchor_verified\":{},\"anchor_unverified\":{},\"anchor_unparsed\":{},\"anchor_hallucination_rate\":{:.3},\"anchor_index_size\":{},\"submission_ready\":{},\"header_known\":{},\"header_filled\":{},\"header_unresolved_count\":{},\"header_unresolved\":\"{}\",\"header_unresolved_marks\":{},\"drift_constraints_applied\":{},\"drift_redlines_count\":{},\"estoppel_blocked\":{}}}",
             gate.unsupported_count,
             gate.marked_count,
             gate.merged_count,
@@ -1016,7 +1078,8 @@ pub async fn api_ai_oa_generate_response_letter(
             anchor_report.unverified.len(),
             anchor_report.unparsed.len(),
             anchor_report.hallucination_rate(),
-            gate.submission_ready && !estoppel_blocked,
+            chunk_index.len(),
+            gate.submission_ready && !estoppel_blocked && !anchor_unverified_block,
             oa_header.known_count(),
             header_fill.filled,
             header_fill.unresolved_fields.len(),

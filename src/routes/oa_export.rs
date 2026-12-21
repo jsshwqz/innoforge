@@ -503,13 +503,13 @@ mod tests {
     }
 
     #[test]
-    fn oa_docx_export_contains_strike_and_underline_xml() {
+    fn oa_docx_export_contains_native_track_changes_clean_copy_and_markdown() {
         let bytes = super::build_oa_docx_bytes(
-            "CN119900001A",
-            "1. 一种普通电磁阀，包括线圈。",
-            "1. 一种双波纹管隔离电磁阀，包括线圈。",
+            "CN990001011A",
+            "1. 一种普通电磁阀，包括线圈。\n2. 根据权利要求1所述的电磁阀，还包括支架。",
+            "1. 一种双波纹管隔离电磁阀，包括线圈。\n2. 根据权利要求1所述的电磁阀，还包括支架。",
             "[0024]",
-            "一、修改说明：依据说明书第[0024]段进行修改。\n二、创造性争辩：本申请具有显著进步。\n三、结论：请求授予专利权。",
+            "### 一、修改说明\n依据说明书第 **[0024]** 段进行修改。\n\n| 特征 | 对比 |\n| --- | --- |\n| 双波纹管 | D1 未公开 |",
         )
         .expect("build oa docx");
         assert_eq!(&bytes[0..2], b"PK", "docx must be a valid ZIP archive");
@@ -519,8 +519,40 @@ mod tests {
         let mut doc_file = archive.by_name("word/document.xml").expect("document.xml");
         let mut xml = String::new();
         std::io::Read::read_to_string(&mut doc_file, &mut xml).expect("read document.xml");
-        assert!(xml.contains("<w:strike/>"), "must contain <w:strike/>");
+        drop(doc_file);
+
+        let mut settings_file = archive.by_name("word/settings.xml").expect("settings.xml");
+        let mut settings_xml = String::new();
+        std::io::Read::read_to_string(&mut settings_file, &mut settings_xml)
+            .expect("read settings.xml");
+
+        assert!(
+            settings_xml.contains("<w:trackRevisions/>"),
+            "word/settings.xml must enable trackRevisions"
+        );
+        assert!(xml.contains("<w:del "), "must contain native <w:del>");
+        assert!(
+            xml.contains("<w:delText xml:space=\"preserve\">"),
+            "must contain <w:delText>"
+        );
+        assert!(xml.contains("<w:ins "), "must contain native <w:ins>");
+        assert!(
+            xml.contains("<w:strike/>"),
+            "must keep strike for legacy viewers"
+        );
         assert!(xml.contains("<w:u "), "must contain <w:u underline tag");
+        assert!(
+            xml.contains("权利要求书替换页"),
+            "must include clean replacement page"
+        );
+        assert!(
+            xml.contains("<w:tbl>"),
+            "must render Markdown tables in observations"
+        );
+        assert!(
+            !xml.contains("### 一、修改说明"),
+            "must parse Markdown headings instead of dumping raw hashes"
+        );
         assert!(xml.contains("[0024]"), "must preserve A33 anchor");
     }
 }
@@ -529,56 +561,26 @@ fn escape_xml(s: &str) -> String {
     crate::docx_export::export::sanitize_xml_text(s)
 }
 
-/// 基于字符级 LCS 对比修改前后文本，生成带 OOXML 修订标记的 `<w:r>` 片段列表。
+/// 复用 `feature_cards::lcs_diff_chars`（Hirschberg 线性空间 O(n)），生成字符级合并片段。
 /// 返回 `Vec<(is_del, is_add, segment_text)>`。
 fn diff_claim_segments(old_text: &str, new_text: &str) -> Vec<(bool, bool, String)> {
     let a: Vec<char> = old_text.chars().collect();
     let b: Vec<char> = new_text.chars().collect();
-    if a.len() * b.len() > 2_500_000 {
+    // 极端超长单条（>15000 字）避免 O(m·n) 耗时抖动，退回整段删除+新增
+    if a.len().saturating_mul(b.len()) > 225_000_000 {
         return vec![
             (true, false, old_text.to_string()),
             (false, true, new_text.to_string()),
         ];
     }
-    let m = a.len();
-    let n = b.len();
-    let mut dp = vec![vec![0u32; n + 1]; m + 1];
-    for i in (0..m).rev() {
-        for j in (0..n).rev() {
-            dp[i][j] = if a[i] == b[j] {
-                dp[i + 1][j + 1] + 1
-            } else {
-                dp[i + 1][j].max(dp[i][j + 1])
-            };
-        }
-    }
-
-    let mut ops: Vec<(bool, bool, char)> = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    while i < m && j < n {
-        if a[i] == b[j] {
-            ops.push((false, false, a[i]));
-            i += 1;
-            j += 1;
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
-            ops.push((true, false, a[i]));
-            i += 1;
-        } else {
-            ops.push((false, true, b[j]));
-            j += 1;
-        }
-    }
-    while i < m {
-        ops.push((true, false, a[i]));
-        i += 1;
-    }
-    while j < n {
-        ops.push((false, true, b[j]));
-        j += 1;
-    }
-
+    let ops = crate::routes::feature_cards::lcs_diff_chars(&a, &b);
     let mut merged: Vec<(bool, bool, String)> = Vec::new();
-    for (del, add, ch) in ops {
+    for (tag, ch) in ops {
+        let (del, add) = match tag {
+            '-' => (true, false),
+            '+' => (false, true),
+            _ => (false, false),
+        };
         if let Some(last) = merged.last_mut() {
             if last.0 == del && last.1 == add {
                 last.2.push(ch);
@@ -590,7 +592,25 @@ fn diff_claim_segments(old_text: &str, new_text: &str) -> Vec<(bool, bool, Strin
     merged
 }
 
-/// 生成带《权利要求书修改对照页》（红删线+蓝下划线+A33锚点）与《意见陈述书》的标准 `.docx` 字节流。
+/// 将权利要求书拆分为独立段落（每条权利要求一段 `<w:p>`）。
+fn split_claims_into_lines(claims: &str) -> Vec<String> {
+    let lines: Vec<String> = claims
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    if lines.is_empty() && !claims.trim().is_empty() {
+        vec![claims.trim().to_string()]
+    } else {
+        lines
+    }
+}
+
+/// 生成标准 OA 三件套 `.docx`：
+/// 1. 《权利要求书修改对照页》（原生 Word Track Changes `<w:del>/<w:delText>` + `<w:ins>` + `<w:trackRevisions/>`）
+/// 2. 《权利要求书替换页（干净稿）》
+/// 3. 《意见陈述书》（复用 `docx_export::render_rich_markdown_xml` 渲染标题/加粗/表格）
 pub fn build_oa_docx_bytes(
     case_label: &str,
     old_claims: &str,
@@ -601,33 +621,67 @@ pub fn build_oa_docx_bytes(
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
-    let mut runs_xml = String::new();
+    let rev_date = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let mut rev_id: u32 = 1;
+    let old_lines = split_claims_into_lines(old_claims);
+    let new_lines = split_claims_into_lines(new_claims);
+    let mut diff_paras = String::new();
+
     if old_claims.trim() != new_claims.trim() && !old_claims.trim().is_empty() {
-        for (is_del, is_add, seg) in diff_claim_segments(old_claims, new_claims) {
-            let esc = escape_xml(&seg);
-            if is_del {
-                runs_xml.push_str(&format!(
-                    "<w:r><w:rPr><w:color w:val=\"C00000\"/><w:strike/></w:rPr><w:t xml:space=\"preserve\">{esc}</w:t></w:r>"
-                ));
-            } else if is_add {
-                runs_xml.push_str(&format!(
-                    "<w:r><w:rPr><w:color w:val=\"0052CC\"/><w:u w:val=\"single\"/></w:rPr><w:t xml:space=\"preserve\">{esc}</w:t></w:r>"
-                ));
-            } else {
-                runs_xml.push_str(&format!(
-                    "<w:r><w:t xml:space=\"preserve\">{esc}</w:t></w:r>"
-                ));
+        let pair_count = old_lines.len().max(new_lines.len());
+        for idx in 0..pair_count {
+            let old_l = old_lines.get(idx).map(String::as_str).unwrap_or("");
+            let new_l = new_lines.get(idx).map(String::as_str).unwrap_or("");
+            let mut runs_xml = String::new();
+            for (is_del, is_add, seg) in diff_claim_segments(old_l, new_l) {
+                let esc = escape_xml(&seg);
+                if is_del {
+                    runs_xml.push_str(&format!(
+                        "<w:del w:id=\"{rev_id}\" w:author=\"InnoForge\" w:date=\"{rev_date}\">\
+                         <w:r><w:rPr><w:color w:val=\"C00000\"/><w:strike/></w:rPr>\
+                         <w:delText xml:space=\"preserve\">{esc}</w:delText></w:r></w:del>"
+                    ));
+                    rev_id += 1;
+                } else if is_add {
+                    runs_xml.push_str(&format!(
+                        "<w:ins w:id=\"{rev_id}\" w:author=\"InnoForge\" w:date=\"{rev_date}\">\
+                         <w:r><w:rPr><w:color w:val=\"0052CC\"/><w:u w:val=\"single\"/></w:rPr>\
+                         <w:t xml:space=\"preserve\">{esc}</w:t></w:r></w:ins>"
+                    ));
+                    rev_id += 1;
+                } else {
+                    runs_xml.push_str(&format!(
+                        "<w:r><w:t xml:space=\"preserve\">{esc}</w:t></w:r>"
+                    ));
+                }
             }
+            diff_paras.push_str(&format!("<w:p>{runs_xml}</w:p>"));
         }
+    } else if new_lines.is_empty() {
+        diff_paras.push_str(
+            "<w:p><w:r><w:t xml:space=\"preserve\">（本次答复未修改权利要求书）</w:t></w:r></w:p>",
+        );
     } else {
-        let esc = escape_xml(if new_claims.trim().is_empty() {
-            "（本次答复未修改权利要求书）"
-        } else {
-            new_claims
-        });
-        runs_xml.push_str(&format!(
-            "<w:r><w:t xml:space=\"preserve\">{esc}</w:t></w:r>"
-        ));
+        for line in &new_lines {
+            diff_paras.push_str(&format!(
+                "<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                escape_xml(line)
+            ));
+        }
+    }
+
+    let mut clean_paras = String::new();
+    if new_lines.is_empty() {
+        clean_paras.push_str(
+            "<w:p><w:r><w:t xml:space=\"preserve\">（待填入最终定稿权利要求书）</w:t></w:r></w:p>",
+        );
+    } else {
+        for line in &new_lines {
+            clean_paras.push_str(&format!(
+                "<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                escape_xml(line)
+            ));
+        }
     }
 
     let safe_anchor = if anchor_note.trim().is_empty() {
@@ -636,47 +690,60 @@ pub fn build_oa_docx_bytes(
         format!("修改依据（专利法第33条锚点）：{}", anchor_note.trim())
     };
 
-    let mut body_paras = String::new();
-    body_paras.push_str(&format!(
-        "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>一、权利要求书修改对照页（{}）</w:t></w:r></w:p>",
-        escape_xml(case_label)
-    ));
-    body_paras.push_str(&format!("<w:p>{runs_xml}</w:p>"));
-    body_paras.push_str(&format!(
-        "<w:p><w:r><w:rPr><w:i/></w:rPr><w:t>{}</w:t></w:r></w:p>",
-        escape_xml(&safe_anchor)
-    ));
-    body_paras.push_str("<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>二、意见陈述书</w:t></w:r></w:p>");
     let stmt_text = if statement_body.trim().is_empty() {
-        "一、修改说明（专利法第33条）\n二、创造性/新颖性争辩（三步法+证据锚点）\n三、结论：恳请审查员继续审查并授予专利权。"
+        "### 一、修改说明（专利法第33条）\n【待补充修改依据段落锚点】\n\n### 二、创造性/新颖性争辩\n【待补充三步法论证与对比文件锚点】\n\n### 三、结论\n恳请审查员继续审查并授予专利权。"
     } else {
         statement_body
     };
-    for line in stmt_text.lines() {
-        body_paras.push_str(&format!(
-            "<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
-            escape_xml(line)
-        ));
-    }
+    let rendered_statement = crate::docx_export::export::render_rich_markdown_xml(stmt_text);
+
+    let mut body_paras = String::new();
+    body_paras.push_str(&format!(
+        "<w:p><w:r><w:rPr><w:b/><w:sz w:val=\"28\"/></w:rPr><w:t>一、权利要求书修改对照页（{}）</w:t></w:r></w:p>",
+        escape_xml(case_label)
+    ));
+    body_paras.push_str(&diff_paras);
+    body_paras.push_str(&format!(
+        "<w:p><w:r><w:rPr><w:i/><w:color w:val=\"595959\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+        escape_xml(&safe_anchor)
+    ));
+    body_paras.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+    body_paras.push_str(
+        "<w:p><w:r><w:rPr><w:b/><w:sz w:val=\"28\"/></w:rPr><w:t>二、权利要求书替换页（干净稿）</w:t></w:r></w:p>",
+    );
+    body_paras.push_str(&clean_paras);
+    body_paras.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+    body_paras.push_str(
+        "<w:p><w:r><w:rPr><w:b/><w:sz w:val=\"28\"/></w:rPr><w:t>三、意见陈述书</w:t></w:r></w:p>",
+    );
+    body_paras.push_str(&rendered_statement);
 
     let doc_xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
          <w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
-         <w:body>{body_paras}<w:sectPr/></w:body></w:document>"
+         <w:body>{body_paras}<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
+         <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr></w:body></w:document>"
     );
 
+    let settings_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+        <w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+        <w:trackRevisions/>\
+        </w:settings>";
     let content_types = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
         <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
         <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
         <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
+        <Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>\
         </Types>";
     let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
         <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
         <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>\
         </Relationships>";
     let doc_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-        <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>";
+        <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+        <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>\
+        </Relationships>";
 
     let mut buf = std::io::Cursor::new(Vec::new());
     {
@@ -692,6 +759,10 @@ pub fn build_oa_docx_bytes(
         zip.start_file("word/_rels/document.xml.rels", opts)
             .map_err(|e| e.to_string())?;
         zip.write_all(doc_rels.as_bytes())
+            .map_err(|e| e.to_string())?;
+        zip.start_file("word/settings.xml", opts)
+            .map_err(|e| e.to_string())?;
+        zip.write_all(settings_xml.as_bytes())
             .map_err(|e| e.to_string())?;
         zip.start_file("word/document.xml", opts)
             .map_err(|e| e.to_string())?;
@@ -819,11 +890,10 @@ pub async fn api_export_markdown_docx(
     }
 }
 
-/// GET /api/oa/:case_id/export/docx — 导出带红删线/蓝下划线修改对照页与意见陈述书的标准 `.docx`
-pub async fn api_oa_case_export_docx(
-    State(s): State<AppState>,
-    Path(case_id): Path<String>,
-    axum::extract::Query(q): axum::extract::Query<OaDocxQuery>,
+async fn render_oa_docx_response(
+    db: std::sync::Arc<crate::db::Database>,
+    case_id: String,
+    q: OaDocxQuery,
 ) -> Response {
     let old_claims = q.old_claims;
     let new_claims = q.new_claims;
@@ -832,7 +902,9 @@ pub async fn api_oa_case_export_docx(
 
     if statement.trim().is_empty() {
         if let Ok(numeric_id) = case_id.parse::<i64>() {
-            if let Ok(Some(record)) = s.db.get_oa_analysis(numeric_id) {
+            if let Ok(Ok(Some(record))) =
+                tokio::task::spawn_blocking(move || db.get_oa_analysis(numeric_id)).await
+            {
                 statement = record.analysis_text;
             }
         }
@@ -874,4 +946,22 @@ pub async fn api_oa_case_export_docx(
         )
             .into_response(),
     }
+}
+
+/// GET /api/oa/:case_id/export/docx — 保留向后兼容导出接口
+pub async fn api_oa_case_export_docx(
+    State(s): State<AppState>,
+    Path(case_id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<OaDocxQuery>,
+) -> Response {
+    render_oa_docx_response(s.db.clone(), case_id, q).await
+}
+
+/// POST /api/oa/:case_id/export/docx — 推荐使用：JSON 体提交完整修改前后权利要求与意见陈述书（不进 URL）
+pub async fn api_oa_case_export_docx_post(
+    State(s): State<AppState>,
+    Path(case_id): Path<String>,
+    Json(body): Json<OaDocxQuery>,
+) -> Response {
+    render_oa_docx_response(s.db.clone(), case_id, body).await
 }

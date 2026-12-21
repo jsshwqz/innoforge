@@ -588,6 +588,33 @@ pub(crate) fn run(conn: &Connection, current_version: i32, target_version: i32) 
         tracing::info!("Database migrated to version 28 (patents_fts_bi_chinese_bigram_index)");
     }
 
+    if current_version < 29 && target_version >= 29 {
+        // v0.9.100 Plan A：真实 CSV/TSV 实验实测数据回填表与 [Exp:<id>] 锚点索引。
+        run_migration_tx(
+            conn,
+            29,
+            "CREATE TABLE IF NOT EXISTS experiment_records (
+                id TEXT PRIMARY KEY,
+                idea_id TEXT NOT NULL,
+                anchor TEXT NOT NULL,
+                title TEXT NOT NULL,
+                format TEXT NOT NULL DEFAULT 'csv',
+                x_column TEXT NOT NULL,
+                x_values_json TEXT NOT NULL,
+                series_names_json TEXT NOT NULL,
+                series_values_json TEXT NOT NULL,
+                summary_json TEXT NOT NULL,
+                row_count INTEGER NOT NULL,
+                notes TEXT NOT NULL DEFAULT '',
+                raw_csv TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_experiment_records_idea_created
+                ON experiment_records(idea_id, created_at DESC);",
+        )?;
+        tracing::info!("Database migrated to version 29 (experiment_records_csv_backfill)");
+    }
+
     if current_version > 0 && current_version < target_version {
         tracing::info!(
             "Database migrated from version {} to {}",

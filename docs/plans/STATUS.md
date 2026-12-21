@@ -6,13 +6,18 @@
 > 本文档追踪项目的所有重大功能开发进度、状态变更和技术债务处理。
 > This document tracks all major feature development progress, status changes, and technical debt handling.
 
-> **当前版本 / Current version**: v0.9.99（分支 `fix/v0.9.99-concurrency-streaming-toast`，大库并发降级 / CSV 流式导入 / 异步 DB 与弹窗债务清零）
+> **当前版本 / Current version**: v0.9.100（分支 `feat/v0.9.100-plan-a-trust-and-delivery`，检索 2.0（一）+ 诚实可信/CSV 实验回填/原生 Word 修订三件套大包）
 > **单一优先级权威 / Single priority authority**: GitHub issue **#90**（本文件是历史事实与变更记录；**排队与优先级只以 #90 为准**，勿据此文件自行认领顺序）
 > **归档 / Archive**: R24（2026-10-20）以前的轮次计划、任务板、指挥官日志等已移至 `docs/plans/archive/`（44 份，**仅归档、不删除**）；本文件保留现状与近期轮次记录。
 
 ---
 
 ## 状态变更日志 (Status Change Log)
+
+### 2026-12-21 — **v0.9.100 检索 2.0（一）+ 诚实可信与真实交付闭环（正式功能升级发版）**
+
+- **状态 / Status**: 完成编码、反假守卫与端到端实测，待合并 PR 与发布 `v0.9.100` Release（`v0.9.99` 与检索 2.0（一）均按指示未单独发包，随本功能大包统一发版）。
+- **核心落地**：`v29` 迁移与 CSV/TSV 实验实测数据回填（`[Exp:<id>]` + SVG）；快照 `latest_version` 回退与 `/idea` 核验摘要；清零假 PID 曲线、无门禁 `python3`、编造复审案号提示词、机械 FTO 硬编码、FTO 假采纳按钮、无关最近 20 件兜底及 `oa_assist.rs` 丢全文缺陷；真实 `ChunkIndex` 锚点核验门禁；原生 Word Track Changes（`<w:del>/<w:ins>/<w:trackRevisions/>`）OA 三件套及 `POST /api/oa/:case_id/export/docx`；新增永久守卫 `tests/anti_fake_wiring_guards.rs` 与 `tests/plan_a_honesty_e2e.rs`。
 
 ### 2026-12-21 — **v0.9.99 大库并发降级、CSV/TSV 流式导入与全仓异步/弹窗债务清零**
 

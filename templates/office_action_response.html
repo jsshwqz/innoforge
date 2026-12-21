@@ -5972,22 +5972,62 @@
         }
     }
 
-    function exportOaWordKit() {
+    async function exportOaWordKit() {
         var myPat = getMyPatent();
         var oaVal = (document.getElementById('oa-input') && document.getElementById('oa-input').value) || (uploadedData && uploadedData.oa && uploadedData.oa.content) || '';
-        var claimsEl = document.getElementById('current-claims');
-        var newClaims = claimsEl && claimsEl.value ? claimsEl.value : '';
-        if (!myPat && !String(oaVal).trim() && !newClaims.trim()) {
-            var toast = document.createElement('div');
-            toast.style.cssText = 'position:fixed;top:20px;right:20px;background:#9e6a03;color:#fff;padding:10px 16px;border-radius:8px;z-index:9999;font-size:13px;box-shadow:0 4px 16px rgba(0,0,0,0.4);';
-            toast.textContent = '⚠️ 请先输入本申请专利、审查意见通知书或现行权利要求，再导出 Word 答复套件 (.docx)';
-            document.body.appendChild(toast);
-            setTimeout(function() { toast.remove(); }, 3500);
+        var oldClaimsEl = document.getElementById('current-claims');
+        var editorEl = document.getElementById('claims-editor');
+        var oldClaims = oldClaimsEl && oldClaimsEl.value ? oldClaimsEl.value : '';
+        var newClaims = (editorEl && editorEl.value && editorEl.value.trim()) ? editorEl.value : oldClaims;
+        var statement = (typeof window._generatedResponseText === 'string' && window._generatedResponseText.trim())
+            ? window._generatedResponseText
+            : '';
+        if (!myPat && !String(oaVal).trim() && !newClaims.trim() && !statement.trim()) {
+            if (typeof window.showToast === 'function') {
+                window.showToast('⚠️ 请先输入本申请专利、审查意见通知书、权利要求或生成答复书，再导出 Word 答复套件 (.docx)', 'warning');
+            }
             return;
         }
         var caseId = getCurrentPatentNumber() || 'draft';
-        var url = '/api/oa/' + encodeURIComponent(caseId) + '/export/docx?new_claims=' + encodeURIComponent(newClaims);
-        window.location.href = url;
+        var btn = document.getElementById('btn-oa-word-kit');
+        if (btn) btn.disabled = true;
+        try {
+            var resp = await fetch('/api/oa/' + encodeURIComponent(caseId) + '/export/docx', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    old_claims: oldClaims,
+                    new_claims: newClaims,
+                    anchor_note: myPat ? ('案件: ' + caseId) : '',
+                    statement: statement
+                })
+            });
+            if (!resp.ok) {
+                var errTxt = await resp.text();
+                throw new Error(errTxt || ('HTTP ' + resp.status));
+            }
+            var blob = await resp.blob();
+            var cd = resp.headers.get('Content-Disposition') || '';
+            var match = cd.match(/filename="([^"]+)"/);
+            var fname = match ? match[1] : ('oa-response-' + caseId + '.docx');
+            var a = document.createElement('a');
+            var objUrl = URL.createObjectURL(blob);
+            a.href = objUrl;
+            a.download = fname;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(function() { URL.revokeObjectURL(objUrl); }, 2000);
+            if (typeof window.showToast === 'function') {
+                window.showToast('已导出原生修订模式 Word 三件套 (.docx)', 'success');
+            }
+        } catch (err) {
+            if (typeof window.showToast === 'function') {
+                window.showToast('导出 Word 套件失败: ' + err.message, 'error');
+            }
+        } finally {
+            if (btn) btn.disabled = false;
+        }
     }
 
     function toggleEvidenceGroup(groupId) {

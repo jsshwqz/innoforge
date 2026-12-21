@@ -8,6 +8,7 @@ mod chat;
 mod collection;
 mod cost;
 mod evidence;
+pub mod experiments;
 mod idea;
 pub mod memory;
 pub mod migrations;
@@ -57,7 +58,7 @@ impl Database {
     }
 
     /// Current schema version. Increment when adding migrations.
-    pub const SCHEMA_VERSION: i32 = 28;
+    pub const SCHEMA_VERSION: i32 = 29;
 
     pub fn init(path: &str) -> Result<Self> {
         let conn = match Self::try_open_valid(path) {
