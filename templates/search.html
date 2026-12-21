@@ -292,10 +292,6 @@
 <script src="/static/purify.min.js"></script>
 <script src="/static/i18n.js"></script>
 <script>
-    // Allow inline event handlers in sanitized HTML
-    if (typeof DOMPurify !== 'undefined' && DOMPurify.setConfig) {
-        DOMPurify.setConfig({ADD_ATTR: ['onclick', 'onkeydown', 'onchange', 'oninput']});
-    }
 const HISTORY_KEY = 'innoforge_search_history_v1';
 let currentRequest = null;
 let lastResponse = null;
@@ -862,7 +858,17 @@ async function doSearch(page) {
         const endpoint = getSearchEndpoint();
         const mode = document.getElementById('search-mode').value;
         const payload = mode === 'vector'
-            ? { query: body.query, limit: body.page_size, rrf_k: 60, ipc: body.ipc || '' }
+            ? {
+                query: body.query,
+                limit: body.page_size,
+                page: body.page,
+                country: body.country || '',
+                date_from: body.date_from || '',
+                date_to: body.date_to || '',
+                sort_by: body.sort_by || 'relevance',
+                rrf_k: 60,
+                ipc: body.ipc || ''
+            }
             : body;
         const res = await fetch(endpoint, {
             method: 'POST',
@@ -899,6 +905,16 @@ function evidenceHtml(ev) {
 // 本站 /patent/{id} 详情页（会 404）。独立区块 + 外链新窗口 + 每行来源标注（域名+完整 URL）。
 // 全程 createElement + textContent（AGENTS.md 2.5：动态文本禁止 innerHTML 直插）。
 // 无 web_results / 空数组时返回 false，调用方落回「未找到结果」原路径。
+function isSafeHttpUrl(raw) {
+    if (!raw || typeof raw !== 'string') return false;
+    try {
+        const parsed = new URL(raw.trim());
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch (_) {
+        return false;
+    }
+}
+
 function renderWebResults(data) {
     const items = Array.isArray(data.web_results) ? data.web_results : [];
     if (!items.length) return false;
@@ -915,13 +931,22 @@ function renderWebResults(data) {
     items.forEach(function (item) {
         const row = document.createElement('div');
         row.style.cssText = 'padding:10px 0;border-bottom:1px solid #30363d;';
-        const link = document.createElement('a');
-        link.href = item.url || '#';
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        link.textContent = item.title || item.url || '(无标题)';
-        link.style.cssText = 'color:#58a6ff;font-weight:bold;';
-        row.appendChild(link);
+        const rawUrl = String(item.url || '').trim();
+        const label = item.title || rawUrl || '(无标题)';
+        if (isSafeHttpUrl(rawUrl)) {
+            const link = document.createElement('a');
+            link.href = rawUrl;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.textContent = label;
+            link.style.cssText = 'color:#58a6ff;font-weight:bold;';
+            row.appendChild(link);
+        } else {
+            const span = document.createElement('span');
+            span.textContent = label;
+            span.style.cssText = 'color:#c9d1d9;font-weight:bold;';
+            row.appendChild(span);
+        }
         if (item.snippet) {
             const sn = document.createElement('p');
             sn.className = 'patent-abstract';
@@ -933,8 +958,8 @@ function renderWebResults(data) {
         const meta = document.createElement('div');
         meta.style.cssText = 'color:#8b949e;font-size:0.8em;word-break:break-all;';
         let host = '';
-        try { host = new URL(item.url).host; } catch (e) { host = String(item.url || ''); }
-        meta.textContent = t('results.source') + ': ' + host + ' | ' + String(item.url || '');
+        try { host = isSafeHttpUrl(rawUrl) ? new URL(rawUrl).host : ''; } catch (e) { host = ''; }
+        meta.textContent = t('results.source') + ': ' + (host ? host + ' | ' + rawUrl : rawUrl);
         row.appendChild(meta);
         list.appendChild(row);
     });
@@ -1005,8 +1030,10 @@ function renderResults(data, page, pageSize) {
                     chunked,
                     remaining
                 }) +
-                ` <button class="btn-secondary btn-sm" style="margin-left:8px;padding:2px 10px;" onclick="runVectorBackfill()">${escapeHtml(t('vector.backfillBtn'))}</button>`
+                ` <button type="button" id="btn-run-vector-backfill" class="btn-secondary btn-sm" style="margin-left:8px;padding:2px 10px;">${escapeHtml(t('vector.backfillBtn'))}</button>`
             );
+            const backfillBtn = document.getElementById('btn-run-vector-backfill');
+            if (backfillBtn) backfillBtn.addEventListener('click', runVectorBackfill);
             hintEl.style.display = 'block';
         }
     } else if (data.hint) {
@@ -1049,21 +1076,32 @@ function renderResults(data, page, pageSize) {
             }
         }
         const pnStr = String(p.patent_number || '').trim();
+        const idStr = String(p.id || '').trim();
         const srcLower = String(p.source_tag || p.applicant || '').toLowerCase();
         const looksAcademic = !pnStr && /ieee|openalex|semantic|arxiv|pubmed|crossref|openhsu|springer|elsevier|nature|science|journal|conference/.test(srcLower);
-        const litKind = p.literature_kind || ((pnStr.startsWith('10.') || pnStr.toUpperCase().startsWith('PMID') || looksAcademic) ? 'academic_paper' : (pnStr.toUpperCase().startsWith('LOCAL-') ? 'local_upload' : 'patent'));
-        const kindBadge = litKind === 'academic_paper'
-            ? '<span style="display:inline-block;padding:1px 7px;margin-right:6px;border-radius:10px;font-size:11px;background:#8957e522;border:1px solid #a371f7;color:#d2a8ff;vertical-align:middle;">🎓 学术论文</span>'
-            : litKind === 'local_upload'
-                ? '<span style="display:inline-block;padding:1px 7px;margin-right:6px;border-radius:10px;font-size:11px;background:#23863622;border:1px solid #3fb950;color:#3fb950;vertical-align:middle;">📄 本地文献</span>'
-                : '<span style="display:inline-block;padding:1px 7px;margin-right:6px;border-radius:10px;font-size:11px;background:#1f6feb22;border:1px solid #58a6ff;color:#79c0ff;vertical-align:middle;">📜 专利</span>';
+        const looksWeb = p.literature_kind === 'web' || srcLower.includes('博查') || srcLower.includes('bocha') || (!pnStr && /^https?:\/\//i.test(idStr));
+        const litKind = p.literature_kind || (looksWeb ? 'web' : ((pnStr.startsWith('10.') || pnStr.toUpperCase().startsWith('PMID') || looksAcademic) ? 'academic_paper' : (pnStr.toUpperCase().startsWith('LOCAL-') ? 'local_upload' : 'patent')));
+        const kindBadge = litKind === 'web'
+            ? '<span style="display:inline-block;padding:1px 7px;margin-right:6px;border-radius:10px;font-size:11px;background:#d2992222;border:1px solid #d29922;color:#e3b341;vertical-align:middle;">🌐 网页线索</span>'
+            : litKind === 'academic_paper'
+                ? '<span style="display:inline-block;padding:1px 7px;margin-right:6px;border-radius:10px;font-size:11px;background:#8957e522;border:1px solid #a371f7;color:#d2a8ff;vertical-align:middle;">🎓 学术论文</span>'
+                : litKind === 'local_upload'
+                    ? '<span style="display:inline-block;padding:1px 7px;margin-right:6px;border-radius:10px;font-size:11px;background:#23863622;border:1px solid #3fb950;color:#3fb950;vertical-align:middle;">📄 本地文献</span>'
+                    : '<span style="display:inline-block;padding:1px 7px;margin-right:6px;border-radius:10px;font-size:11px;background:#1f6feb22;border:1px solid #58a6ff;color:#79c0ff;vertical-align:middle;">📜 专利</span>';
         const srcTagHtml = p.source_tag
             ? `<span style="display:inline-block;padding:1px 6px;margin-right:6px;border-radius:8px;font-size:11px;background:#21262d;border:1px solid #30363d;color:#8b949e;vertical-align:middle;">${escapeHtml(p.source_tag)}</span>`
             : '';
         const cleanAbstract = decodeHtmlEntities(p.abstract_text || '');
         const cleanSnippet = decodeHtmlEntities(p.matched_snippet || '');
         const metaItems = [];
-        if (litKind === 'academic_paper') {
+        if (litKind === 'web') {
+            if (p.patent_number) metaItems.push(`<span>关联号: ${escapeHtml(p.patent_number)}</span>`);
+            if (p.applicant) metaItems.push(`<span>来源: ${escapeHtml(p.applicant)}</span>`);
+            if (p.filing_date) metaItems.push(`<span>日期: ${escapeHtml(p.filing_date)}</span>`);
+            if (isSafeHttpUrl(idStr)) {
+                try { metaItems.push(`<span>站点: ${escapeHtml(new URL(idStr).host)}</span>`); } catch (_) {}
+            }
+        } else if (litKind === 'academic_paper') {
             if (p.patent_number) metaItems.push(`<span>DOI/编号: ${escapeHtml(p.patent_number)}</span>`);
             if (p.applicant) metaItems.push(`<span>期刊/来源: ${escapeHtml(p.applicant)}</span>`);
             if (p.inventor) metaItems.push(`<span>作者: ${escapeHtml(p.inventor)}</span>`);
@@ -1076,6 +1114,19 @@ function renderResults(data, page, pageSize) {
             metaItems.push(`<span>${t('meta.filing')}: ${escapeHtml(p.filing_date || '暂无')}</span>`);
             metaItems.push(`<span>${t('meta.country')}: ${escapeHtml(p.country || '暂无')}</span>`);
         }
+        const isWebExternal = litKind === 'web' || /^https?:\/\//i.test(idStr);
+        const safeExternalUrl = isSafeHttpUrl(idStr) ? idStr : '';
+        const titleText = escapeHtml(decodeHtmlEntities(p.title || '无标题'));
+        const titleLinkHtml = isWebExternal
+            ? (safeExternalUrl
+                ? `<a id="patent-title-link-${escapeHtml(p.id)}" href="${escapeHtml(safeExternalUrl)}" target="_blank" rel="noopener noreferrer">${titleText}</a>`
+                : `<span>${titleText}</span>`)
+            : `<a id="patent-title-link-${escapeHtml(p.id)}" href="/patent/${escapeHtml(p.id)}">${titleText}</a>`;
+        const detailActionHtml = isWebExternal
+            ? (safeExternalUrl
+                ? `<a href="${escapeHtml(safeExternalUrl)}" target="_blank" rel="noopener noreferrer" style="padding:2px 9px;font-size:11.5px;border-radius:5px;border:1px solid #30363d;background:#161b22;color:#c9d1d9;text-decoration:none;">🔗 打开原网页</a>`
+                : '')
+            : `<a href="/patent/${escapeHtml(p.id)}" style="padding:2px 9px;font-size:11.5px;border-radius:5px;border:1px solid #30363d;background:#161b22;color:#c9d1d9;text-decoration:none;">💬 详情 / AI深析</a>`;
         const scoreSrcText = p.score_source === 'mixed search match'
             ? (i18nLang === 'en' ? 'Mixed match' : '混合检索命中')
             : (p.score_source || t('results.score'));
@@ -1086,12 +1137,12 @@ function renderResults(data, page, pageSize) {
                     <input type="checkbox" class="batch-check" data-id="${escapeHtml(p.id)}" style="width:16px;height:16px;cursor:pointer;">
                 </label>
                 <div style="flex:1;min-width:0;">
-                    <h3>${kindBadge}${srcTagHtml}<a id="patent-title-link-${escapeHtml(p.id)}" href="/patent/${escapeHtml(p.id)}">${escapeHtml(decodeHtmlEntities(p.title || '无标题'))}</a></h3>
+                    <h3>${kindBadge}${srcTagHtml}${titleLinkHtml}</h3>
                     <div class="meta-row">${metaItems.join('')}</div>
                     <p class="patent-abstract">${escapeHtml(cleanAbstract.slice(0, 260))}${cleanAbstract.length > 260 ? '...' : ''}</p>
                     <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                         <button type="button" data-card-compare-idx="${idx}" style="padding:2px 9px;font-size:11.5px;border-radius:5px;border:1px solid #30363d;background:#21262d;color:#79c0ff;cursor:pointer;">⚖️ 加入方案对比</button>
-                        <a href="/patent/${escapeHtml(p.id)}" style="padding:2px 9px;font-size:11.5px;border-radius:5px;border:1px solid #30363d;background:#161b22;color:#c9d1d9;text-decoration:none;">💬 详情 / AI深析</a>
+                        ${detailActionHtml}
                     </div>
                     ${cleanSnippet ? `<div style="margin-top:6px;padding:6px 10px;background:#0d1117;border-left:3px solid #58a6ff;border-radius:4px;font-size:0.84em;color:#c9d1d9;line-height:1.5;"><span style="color:#58a6ff;font-weight:600;margin-right:6px;">[命中 · ${escapeHtml(p.matched_section_tag || '正文')}]</span>${escapeHtml(cleanSnippet)}</div>` : ''}
                     ${p.evidence ? `<details class="evidence-row" style="margin-top:4px;"><summary style="cursor:pointer;color:#58a6ff;font-size:0.8em;">${t('results.whyTitle')}</summary><div style="color:#8b949e;font-size:0.8em;padding:4px 0;">${evidenceHtml(p.evidence)}</div></details>` : ''}
@@ -1790,7 +1841,7 @@ async function showStats() {
     try {
         let data;
         const activeMode = document.getElementById('search-mode') ? document.getElementById('search-mode').value : '';
-        if ((activeMode === 'omni' || activeMode === 'academic') && lastResponse && Array.isArray(lastResponse.patents) && lastResponse.patents.length > 0) {
+        if ((activeMode === 'omni' || activeMode === 'academic' || activeMode === 'online') && lastResponse && Array.isArray(lastResponse.patents) && lastResponse.patents.length > 0) {
             const items = lastResponse.patents;
             const yearMap = {}, countryMap = {}, appMap = {};
             items.forEach(function(p) {
@@ -1850,9 +1901,64 @@ async function showStats() {
     }
 }
 
+function escapeCsvCell(val) {
+    const s = String(val == null ? '' : val);
+    // 防 CSV 公式注入并按 RFC 4180 转义引号与换行
+    const safe = /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+    if (/[",\r\n]/.test(safe)) {
+        return '"' + safe.replace(/"/g, '""') + '"';
+    }
+    return safe;
+}
+
+function triggerCsvDownload(blob, fileName) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+}
+
 async function exportCsv() {
     if (!currentRequest) {
         alert(t('alert.searchFirst'));
+        return;
+    }
+    const activeMode = document.getElementById('search-mode') ? document.getElementById('search-mode').value : '';
+    const isRemoteMode = activeMode === 'online' || activeMode === 'omni' || activeMode === 'academic';
+    const remotePatents = (lastResponse && Array.isArray(lastResponse.patents)) ? lastResponse.patents : [];
+    const remoteWeb = (lastResponse && Array.isArray(lastResponse.web_results)) ? lastResponse.web_results : [];
+    if (isRemoteMode && (remotePatents.length > 0 || remoteWeb.length > 0)) {
+        const rows = ['专利号/DOI,标题,申请人/来源,发明人/作者,申请日,公开日,国家/地区,摘要/链接'];
+        remotePatents.forEach(function(p) {
+            rows.push([
+                p.patent_number || '',
+                p.title || '',
+                p.applicant || p.source_tag || '',
+                p.inventor || '',
+                p.filing_date || '',
+                p.publication_date || '',
+                p.country || '',
+                String(p.abstract_text || '').slice(0, 300)
+            ].map(escapeCsvCell).join(','));
+        });
+        remoteWeb.forEach(function(w) {
+            rows.push([
+                w.patent_number || '',
+                w.title || '',
+                '网页线索',
+                '',
+                w.published_date || '',
+                w.published_date || '',
+                '',
+                [w.snippet || '', w.url || ''].filter(Boolean).join(' | ')
+            ].map(escapeCsvCell).join(','));
+        });
+        const blob = new Blob(['\uFEFF' + rows.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
+        triggerCsvDownload(blob, `search_${activeMode}_${Date.now()}.csv`);
         return;
     }
     try {
@@ -1870,14 +1976,7 @@ async function exportCsv() {
         const disposition = res.headers.get('Content-Disposition') || '';
         const matched = disposition.match(/filename="([^"]+)"/);
         const fileName = matched ? matched[1] : `patents_${Date.now()}.csv`;
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = fileName;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+        triggerCsvDownload(blob, fileName);
     } catch (err) {
         alert(`${t('alert.exportFail')}: ${err.message}`);
     }
@@ -2578,7 +2677,7 @@ function sendUploadedDocToCompare(slot) {
 async function sendUploadedDocToIdea() {
     if (!currentPdfContent) return;
     const title = ((currentIngestedDoc && currentIngestedDoc.title) || getActiveUploadedDocName().replace(/\.[^.]+$/, '')).slice(0, 60);
-    const desc = '【源自技术调研本地上传文献：' + getActiveUploadedDocName() + '】\n\n' + currentPdfContent.slice(0, 20000);
+    const desc = '【源自技术调研本地上传文献：' + getActiveUploadedDocName() + '】\n\n' + currentPdfContent;
     try {
         const resp = await fetch('/api/idea/submit', {
             method: 'POST',
@@ -2602,7 +2701,7 @@ function sendUploadedDocToAi() {
     const title = (currentIngestedDoc && currentIngestedDoc.title) || getActiveUploadedDocName();
     const kind = (currentIngestedDoc && currentIngestedDoc.doc_kind) || '本地上传文献';
     const draft = '请深度剖析这篇【' + kind + '】《' + title + '》的核心物理机理、关键定量参数、薄弱点以及后续研发/专利/论文切入点：\n\n'
-        + currentPdfContent.slice(0, 8000);
+        + currentPdfContent;
     try {
         sessionStorage.setItem('innoforge_ws_ai_v1', JSON.stringify({
             role: kind.indexOf('论文') >= 0 ? 'academic_paper_assistant' : 'patent_drafting_coach',
@@ -3787,18 +3886,29 @@ async function copyCnipaExpr(kind) {
 
 async function openCnipaSite(siteKey) {
     const statusEl = document.getElementById('cnipa-query-status');
-    await refreshCnipaQuery();
+    // 在用户点击同步调用栈内先打开新标签，再清空 opener 防反向 tabnabbing；
+    // 不能传 noopener 特性，否则浏览器按规范返回 null 导致 await 后无法跳转。
+    const popup = window.open('about:blank', '_blank');
+    if (popup) popup.opener = null;
+    const data = await refreshCnipaQuery();
     const pssEl = document.getElementById('cnipa-pss-expr');
-    const expr = pssEl ? pssEl.value.trim() : '';
+    const expr = siteKey === 'epub_search'
+        ? String((data && (data.epub_keyword || data.pss_expression)) || (pssEl ? pssEl.value : '') || '').trim()
+        : String((data && data.pss_expression) || (pssEl ? pssEl.value : '') || '').trim();
     if (expr) {
         await copyTextWithFallback(expr);
     }
     const targetUrl = (cnipaCompanionUrls && cnipaCompanionUrls[siteKey])
         || 'https://pss-system.cponline.cnipa.gov.cn/conventionalSearch';
-    window.open(targetUrl, '_blank', 'noopener,noreferrer');
-    if (statusEl) {
-        statusEl.style.color = '#58a6ff';
-        statusEl.textContent = expr ? t('cnipa.openedAndCopied') : t('cnipa.openedOnly');
+    if (popup && !popup.closed) {
+        popup.location.href = targetUrl;
+        if (statusEl) {
+            statusEl.style.color = '#58a6ff';
+            statusEl.textContent = expr ? t('cnipa.openedAndCopied') : t('cnipa.openedOnly');
+        }
+    } else if (statusEl) {
+        statusEl.style.color = '#d29922';
+        statusEl.textContent = t('cnipa.popupBlocked');
     }
 }
 

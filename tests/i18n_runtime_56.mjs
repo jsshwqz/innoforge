@@ -107,6 +107,17 @@ check('setI18nLang persists via localStorage', () => {
   }
 });
 
+// ── 4. 英文词典不得混入中文字符（#328）──
+check('en dictionary contains no CJK characters', () => {
+  const enDict = vm.runInContext('I18N_COMMON.en', sandbox);
+  const badKeys = Object.entries(enDict || {})
+    .filter(([, value]) => typeof value === 'string' && /[\u4e00-\u9fff]/.test(value))
+    .map(([key]) => key);
+  if (badKeys.length) {
+    throw new Error(`en 词典残留中文键：${badKeys.slice(0, 10).join(', ')}`);
+  }
+});
+
 // ── 汇总 ──
 const failed = results.filter((r) => !r.ok);
 for (const r of results) {

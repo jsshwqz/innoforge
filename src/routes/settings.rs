@@ -723,11 +723,19 @@ pub async fn api_save_serpapi(
     }
 
     // .env is only a desktop backup. Keep every legacy and numbered slot in
-    // sync after the primary SQLite transaction has succeeded.
-    for (db_key, value) in &settings {
-        if let Err(error) = update_env_file(db_key, value) {
-            tracing::warn!("保存 SerpAPI 配置备份失败，key: {db_key}，error: {error}");
+    // sync after the primary SQLite transaction has succeeded without blocking
+    // the async runtime.
+    let env_settings = settings;
+    if let Err(join_err) = tokio::task::spawn_blocking(move || {
+        for (db_key, value) in &env_settings {
+            if let Err(error) = update_env_file(db_key, value) {
+                tracing::warn!("保存 SerpAPI 配置备份失败，key: {db_key}，error: {error}");
+            }
         }
+    })
+    .await
+    {
+        tracing::warn!("保存 SerpAPI .env 备份任务异常: {join_err}");
     }
 
     Json(json!({
@@ -1113,8 +1121,11 @@ pub async fn api_serpapi_balance(State(s): State<AppState>) -> Json<serde_json::
 
 pub async fn api_import_patents(
     State(s): State<AppState>,
-    Json(req): Json<crate::patent::ImportRequest>,
+    Json(mut req): Json<crate::patent::ImportRequest>,
 ) -> Json<serde_json::Value> {
+    for p in &mut req.patents {
+        p.images = crate::routes::cnipa_companion::sanitize_image_urls_json(&p.images);
+    }
     match s
         .db
         .batch_import_patents_with_chunks(&req.patents, "tfidf-local")

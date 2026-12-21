@@ -46,10 +46,6 @@
     </div>
     <script src="/static/i18n.js"></script>
     <script>
-    // Allow inline event handlers in sanitized HTML
-    if (typeof DOMPurify !== 'undefined' && DOMPurify.setConfig) {
-        DOMPurify.setConfig({ADD_ATTR: ['onclick', 'onkeydown', 'onchange', 'oninput']});
-    }
     renderNavbar('ai');
     renderSidebar(
       '<div class="sidebar-section">'
@@ -75,7 +71,7 @@
     );
     </script>
     <script>
-    function escapeHtml(s) { return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+    function escapeHtml(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
     function renderAiMarkdown(text) {
         if (!text) return '';
@@ -506,7 +502,7 @@
             if (!st || typeof st !== 'object') return;
             var urlRole = new URLSearchParams(window.location.search).get('role');
             var roleSel = document.getElementById('role-select');
-            if (roleSel && !urlRole && st.role) roleSel.value = st.role;
+            if (roleSel && !urlRole && st.role && st.draft && st.draft.trim()) roleSel.value = st.role;
             var webCb = document.getElementById('web-search-cb');
             if (webCb && typeof st.webSearch === 'boolean') webCb.checked = st.webSearch;
             var msgEl = document.getElementById('chat-msg');
@@ -648,7 +644,7 @@
         if ((!msg || !msg.trim()) && images.length === 0 && files.length === 0) return;
         if (files.length > 0) {
             var fileBlocks = files.map(function(f) {
-                return '【附件：' + f.name + '】\n' + f.content.slice(0, 12000);
+                return '【附件：' + f.name + '】\n' + f.content;
             }).join('\n\n');
             msg = msg ? (msg + '\n\n' + fileBlocks) : ('请分析以下附件内容：\n\n' + fileBlocks);
         }
@@ -665,11 +661,15 @@
         await sendChatCore(msg, images);
     }
 
-    async function sendChatCore(msg, images) {
+    var currentLoadingId = null;
+
+    async function sendChatCore(msg, images, skipAppendUser) {
         var box = document.getElementById('chat-messages');
-        var userDiv = document.createElement('div');
-        renderUserMessage(userDiv, msg, images);
-        box.appendChild(userDiv);
+        if (!skipAppendUser) {
+            var userDiv = document.createElement('div');
+            renderUserMessage(userDiv, msg, images);
+            box.appendChild(userDiv);
+        }
         chatSending = true;
         var sendBtn = document.getElementById('btn-send');
         if (sendBtn) sendBtn.disabled = true;
@@ -694,6 +694,7 @@
         retryImages = images;
         var box = document.getElementById('chat-messages');
         var loadingId = 'ai-' + Date.now();
+        currentLoadingId = loadingId;
         var aiDiv = document.createElement('div');
         aiDiv.className = 'msg ai';
         aiDiv.id = loadingId;
@@ -719,7 +720,9 @@
             });
             if (!resp.ok) throw new Error('服务器错误 (' + resp.status + ')');
             var data = await resp.json();
-            document.getElementById(loadingId).innerHTML = DOMPurify.sanitize(renderAiMarkdown(data.content));
+            var targetEl = document.getElementById(loadingId);
+            if (!targetEl) return;
+            targetEl.innerHTML = DOMPurify.sanitize(renderAiMarkdown(data.content));
             chatHistory.push(["user", msg]);
             chatHistory.push(["assistant", data.content]);
             saveMessage('user', msg);
@@ -727,17 +730,26 @@
             showExportButton();
             retryMsg = '';
         } catch(e) {
-            if (e.name === 'AbortError') return;
+            if (e.name === 'AbortError') {
+                var abortedEl = document.getElementById(loadingId);
+                if (abortedEl) abortedEl.remove();
+                return;
+            }
             var el = document.getElementById(loadingId);
             if (!el) return;
             el.innerHTML = DOMPurify.sanitize(
                 '<div style="color:#f85149;">' + escapeHtml(t('ai.fail') + ': ' + e.message) + '</div>' +
-                '<button onclick="retrySend()" class="btn-retry" style="background:#21262d;color:#c9d1d9;border:1px solid #30363d;padding:4px 12px;border-radius:4px;cursor:pointer;margin-top:8px;font-size:0.85em;">' + t('ai.retry') + '</button>'
+                '<button type="button" class="btn-retry" style="background:#21262d;color:#c9d1d9;border:1px solid #30363d;padding:4px 12px;border-radius:4px;cursor:pointer;margin-top:8px;font-size:0.85em;">' + escapeHtml(t('ai.retry')) + '</button>'
             );
+            var retryBtn = el.querySelector('.btn-retry');
+            if (retryBtn) retryBtn.addEventListener('click', retrySend);
             el.classList.add('error');
         } finally {
             if (currentAbortController === controller) {
                 currentAbortController = null;
+            }
+            if (currentLoadingId === loadingId) {
+                currentLoadingId = null;
             }
         }
     }
@@ -747,6 +759,12 @@
             currentAbortController.abort();
             currentAbortController = null;
         }
+        if (currentLoadingId) {
+            var el = document.getElementById(currentLoadingId);
+            if (el) el.remove();
+            currentLoadingId = null;
+        }
+        hideStopButton();
     }
 
     function showStopButton() {
@@ -881,7 +899,7 @@
         if (last && last.classList.contains('msg')) {
             box.removeChild(last);
         }
-        doSend(msg, images);
+        sendChatCore(msg, images, true);
     }
 
     applyI18nCommon();

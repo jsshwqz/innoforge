@@ -154,7 +154,7 @@
     ["title", ["发明名称", "实用新型名称", "外观设计名称", "名称", "专利名称"]],
     ["patent_number", ["公开（公告）号", "公开(公告)号", "公告号", "公开号", "公布号", "文献号"]],
     ["application_number", ["申请号", "专利申请号"]],
-    ["publication_date", ["公开（公告）日", "公开(公告)日", "公告日", "公开日", "公布日", "授权公告日"]],
+    ["publication_date", ["公开（公告）日", "公开(公告)日", "公告日", "公开日", "公布日"]],
     ["filing_date", ["申请日", "申请日期"]],
     ["grant_date", ["授权公告日", "授权日"]],
     ["applicant", ["申请人", "专利权人", "当前权利人", "申请（专利权）人", "申请(专利权)人"]],
@@ -163,8 +163,16 @@
     ["legal_status", ["当前法律状态", "法律状态", "案件状态", "法律状态/事件"]],
     ["abstract_text", ["摘要", "说明书摘要"]],
     ["claims", ["主权项", "权利要求书", "权利要求"]],
-    ["description", ["说明书", "具体实施方式", "背景技术"]]
+    ["description", ["说明书", "具体实施方式", "背景技术", "技术领域", "发明内容", "附图说明"]]
   ];
+
+  const DESCRIPTION_SECTION_ALIASES = new Set([
+    "技术领域",
+    "背景技术",
+    "发明内容",
+    "附图说明",
+    "具体实施方式"
+  ]);
 
   function mapLabelToField(labelText) {
     const clean = cleanText(labelText).replace(/[：:\s]+$/g, "");
@@ -216,6 +224,21 @@
     if (field === "legal_status") {
       if (isLegalNoise(text)) return;
     }
+    if (field === "description") {
+      if (!target.description) {
+        target.description = text;
+      } else if (!target.description.includes(text)) {
+        target.description = `${target.description}\n${text}`;
+      }
+      return;
+    }
+    if (field === "inventor" || field === "applicant") {
+      if (target[field] && text.length > 100) return;
+      if (!target[field] && text.length > 120) return;
+    }
+    if (field === "title" && target.title && text.length > 120) {
+      return;
+    }
     if (!target[field] || text.length > target[field].length) {
       target[field] = text;
     }
@@ -251,17 +274,32 @@
     }
     allLabels.sort((a, b) => b.alias.length - a.alias.length);
     const escapedAliases = allLabels.map((x) => x.alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    const labelRegex = new RegExp(`(?:^|[\\n\\r\\t]|\\s{2,})(${escapedAliases.join("|")})\\s*[：:]?\\s*`, "g");
+    const labelRegex = new RegExp(`(?:^|[\\n\\r\\t]|\\s{2,})(${escapedAliases.join("|")})(\\s*[：:])?\\s*`, "g");
 
     const matches = [];
     let m;
     while ((m = labelRegex.exec(text)) !== null) {
       const alias = m[1];
+      const hasColon = Boolean(m[2]);
       const fieldObj = allLabels.find((x) => x.alias === alias);
       if (!fieldObj) continue;
+      const isLongField =
+        fieldObj.field === "claims" ||
+        fieldObj.field === "description" ||
+        fieldObj.field === "abstract_text";
+      const matchEnd = m.index + m[0].length;
+      const restOfLine = text.slice(matchEnd).split(/\n/, 1)[0].trim();
+      // 非正文元数据字段必须带显式冒号或独立成行（防正文换行后出现“发明人经过大量实验...”覆盖发明人）(#327)
+      if (!isLongField && !hasColon && restOfLine.length > 0) {
+        continue;
+      }
+      // 说明书内部子标题（技术领域/背景技术/具体实施方式等）整段保留进 description
+      const isDescSubHeading = fieldObj.field === "description" && DESCRIPTION_SECTION_ALIASES.has(alias);
       matches.push({
         field: fieldObj.field,
-        start: m.index + m[0].length,
+        alias,
+        isDescSubHeading,
+        start: isDescSubHeading ? m.index : matchEnd,
         labelStart: m.index
       });
     }

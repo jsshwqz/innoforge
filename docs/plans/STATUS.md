@@ -6,13 +6,20 @@
 > 本文档追踪项目的所有重大功能开发进度、状态变更和技术债务处理。
 > This document tracks all major feature development progress, status changes, and technical debt handling.
 
-> **当前版本 / Current version**: v0.9.96（分支 `fix/v0.9.96-p0-guards-and-fts`，发布前验收修复）
+> **当前版本 / Current version**: v0.9.97（分支 `fix/v0.9.97-xss-clipper-workbench`，XSS / 国知局插件 / 检索工作台收口）
 > **单一优先级权威 / Single priority authority**: GitHub issue **#90**（本文件是历史事实与变更记录；**排队与优先级只以 #90 为准**，勿据此文件自行认领顺序）
 > **归档 / Archive**: R24（2026-10-20）以前的轮次计划、任务板、指挥官日志等已移至 `docs/plans/archive/`（44 份，**仅归档、不删除**）；本文件保留现状与近期轮次记录。
 
 ---
 
 ## 状态变更日志 (Status Change Log)
+
+### 2026-12-20 — **v0.9.97 XSS 纵深收口、国知局插件与检索/工作台实盘修复（[#326](../issues/326) / [#327](../issues/327) / [#328](../issues/328)）**
+
+- **状态 / Status**: 编码与回归测试完成，等待全量本地与 CI 验证；发布说明见 `CHANGELOG.md` 的 `## [v0.9.97] - 2026-12-20`。
+- **XSS 安全**：全站 7 模板与 `static/i18n.js` 清零 `DOMPurify.setConfig` 与事件型 `ADD_ATTR`，统一单引号转义并删 `idea.html` 重复 `esc()`，位图 URL 校验阻断 `svg+xml`，升级 `xss_hardening_guards.rs`。
+- **国知局插件**：默认端口统一 `3000` 并按 `Host` 回填 `.zip`，修复 `grant_date`/多段说明书/长正文防覆盖/`!sender.tab`/测试不落盘/轻量角标与扩展 CORS 校验，补 `tests/cnipa_clipper_327.mjs`。
+- **检索与工作台**：`bocha.rs` URL 校验、密钥脱敏、记入 `AttemptReport` 与 `"web"` 外链；向量分页筛选排序、在线/全域 CSV 导出、`publication_date` 批量查库、国知局弹窗手势与 `epub_keyword`、移除静默 `.slice()`、OA/对比/设置/AI/SW/`i18n` 实盘缺陷修复。
 
 ### 2026-12-19 — **v0.9.96 反方审计 Blocker/Major 收口与负控测试补齐（[#323](../issues/323) / [#324](../issues/324) / [#325](../issues/325)）**
 

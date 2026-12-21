@@ -1375,6 +1375,9 @@ pub async fn api_patent_pdf(
         } else {
             let mut html = String::from("<h2>附图</h2>\n");
             for (i, url) in imgs.iter().enumerate() {
+                if !crate::routes::cnipa_companion::is_safe_image_url(url) {
+                    continue;
+                }
                 let img_src = if url.trim().starts_with("data:image/") {
                     esc(url.trim())
                 } else {

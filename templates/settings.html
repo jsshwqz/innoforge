@@ -344,10 +344,6 @@
 
     <script src="/static/i18n.js"></script>
     <script>
-    // Allow inline event handlers in sanitized HTML
-    if (typeof DOMPurify !== 'undefined' && DOMPurify.setConfig) {
-        DOMPurify.setConfig({ADD_ATTR: ['onclick', 'onkeydown', 'onchange', 'oninput']});
-    }
         renderNavbar('settings');
         renderSidebar();
         applyI18nCommon();
@@ -1384,7 +1380,8 @@
                         model: model,
                         ai_model_expert: expertModel,
                         google_client_id: clientId,
-                        google_client_secret: clientSecret
+                        google_client_secret: clientSecret,
+                        gemini_cli_enabled: Boolean(document.getElementById('gemini-cli-toggle')?.checked)
                     })
                 });
                 const data = await res.json();
