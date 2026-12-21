@@ -587,10 +587,10 @@
                     if (extractedText) {
                         patentChatFiles.push({ name: data.title || file.name, content: extractedText });
                     } else {
-                        alert('文件解析失败: ' + ((data && data.error) || file.name));
+                        showToast('文件解析失败: ' + ((data && data.error) || file.name), 'error');
                     }
                 } catch (err) {
-                    alert('文件上传失败: ' + err.message);
+                    showToast('文件上传失败: ' + err.message, 'error');
                 }
                 patentChatUploading = false;
                 renderPatentChatPreview();
@@ -896,10 +896,10 @@
                 box.appendChild(div);
                 box.scrollTop = box.scrollHeight;
             } else {
-                alert(data.error || '导出失败');
+                showToast(data.error || '导出失败', 'error');
             }
         } catch(e) {
-            alert('请求失败: ' + e.message);
+            showToast('请求失败: ' + e.message, 'error');
         }
         btn.textContent = t('detail.exportConclusions');
         btn.disabled = false;
@@ -1515,7 +1515,7 @@
             a.click();
             URL.revokeObjectURL(a.href);
         } catch (err) {
-            alert('导出 Word 失败: ' + err.message);
+            showToast('导出 Word 失败: ' + err.message, 'error');
         } finally {
             if (docxBtn) {
                 docxBtn.disabled = false;
@@ -1884,7 +1884,7 @@
             });
             const data = await resp.json();
             if (data.status === 'error') {
-                alert(data.message || 'Failed to create OA round');
+                showToast(data.message || 'Failed to create OA round', 'error');
                 return;
             }
             loadOaTimeline();

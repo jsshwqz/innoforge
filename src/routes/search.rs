@@ -737,8 +737,16 @@ pub async fn api_search_online(
         "[ONLINE] query='{}' page={} country={:?} region={:?}",
         req.query, req.page, req.country, req.region
     );
-    let online_search_type = parse_search_type(req.search_type.as_deref())
-        .or_else(|| Some(s.db.detect_search_type(&req.query)));
+    let online_search_type = match parse_search_type(req.search_type.as_deref()) {
+        Some(t) => Some(t),
+        None => {
+            let db = s.db.clone();
+            let q = req.query.clone();
+            tokio::task::spawn_blocking(move || db.detect_search_type(&q))
+                .await
+                .ok()
+        }
+    };
 
     // 空查询：不发上游请求，直接返回（形状与旧代码逐字一致）
     let query_trimmed = req.query.trim();
@@ -895,8 +903,12 @@ pub async fn api_search_online(
     // 原降级链，行为与 v0.9.38 逐字一致（设计稿硬验收）。重试链只跑一次（成本上限 +1 轮）。
     if outcome.winning_source().is_none() && online_start.elapsed().as_secs() < 30 {
         let rewrite_start = Instant::now();
+        let db_rewrite = s.db.clone();
         let budget_used =
-            s.db.count_ai_calls_today(REWRITE_COST_STEP)
+            tokio::task::spawn_blocking(move || db_rewrite.count_ai_calls_today(REWRITE_COST_STEP))
+                .await
+                .ok()
+                .and_then(Result::ok)
                 .unwrap_or(REWRITE_DAILY_BUDGET);
         let fast_model = {
             let cfg = s.config.read().unwrap_or_else(|e| e.into_inner());
@@ -1048,22 +1060,29 @@ pub async fn api_search_online(
             let cfg = s.config.read().unwrap_or_else(|e| e.into_inner());
             cfg.ai_client_fast()
         };
-        let rerank_enabled =
-            s.db.get_setting("SEARCH_RERANK_ENABLED")
-                .unwrap_or(None)
-                .map(|v| v != "false")
-                .unwrap_or(true);
-        let daily_budget =
-            s.db.get_setting("SEARCH_LLM_DAILY_BUDGET")
-                .ok()
-                .flatten()
-                .and_then(|v| v.parse::<i64>().ok())
-                .filter(|v| *v > 0)
-                .unwrap_or(200);
+        let db_rerank = s.db.clone();
+        let (rerank_enabled, daily_budget, rerank_budget_used) =
+            tokio::task::spawn_blocking(move || {
+                let settings = db_rerank
+                    .get_settings_subset(&["SEARCH_RERANK_ENABLED", "SEARCH_LLM_DAILY_BUDGET"])
+                    .unwrap_or_default();
+                let enabled = settings
+                    .get("SEARCH_RERANK_ENABLED")
+                    .map(|v| v != "false")
+                    .unwrap_or(true);
+                let budget = settings
+                    .get("SEARCH_LLM_DAILY_BUDGET")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .filter(|v| *v > 0)
+                    .unwrap_or(200);
+                let used = db_rerank
+                    .count_ai_calls_today_steps(&[REWRITE_COST_STEP, RERANK_COST_STEP])
+                    .unwrap_or(budget);
+                (enabled, budget, used)
+            })
+            .await
+            .unwrap_or((true, 200, 200));
         let user_wants_chrono = matches!(req.sort_by.as_deref(), Some("new") | Some("old"));
-        let rerank_budget_used =
-            s.db.count_ai_calls_today_steps(&[REWRITE_COST_STEP, RERANK_COST_STEP])
-                .unwrap_or(daily_budget);
         if rerank_enabled && !user_wants_chrono && patents.len() >= 2 {
             if rerank_budget_used >= daily_budget || online_start.elapsed().as_secs() >= 12 {
                 outcome.attempts.push(AttemptReport {
@@ -1670,6 +1689,29 @@ pub async fn api_search_vector(
 
     if query.is_empty() {
         return Json(json!({"error": "查询不能为空"}));
+    }
+
+    if s.db.is_bulk_write_active() {
+        return Json(json!({
+            "status": "degraded",
+            "degraded": true,
+            "bulk_write_active": true,
+            "message": "后台批量导库进行中，已暂停全表向量扫描以避免超时；请稍后重试或改用关键词快搜",
+            "patents": [],
+            "total": 0,
+            "page": page,
+            "page_size": limit,
+            "source": "hybrid",
+            "method": "rrf",
+            "rrf_k": k,
+            "bm25_count": 0,
+            "vector_count": 0,
+            "dedup_removed": 0,
+            "ipc_anchors": [],
+            "ipc_filtered_count": 0,
+            "craap_scores": [],
+            "index_status": { "status": "busy", "bulk_write_active": true }
+        }));
     }
 
     let db = s.db.clone();
@@ -4325,5 +4367,29 @@ mod search_dedup_pagination_tests {
             text.contains("2024-01-11,2024-08-22,"),
             "CSV 必须输出真实申请日与公开日而非重复申请日: {text}"
         );
+    }
+
+    #[tokio::test]
+    async fn api_search_vector_degrades_fast_when_bulk_write_active() {
+        let state = crate::common::init_app_state(":memory:").expect("init app state");
+        let _bulk_guard = state.db.begin_bulk_write();
+        assert!(state.db.is_bulk_write_active());
+
+        let started = std::time::Instant::now();
+        let resp = super::api_search_vector(
+            axum::extract::State(state.clone()),
+            axum::Json(serde_json::json!({
+                "query": "固态电解质",
+                "page": 1,
+                "limit": 10
+            })),
+        )
+        .await;
+        assert!(started.elapsed().as_millis() < 200, "向量检索降级须 <200ms");
+        assert_eq!(resp.0["status"], "degraded");
+        assert_eq!(resp.0["degraded"], true);
+        assert_eq!(resp.0["bulk_write_active"], true);
+        assert_eq!(resp.0["total"], 0);
+        assert_eq!(resp.0["patents"].as_array().map(|a| a.len()), Some(0));
     }
 }

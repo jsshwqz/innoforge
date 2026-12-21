@@ -6,13 +6,21 @@
 > 本文档追踪项目的所有重大功能开发进度、状态变更和技术债务处理。
 > This document tracks all major feature development progress, status changes, and technical debt handling.
 
-> **当前版本 / Current version**: v0.9.98（分支 `fix/v0.9.98-survey-dedup-release`，开放调研纠偏 / 反假绿 CI / 发版解冻）
+> **当前版本 / Current version**: v0.9.99（分支 `fix/v0.9.99-concurrency-streaming-toast`，大库并发降级 / CSV 流式导入 / 异步 DB 与弹窗债务清零）
 > **单一优先级权威 / Single priority authority**: GitHub issue **#90**（本文件是历史事实与变更记录；**排队与优先级只以 #90 为准**，勿据此文件自行认领顺序）
 > **归档 / Archive**: R24（2026-10-20）以前的轮次计划、任务板、指挥官日志等已移至 `docs/plans/archive/`（44 份，**仅归档、不删除**）；本文件保留现状与近期轮次记录。
 
 ---
 
 ## 状态变更日志 (Status Change Log)
+
+### 2026-12-21 — **v0.9.99 大库并发降级、CSV/TSV 流式导入与全仓异步/弹窗债务清零**
+
+- **状态 / Status**: 编码与回归测试收口，准备全量本地检查、提交 PR、云端 CI 合并与发版 `v0.9.99`；发布说明见 `CHANGELOG.md` 的 `## [v0.9.99] - 2026-12-21`。
+- **并发降级**：`api_search_vector`、`api_patents_backfill_status`、`api_patents_backfill_index` 接入 `is_bulk_write_active()` 返回轻量缓存/降级 JSON（零 SQLite 阻塞）。
+- **流式导入**：`patent_import.rs` 新增 `sync_stream_csv_reader` / `sync_stream_csv_file`（支持 RFC-4180、BOM/GB18030、`.gz` 与分批 `BulkPatentWriter`），同步接线 `patent_remote_sync.rs`。
+- **异步与设置**：`src/routes/{patent,idea,search}.rs` 残留同步 `s.db.*` 全迁 `spawn_blocking`，`ipc.rs`/`search.rs`/`patent_remote_sync.rs` 合并 `get_settings_subset`。
+- **MCP 与前端体验**：`innoforge-mcp` 初始化 `stderr` 日志、复用共享 HTTP 客户端并接入 `omni`/`vector` 检索模式；`static/i18n.js` 新增 XSS 安全 `showToast`，清零 5 核心页 44 处 `alert(`。
 
 ### 2026-12-20 — **v0.9.98 开放调研意图纠偏、CI/评测反假绿与发版解冻（[#329](../issues/329) / [#330](../issues/330)）**
 

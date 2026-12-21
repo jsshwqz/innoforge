@@ -199,10 +199,10 @@
             if (data.status === 'ok' && data.url) {
                 showPdfPreview(data.url);
             } else {
-                alert(data.message || 'PDF 存储失败');
+                showToast(data.message || 'PDF 存储失败', 'error');
             }
         } catch(e) {
-            alert('PDF 预览失败: ' + e.message);
+            showToast('PDF 预览失败: ' + e.message, 'error');
         }
     }
 
@@ -257,7 +257,7 @@
                 if (uploadedFiles.length < 5) {
                     uploadedFiles.push(file);
                 } else {
-                    alert('最多上传 5 个文件');
+                    showToast('最多上传 5 个文件', 'warn');
                 }
             }
         }
@@ -269,8 +269,8 @@
 
     function addFiles(fileList) {
         for (const f of fileList) {
-            if (f.size > 10 * 1024 * 1024) { alert(f.name + ' 超过 10MB 限制'); continue; }
-            if (uploadedFiles.length >= 5) { alert('最多上传 5 个文件'); break; }
+            if (f.size > 10 * 1024 * 1024) { showToast(f.name + ' 超过 10MB 限制', 'warn'); continue; }
+            if (uploadedFiles.length >= 5) { showToast('最多上传 5 个文件', 'warn'); break; }
             uploadedFiles.push(f);
         }
         renderFileList();
@@ -397,9 +397,9 @@
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({ title, description, input_type: hasFiles ? 'mixed' : 'text' })
             });
-            if (!resp.ok) { alert('服务器错误 (' + resp.status + ')'); return; }
+            if (!resp.ok) { showToast('服务器错误 (' + resp.status + ')', 'error'); return; }
             const data = await resp.json();
-            if (!data.id) { alert(data.message || '提交失败'); return; }
+            if (!data.id) { showToast(data.message || '提交失败', 'error'); return; }
 
             // 根据模式跳转
             if (currentMode === 'chat') {
@@ -410,7 +410,7 @@
                 window.location.href = '/idea?id=' + data.id + '&autostart=deep';
             }
         } catch(e) {
-            alert('请求失败: ' + e);
+            showToast('请求失败: ' + e, 'error');
         }
     }
 

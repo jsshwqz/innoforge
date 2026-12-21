@@ -4,6 +4,16 @@
 All notable changes are documented here. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ---
+## [v0.9.99] - 2026-12-21
+
+### 大库并发降级、CSV/TSV 流式导入与全仓异步/弹窗债务清零 / Bulk-Write Degradation, Streaming CSV Import & Async/Toast Cleanup
+
+- **大库并发读写降级**：`api_search_vector`、`api_patents_backfill_status` 与 `api_patents_backfill_index` 全部接入 `is_bulk_write_active()`；批量导库期间向量检索即时返回 `status: "degraded"` / `bulk_write_active: true`，回填状态接口返回按数据库指针隔离的轻量缓存快照，回填触发接口即时返回 `status: "busy"`，消除 10s/60s 超时（附 `<200ms` 降级单测）。
+- **CSV/TSV 流式分批导入**：在 `src/routes/patent_import.rs` 新增 `sync_stream_csv_reader` / `sync_stream_csv_file`（支持 RFC-4180 跨块引号字段、双引号转义、UTF-8 BOM 与 `GB18030` 自动解码、`.csv.gz`/`.tsv.gz` 流式解压、表头自动探测、取消标记与磁盘余量守卫），并在本地目录同步与远端同步（`patent_remote_sync.rs`）全面接入，彻底替换大体积 CSV/TSV 的整文件 `std::fs::read`（附多批次流式导入单测）。
+- **全仓异步路由与批量设置收口**：将 `src/routes/{patent,idea,search}.rs` 异步处理器内残留的同步 `s.db.*` 调用全面迁入 `tokio::task::spawn_blocking`（扫描结果清零），并将 `ipc.rs`、`search.rs`、`patent_remote_sync.rs` 的多键顺序 `get_setting` 合并为 `get_settings_subset`。
+- **MCP 服务升级与核心页非阻塞 Toast**：`src/bin/mcp-server.rs` 初始化输出至 `stderr` 的 `tracing_subscriber`（不污染 stdio JSON-RPC），复用共享 `McpClient` 连接，并为 `patent_search` 接入 `mode: "omni" | "vector"`（兼容原 `online: true` 参数）；保留 `src/ai/client.rs` 受 `tests/no_silent_client_fallback.rs` 约束的显式失败守卫（防静默退回无超时客户端）；在 `static/i18n.js` 与 `static/style.css` 新增仅使用 `textContent` 的 XSS 安全 `window.showToast`，清零 `templates/{index,patent_detail,search,ai,compare}.html` 全部 44 处原生 `alert(` 阻塞弹窗。
+
+---
 ## [v0.9.98] - 2026-12-20
 
 ### P1 开放调研意图纠偏、CI/评测反假绿与发版链路解冻 / Survey Intent, Dedup, Anti-Fake-Green CI & Release Fix

@@ -2136,6 +2136,562 @@ pub(crate) fn sync_stream_jsonl_file_with_limit(
     }
 }
 
+const MAX_CSV_FIELD_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CSV_DECOMPRESSED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+fn is_recognized_header_row(row: &[String]) -> bool {
+    row.iter().any(|cell| {
+        let k = normalize_header_key(cell);
+        matches!(
+            k.as_str(),
+            "公开公告号"
+                | "公开号"
+                | "公告号"
+                | "申请号"
+                | "专利号"
+                | "publicationnumber"
+                | "patentnumber"
+                | "id"
+                | "发明名称"
+                | "title"
+        )
+    })
+}
+
+fn detect_delimiter_from_sample(sample: &str, force_tab: bool) -> char {
+    if force_tab {
+        return '\t';
+    }
+    let first_line = sample.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let tabs = first_line.matches('\t').count();
+    let commas = first_line.matches(',').count();
+    let semis = first_line.matches(';').count();
+    if tabs > commas && tabs >= 2 {
+        '\t'
+    } else if commas == 0 && semis >= 2 {
+        ';'
+    } else {
+        ','
+    }
+}
+
+/// 增量 RFC-4180 CSV/TSV 状态机解析器（支持跨块引号字段、双引号转义与字段体积上限保护）。
+struct StreamingDelimitedParser {
+    delimiter: char,
+    row: Vec<String>,
+    field: String,
+    in_quotes: bool,
+    pending_cr: bool,
+}
+
+impl StreamingDelimitedParser {
+    fn new(delimiter: char) -> Self {
+        Self {
+            delimiter,
+            row: Vec::new(),
+            field: String::new(),
+            in_quotes: false,
+            pending_cr: false,
+        }
+    }
+
+    fn push_char(&mut self, ch: char, on_row: &mut impl FnMut(Vec<String>)) -> Result<(), String> {
+        if self.pending_cr {
+            self.pending_cr = false;
+            if ch == '\n' {
+                return Ok(());
+            }
+        }
+        if self.in_quotes {
+            if ch == '"' {
+                // Use a sentinel via pending_quote? Simpler: handle in feed_str with lookahead;
+                // push_char is only called after quote resolution.
+                unreachable!("quotes handled in feed_chunk");
+            }
+            self.field.push(ch);
+            if self.field.len() > MAX_CSV_FIELD_BYTES {
+                return Err(format!(
+                    "单个 CSV 字段超过 {} MiB 上限（疑似引号未闭合）",
+                    MAX_CSV_FIELD_BYTES / (1024 * 1024)
+                ));
+            }
+            return Ok(());
+        }
+        if ch == self.delimiter {
+            self.row.push(self.field.trim().to_string());
+            self.field.clear();
+        } else if ch == '\r' {
+            self.pending_cr = true;
+            self.flush_row(on_row);
+        } else if ch == '\n' {
+            self.flush_row(on_row);
+        } else {
+            self.field.push(ch);
+            if self.field.len() > MAX_CSV_FIELD_BYTES {
+                return Err(format!(
+                    "单个 CSV 字段超过 {} MiB 上限",
+                    MAX_CSV_FIELD_BYTES / (1024 * 1024)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_row(&mut self, on_row: &mut impl FnMut(Vec<String>)) {
+        self.row.push(self.field.trim().to_string());
+        self.field.clear();
+        if self.row.iter().any(|c| !c.is_empty()) {
+            on_row(std::mem::take(&mut self.row));
+        } else {
+            self.row.clear();
+        }
+    }
+}
+
+/// 在不把整文件读入内存的前提下逐块解码并解析 RFC-4180 CSV/TSV。
+/// 通过 `pending_quote` 处理引号闭合/转义跨 64KiB 读取块边界的精确语义。
+struct ChunkedCsvDecoder {
+    parser: StreamingDelimitedParser,
+    pending_quote: bool,
+}
+
+impl ChunkedCsvDecoder {
+    fn new(delimiter: char) -> Self {
+        Self {
+            parser: StreamingDelimitedParser::new(delimiter),
+            pending_quote: false,
+        }
+    }
+
+    fn feed_text(
+        &mut self,
+        text: &str,
+        on_row: &mut impl FnMut(Vec<String>),
+    ) -> Result<(), String> {
+        for ch in text.chars() {
+            if self.pending_quote {
+                self.pending_quote = false;
+                if ch == '"' {
+                    self.parser.field.push('"');
+                    if self.parser.field.len() > MAX_CSV_FIELD_BYTES {
+                        return Err(format!(
+                            "单个 CSV 字段超过 {} MiB 上限（疑似引号未闭合）",
+                            MAX_CSV_FIELD_BYTES / (1024 * 1024)
+                        ));
+                    }
+                    continue;
+                }
+                self.parser.in_quotes = false;
+                self.parser.push_char(ch, on_row)?;
+                continue;
+            }
+            if self.parser.in_quotes {
+                if ch == '"' {
+                    self.pending_quote = true;
+                } else {
+                    self.parser.field.push(ch);
+                    if self.parser.field.len() > MAX_CSV_FIELD_BYTES {
+                        return Err(format!(
+                            "单个 CSV 字段超过 {} MiB 上限（疑似引号未闭合）",
+                            MAX_CSV_FIELD_BYTES / (1024 * 1024)
+                        ));
+                    }
+                }
+            } else if ch == '"' && self.parser.field.is_empty() {
+                if self.parser.pending_cr {
+                    self.parser.pending_cr = false;
+                }
+                self.parser.in_quotes = true;
+            } else {
+                self.parser.push_char(ch, on_row)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, on_row: &mut impl FnMut(Vec<String>)) {
+        if self.pending_quote {
+            self.parser.in_quotes = false;
+        }
+        if !self.parser.field.is_empty() || !self.parser.row.is_empty() {
+            self.parser.flush_row(on_row);
+        }
+    }
+}
+
+fn row_vec_to_row_map(headers: &[String], row: Vec<String>) -> Option<HashMap<String, String>> {
+    let mut map = HashMap::new();
+    for (i, val) in row.into_iter().enumerate() {
+        if let Some(h) = headers.get(i) {
+            if !h.is_empty() && !val.trim().is_empty() {
+                map.entry(h.clone()).or_insert(val);
+            }
+        }
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(map)
+    }
+}
+
+/// 逐块流式解析并分段提交 `.csv` / `.tsv`（支持 `.csv.gz` / `.tsv.gz`、UTF-8 BOM 及 GB18030），
+/// 峰值内存仅维持单个 500 行批次与 64 KiB 读取缓冲，彻底消除 250MB 整文件 `std::fs::read`。
+pub(crate) fn sync_stream_csv_reader<R: BufRead>(
+    db: &crate::db::Database,
+    mut reader: R,
+    force_tab: bool,
+    options: &PatentTableImportOptions,
+    cancel: &AtomicBool,
+    on_batch: impl FnMut(usize, usize, usize, &[String]),
+) -> Result<StreamFileSyncOutcome, String> {
+    struct CsvStreamState<'a, F> {
+        db: &'a crate::db::Database,
+        options: &'a PatentTableImportOptions,
+        prefixes: Vec<ImportFilterRule>,
+        cancel: &'a AtomicBool,
+        batch_rows: usize,
+        writer: crate::db::rag::BulkPatentWriter<'a>,
+        on_batch: F,
+        buf: Vec<Patent>,
+        total_imported: usize,
+        total_filtered: usize,
+        total_chunks: usize,
+        samples: Vec<String>,
+        batch_filtered: usize,
+        batches_since_disk_check: usize,
+        stopped_cancelled: bool,
+        paused_disk_low_mb: Option<u64>,
+        header_buf: Vec<Vec<String>>,
+        headers: Option<Vec<String>>,
+        fatal_err: Option<String>,
+    }
+
+    impl<'a, F: FnMut(usize, usize, usize, &[String])> CsvStreamState<'a, F> {
+        fn flush_batch(&mut self) -> Result<Option<u64>, String> {
+            self.batches_since_disk_check += 1;
+            if self.batches_since_disk_check >= 5 {
+                self.batches_since_disk_check = 0;
+                if let Some(free_mb) = free_disk_mb_for_db(self.db) {
+                    if free_mb < MIN_FREE_DISK_MB {
+                        return Ok(Some(free_mb));
+                    }
+                }
+            }
+            let (imp, chks) = self
+                .writer
+                .write_batch(&self.buf)
+                .map_err(|e| format!("批量写入失败: {e}"))?;
+            self.total_imported += imp;
+            self.total_filtered += self.batch_filtered;
+            self.total_chunks += chks;
+            (self.on_batch)(imp, self.batch_filtered, chks, &self.samples);
+            self.batch_filtered = 0;
+            self.buf.clear();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Ok(None)
+        }
+
+        fn handle_data_row(&mut self, headers_slice: &[String], row: Vec<String>) {
+            if self.stopped_cancelled
+                || self.paused_disk_low_mb.is_some()
+                || self.fatal_err.is_some()
+            {
+                return;
+            }
+            let Some(row_map) = row_vec_to_row_map(headers_slice, row) else {
+                return;
+            };
+            let Some(patent) = row_map_to_patent(&row_map, self.options) else {
+                return;
+            };
+            if !matches_ipc_prefixes(&patent, &self.prefixes) {
+                self.batch_filtered += 1;
+                return;
+            }
+            if self.samples.len() < 5 {
+                let label = if !patent.patent_number.is_empty() {
+                    patent.patent_number.clone()
+                } else {
+                    patent.title.clone()
+                };
+                if !label.is_empty() && !self.samples.contains(&label) {
+                    self.samples.push(label);
+                }
+            }
+            self.buf.push(patent);
+            if self.buf.len() >= self.batch_rows {
+                match self.flush_batch() {
+                    Ok(Some(mb)) => self.paused_disk_low_mb = Some(mb),
+                    Ok(None) => {
+                        if self.cancel.load(Ordering::Relaxed) {
+                            self.stopped_cancelled = true;
+                        }
+                    }
+                    Err(e) => self.fatal_err = Some(e),
+                }
+            }
+        }
+
+        fn handle_row(&mut self, row: Vec<String>) {
+            if self.stopped_cancelled
+                || self.paused_disk_low_mb.is_some()
+                || self.fatal_err.is_some()
+            {
+                return;
+            }
+            if let Some(headers) = self.headers.clone() {
+                self.handle_data_row(&headers, row);
+                return;
+            }
+            if is_recognized_header_row(&row) {
+                self.headers = Some(row.iter().map(|h| normalize_header_key(h)).collect());
+                self.header_buf.clear();
+                return;
+            }
+            self.header_buf.push(row);
+            if self.header_buf.len() >= 5 {
+                let first = self.header_buf.remove(0);
+                let h: Vec<String> = first.iter().map(|c| normalize_header_key(c)).collect();
+                let pending = std::mem::take(&mut self.header_buf);
+                for r in pending {
+                    self.handle_data_row(&h, r);
+                }
+                self.headers = Some(h);
+            }
+        }
+
+        fn should_stop(&self) -> bool {
+            self.stopped_cancelled || self.paused_disk_low_mb.is_some() || self.fatal_err.is_some()
+        }
+    }
+
+    let prefixes = parse_ipc_prefixes(&options.ipc_prefix);
+    let batch_rows = if options.lightweight {
+        STREAM_BATCH_ROWS
+    } else {
+        50
+    };
+    let writer = db
+        .begin_bulk_patent_writer(options.lightweight, "char-tfidf-v2")
+        .map_err(|e| format!("打开批量写入连接失败: {e}"))?;
+    let mut state = CsvStreamState {
+        db,
+        options,
+        prefixes,
+        cancel,
+        batch_rows,
+        writer,
+        on_batch,
+        buf: Vec::with_capacity(batch_rows),
+        total_imported: 0,
+        total_filtered: 0,
+        total_chunks: 0,
+        samples: Vec::new(),
+        batch_filtered: 0,
+        batches_since_disk_check: 0,
+        stopped_cancelled: false,
+        paused_disk_low_mb: None,
+        header_buf: Vec::with_capacity(5),
+        headers: None,
+        fatal_err: None,
+    };
+
+    // 先读取首块用于探测编码（UTF-8 / GB18030）与 BOM，同时避免整文件读入内存。
+    let mut raw_buf = vec![0u8; 64 * 1024];
+    let first_len = match reader.read(&mut raw_buf) {
+        Ok(n) => n,
+        Err(e) => {
+            state.writer.finish();
+            return Err(format!("读取 CSV/TSV 文件失败: {e}"));
+        }
+    };
+    if first_len == 0 {
+        state.writer.finish();
+        return Ok(StreamFileSyncOutcome {
+            imported: 0,
+            filtered_out: 0,
+            chunks: 0,
+            sample_numbers: Vec::new(),
+            cancelled: false,
+            disk_low_mb: None,
+        });
+    }
+    let first_slice = raw_buf.get(..first_len).unwrap_or(&[]);
+    let first_stripped = first_slice
+        .strip_prefix(&[0xEF, 0xBB, 0xBF])
+        .unwrap_or(first_slice);
+    let is_utf8 = match std::str::from_utf8(first_stripped) {
+        Ok(_) => true,
+        Err(e) => e.error_len().is_none(),
+    };
+    let mut decoder = if is_utf8 {
+        encoding_rs::UTF_8.new_decoder_without_bom_handling()
+    } else {
+        encoding_rs::GB18030.new_decoder_without_bom_handling()
+    };
+
+    let decode_chunk =
+        |dec: &mut encoding_rs::Decoder, bytes: &[u8], is_eof: bool, out: &mut String| {
+            out.clear();
+            let mut offset = 0usize;
+            loop {
+                let cap = bytes
+                    .len()
+                    .saturating_sub(offset)
+                    .saturating_mul(2)
+                    .max(256);
+                out.reserve(cap);
+                let slice = bytes.get(offset..).unwrap_or(&[]);
+                let (res, read, _) = dec.decode_to_string(slice, out, is_eof);
+                offset = offset.saturating_add(read);
+                match res {
+                    encoding_rs::CoderResult::InputEmpty => break,
+                    encoding_rs::CoderResult::OutputFull => continue,
+                }
+            }
+        };
+
+    let mut decoded = String::new();
+    decode_chunk(&mut decoder, first_stripped, false, &mut decoded);
+    let delimiter = detect_delimiter_from_sample(&decoded, force_tab);
+    let mut csv_parser = ChunkedCsvDecoder::new(delimiter);
+
+    if let Err(e) = csv_parser.feed_text(&decoded, &mut |row| state.handle_row(row)) {
+        state.writer.finish();
+        return Err(e);
+    }
+
+    while !state.should_stop() {
+        if cancel.load(Ordering::Relaxed) {
+            state.stopped_cancelled = true;
+            break;
+        }
+        let n = match reader.read(&mut raw_buf) {
+            Ok(n) => n,
+            Err(e) => {
+                state.writer.finish();
+                return Err(format!("读取 CSV/TSV 流失败（文件可能截断或损坏）: {e}"));
+            }
+        };
+        if n == 0 {
+            decode_chunk(&mut decoder, &[], true, &mut decoded);
+            if !decoded.is_empty() {
+                if let Err(e) = csv_parser.feed_text(&decoded, &mut |row| state.handle_row(row)) {
+                    state.writer.finish();
+                    return Err(e);
+                }
+            }
+            csv_parser.finish(&mut |row| state.handle_row(row));
+            break;
+        }
+        let chunk = raw_buf.get(..n).unwrap_or(&[]);
+        decode_chunk(&mut decoder, chunk, false, &mut decoded);
+        if let Err(e) = csv_parser.feed_text(&decoded, &mut |row| state.handle_row(row)) {
+            state.writer.finish();
+            return Err(e);
+        }
+    }
+
+    if let Some(err) = state.fatal_err.take() {
+        state.writer.finish();
+        return Err(err);
+    }
+
+    // 若整份文件总行数 < 5 且未命中典型表头词，则与 matrix_to_row_maps 一致退回第 0 行为表头
+    if !state.stopped_cancelled
+        && state.paused_disk_low_mb.is_none()
+        && state.headers.is_none()
+        && state.header_buf.len() >= 2
+    {
+        let first = state.header_buf.remove(0);
+        let h: Vec<String> = first.iter().map(|c| normalize_header_key(c)).collect();
+        let pending = std::mem::take(&mut state.header_buf);
+        for r in pending {
+            state.handle_data_row(&h, r);
+        }
+        if let Some(err) = state.fatal_err.take() {
+            state.writer.finish();
+            return Err(err);
+        }
+    }
+
+    if !state.stopped_cancelled && state.paused_disk_low_mb.is_none() {
+        if !state.buf.is_empty() {
+            let (imp, chks) = state
+                .writer
+                .write_batch(&state.buf)
+                .map_err(|e| format!("批量写入失败: {e}"))?;
+            state.total_imported += imp;
+            state.total_filtered += state.batch_filtered;
+            state.total_chunks += chks;
+            (state.on_batch)(imp, state.batch_filtered, chks, &state.samples);
+        } else if state.batch_filtered > 0 {
+            state.total_filtered += state.batch_filtered;
+            (state.on_batch)(0, state.batch_filtered, 0, &state.samples);
+        }
+    } else if !state.buf.is_empty() && state.paused_disk_low_mb.is_none() {
+        state.total_filtered += state.batch_filtered;
+    }
+    state.writer.finish();
+
+    Ok(StreamFileSyncOutcome {
+        imported: state.total_imported,
+        filtered_out: state.total_filtered,
+        chunks: state.total_chunks,
+        sample_numbers: state.samples,
+        cancelled: state.stopped_cancelled,
+        disk_low_mb: state.paused_disk_low_mb,
+    })
+}
+
+/// 逐块流式解析并分段提交 `.csv` / `.tsv` / `.csv.gz` / `.tsv.gz` 文件。
+pub(crate) fn sync_stream_csv_file(
+    db: &crate::db::Database,
+    path: &Path,
+    force_tab: bool,
+    options: &PatentTableImportOptions,
+    cancel: &AtomicBool,
+    on_batch: impl FnMut(usize, usize, usize, &[String]),
+) -> Result<StreamFileSyncOutcome, String> {
+    sync_stream_csv_file_with_limit(
+        db,
+        path,
+        force_tab,
+        options,
+        cancel,
+        MAX_CSV_DECOMPRESSED_BYTES,
+        on_batch,
+    )
+}
+
+pub(crate) fn sync_stream_csv_file_with_limit(
+    db: &crate::db::Database,
+    path: &Path,
+    force_tab: bool,
+    options: &PatentTableImportOptions,
+    cancel: &AtomicBool,
+    max_stream_bytes: u64,
+    on_batch: impl FnMut(usize, usize, usize, &[String]),
+) -> Result<StreamFileSyncOutcome, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("打开文件失败: {e}"))?;
+    let lower = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if lower.ends_with(".gz") {
+        let decoder = flate2::read::GzDecoder::new(file);
+        let reader =
+            BufReader::with_capacity(128 * 1024, ByteCappedReader::new(decoder, max_stream_bytes));
+        sync_stream_csv_reader(db, reader, force_tab, options, cancel, on_batch)
+    } else {
+        let reader =
+            BufReader::with_capacity(128 * 1024, ByteCappedReader::new(file, max_stream_bytes));
+        sync_stream_csv_reader(db, reader, force_tab, options, cancel, on_batch)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_folder_sync_worker(
     db: Arc<crate::db::Database>,
@@ -2259,40 +2815,49 @@ fn execute_folder_sync_worker(
             continue;
         }
 
-        let is_stream_jsonl = matches!(table_ext_for_filename(name), Some(("jsonl", _)));
+        let table_kind = table_ext_for_filename(name);
+        let is_stream_jsonl = matches!(table_kind, Some(("jsonl", _)));
+        let is_stream_csv = matches!(table_kind, Some(("csv" | "tsv", _)));
+        let is_force_tab = matches!(table_kind, Some(("tsv", _)));
 
-        if is_stream_jsonl {
+        if is_stream_jsonl || is_stream_csv {
             let mut batch_imp_acc = total_imported;
             let mut batch_flt_acc = total_filtered;
             let mut batch_chk_acc = total_chunks;
-            match sync_stream_jsonl_file(
-                &db,
-                path,
-                &options,
-                &cancel_flag,
-                |imp, flt, chks, smps| {
-                    batch_imp_acc += imp;
-                    batch_flt_acc += flt;
-                    batch_chk_acc += chks;
-                    if update_global_job {
-                        let secs = started_at.elapsed().as_secs().max(1);
-                        let rate = (batch_imp_acc + batch_flt_acc) / secs as usize;
-                        update_sync_snapshot(|snap| {
-                            snap.imported_patents = batch_imp_acc;
-                            snap.filtered_out = batch_flt_acc;
-                            snap.chunks = batch_chk_acc;
-                            snap.rows_per_sec = rate;
-                            snap.elapsed_secs = secs;
-                            for s in smps {
-                                if snap.sample_numbers.len() < 5 && !snap.sample_numbers.contains(s)
-                                {
-                                    snap.sample_numbers.push(s.clone());
-                                }
+            let mut on_batch = |imp: usize, flt: usize, chks: usize, smps: &[String]| {
+                batch_imp_acc += imp;
+                batch_flt_acc += flt;
+                batch_chk_acc += chks;
+                if update_global_job {
+                    let secs = started_at.elapsed().as_secs().max(1);
+                    let rate = (batch_imp_acc + batch_flt_acc) / secs as usize;
+                    update_sync_snapshot(|snap| {
+                        snap.imported_patents = batch_imp_acc;
+                        snap.filtered_out = batch_flt_acc;
+                        snap.chunks = batch_chk_acc;
+                        snap.rows_per_sec = rate;
+                        snap.elapsed_secs = secs;
+                        for s in smps {
+                            if snap.sample_numbers.len() < 5 && !snap.sample_numbers.contains(s) {
+                                snap.sample_numbers.push(s.clone());
                             }
-                        });
-                    }
-                },
-            ) {
+                        }
+                    });
+                }
+            };
+            let stream_outcome = if is_stream_jsonl {
+                sync_stream_jsonl_file(&db, path, &options, &cancel_flag, &mut on_batch)
+            } else {
+                sync_stream_csv_file(
+                    &db,
+                    path,
+                    is_force_tab,
+                    &options,
+                    &cancel_flag,
+                    &mut on_batch,
+                )
+            };
+            match stream_outcome {
                 Ok(out) => {
                     total_imported += out.imported;
                     total_filtered += out.filtered_out;
@@ -4170,5 +4735,97 @@ CN118100002A,一种农业灌溉喷头,节水喷头结构,A01G25/02,某农机公�
             vec!["inside.jsonl".to_string()],
             "符号链接文件/目录必须跳过: {names:?}"
         );
+    }
+
+    #[test]
+    fn sync_stream_csv_imports_multi_batch_bom_multiline_and_rejects_limit_overflow() {
+        let db = crate::db::Database::init(":memory:").expect("init db");
+        let cancel = AtomicBool::new(false);
+        let opts = PatentTableImportOptions {
+            ipc_prefix: String::new(),
+            lightweight: true,
+            source_tag: "csv_stream_test".to_string(),
+        };
+
+        let total_rows = STREAM_BATCH_ROWS + 5;
+        let mut csv = String::from("\u{feff}公开号,发明名称,摘要,IPC分类号\r\n");
+        for i in 0..total_rows {
+            let pn = if i == 0 {
+                "CN990001011A".to_string()
+            } else {
+                format!("CN99010{:04}A", i + 1)
+            };
+            if i == 0 {
+                csv.push_str(&format!(
+                    "{pn},\"多行\"\"引号\"\"标题\",\"第一行摘要\n第二行摘要，含逗号\",H01M10/056\r\n"
+                ));
+            } else {
+                csv.push_str(&format!(
+                    "{pn},合成流式测试专利{i},合成摘要内容{i},H01M10/052\r\n"
+                ));
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let csv_path = dir.path().join("patents_stream.csv");
+        std::fs::write(&csv_path, csv.as_bytes()).expect("write csv");
+
+        let mut batch_calls = 0usize;
+        let outcome = sync_stream_csv_file(&db, &csv_path, false, &opts, &cancel, |_, _, _, _| {
+            batch_calls += 1;
+        })
+        .expect("stream csv should succeed");
+        assert_eq!(outcome.imported, total_rows);
+        assert!(batch_calls >= 2, "超过 500 行必须分多批提交: {batch_calls}");
+        let first = db
+            .find_patent_by_number("CN990001011A")
+            .expect("query first")
+            .expect("first row exists");
+        assert_eq!(first.title, "多行\"引号\"标题");
+        assert!(first
+            .abstract_text
+            .contains("第一行摘要\n第二行摘要，含逗号"));
+
+        let err = sync_stream_csv_file_with_limit(
+            &db,
+            &csv_path,
+            false,
+            &opts,
+            &cancel,
+            256,
+            |_, _, _, _| {},
+        )
+        .expect_err("超过字节上限必须显式返回 Err");
+        assert!(err.contains("上限"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn sync_stream_csv_decodes_gb18030_and_tsv_gz() {
+        use std::io::Write as _;
+        let db = crate::db::Database::init(":memory:").expect("init db");
+        let cancel = AtomicBool::new(false);
+        let opts = PatentTableImportOptions {
+            ipc_prefix: String::new(),
+            lightweight: true,
+            source_tag: "tsv_gz_test".to_string(),
+        };
+        let tsv = "公开号\t发明名称\t摘要\nCN990001011A\t固态电池隔膜\t复合固态电解质隔膜\n";
+        let (gb_bytes, _, _) = encoding_rs::GB18030.encode(tsv);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let gz_path = dir.path().join("gbk_sample.tsv.gz");
+        {
+            let file = std::fs::File::create(&gz_path).expect("create gz");
+            let mut enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            enc.write_all(&gb_bytes).expect("write gz");
+            enc.finish().expect("finish gz");
+        }
+        let outcome =
+            sync_stream_csv_file(&db, &gz_path, true, &opts, &cancel, |_, _, _, _| {}).expect("ok");
+        assert_eq!(outcome.imported, 1);
+        let p = db
+            .find_patent_by_number("CN990001011A")
+            .expect("query")
+            .expect("exists");
+        assert_eq!(p.title, "固态电池隔膜");
     }
 }

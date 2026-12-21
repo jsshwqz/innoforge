@@ -103,16 +103,17 @@ fn try_hydrate_ipc_tree_from_settings(
     db_ptr: usize,
     db_path: Option<String>,
 ) -> Option<(Value, i64)> {
-    let json_raw = db.get_setting(IPC_TREE_CACHE_JSON_KEY).ok().flatten()?;
-    let payload: Value = serde_json::from_str(&json_raw).ok()?;
+    let settings = db
+        .get_settings_subset(&[IPC_TREE_CACHE_JSON_KEY, IPC_TREE_CACHE_META_KEY])
+        .ok()?;
+    let json_raw = settings.get(IPC_TREE_CACHE_JSON_KEY)?;
+    let payload: Value = serde_json::from_str(json_raw).ok()?;
     if payload.get("status").and_then(|v| v.as_str()) != Some("ok") {
         return None;
     }
-    let (saved_count, saved_max_rowid) = db
-        .get_setting(IPC_TREE_CACHE_META_KEY)
-        .ok()
-        .flatten()
-        .as_deref()
+    let (saved_count, saved_max_rowid) = settings
+        .get(IPC_TREE_CACHE_META_KEY)
+        .map(String::as_str)
         .and_then(parse_saved_ipc_meta)
         .unwrap_or((0, 0));
     store_ipc_tree_ram_cache(db_ptr, db_path, saved_count, saved_max_rowid, &payload);
