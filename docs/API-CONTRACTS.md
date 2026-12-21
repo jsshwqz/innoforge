@@ -44,9 +44,9 @@
 | 12 | POST | `/api/settings/search-agent` | — | 任意 JSON（§12） | — | JSON（§12） | `routes::api_save_search_agent_settings` | `src/routes/settings.rs:180` |
 | 13 | POST | `/api/settings/serpapi` | — | 任意 JSON（§13） | — | JSON（§13） | `routes::api_save_serpapi` | `src/routes/settings.rs:663` |
 | 14 | POST | `/api/settings/ai` | — | 任意 JSON（§14） | — | JSON（§14） | `routes::api_save_ai` | `src/routes/settings.rs:747` |
-| 15 | GET / POST | `/api/settings/ai-budget` | — | POST 任意 JSON（§15） | — | JSON（§15） | `routes::api_get_ai_budget`<br>`routes::api_save_ai_budget` | `src/routes/settings.rs:1009`<br>`src/routes/settings.rs:1017` |
+| 15 | GET / POST | `/api/settings/ai-budget` | — | POST 任意 JSON（§15） | — | JSON（§15） | `routes::api_get_ai_budget`<br>`routes::api_save_ai_budget` | `src/routes/settings.rs:1032`<br>`src/routes/settings.rs:1040` |
 | 16 | GET | `/api/settings/model-router` | — | — | — | JSON（§16） | `routes::api_get_model_router` | `src/routes/settings.rs:997` |
-| 17 | GET | `/api/settings/serpapi/balance` | — | — | — | JSON（§17） | `routes::api_serpapi_balance` | `src/routes/settings.rs:1059` |
+| 17 | GET | `/api/settings/serpapi/balance` | — | — | — | JSON（§17） | `routes::api_serpapi_balance` | `src/routes/settings.rs:1082` |
 | 18 | POST | `/api/settings/epo/test` | — | 任意 JSON（§18） | — | JSON（§18） | `routes::api_test_epo_credentials` | `src/routes/settings.rs:512` |
 | 19 | GET | `/api/chat/:session_key` | `session_key` | — | `ChatPagination` | JSON（§19） | `routes::api_chat_get_messages` | `src/routes/chat.rs:21` |
 | 20 | POST | `/api/chat/:session_key/save` | `session_key` | 任意 JSON（§20） | — | JSON（§20） | `routes::api_chat_save_message` | `src/routes/chat.rs:53` |
@@ -94,46 +94,46 @@
 | 62 | POST | `/api/ai/inventiveness-analysis` | — | 任意 JSON（§62） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_inventiveness_analysis` | `src/routes/ai.rs:1490` |
 | 63 | POST | `/api/ai/office-action-response` | — | 任意 JSON（§63） | — | JSON（§63） | `routes::api_ai_office_action_response` | `src/routes/oa_core.rs:73` |
 | 64 | POST | `/api/ai/office-action-response/stream` | — | 任意 JSON（§64） | — | SSE 事件流（text/event-stream） | `routes::api_ai_office_action_response_stream` | `src/routes/oa_core.rs:342` |
-| 65 | POST | `/api/ai/oa-generate-response-letter` | — | 任意 JSON（§65） | — | SSE 事件流（text/event-stream） | `routes::api_ai_oa_generate_response_letter` | `src/routes/oa_core.rs:663` |
-| 66 | POST | `/api/ai/oa-discuss` | — | 任意 JSON（§66） | — | SSE 事件流（text/event-stream） | `routes::api_ai_oa_discuss` | `src/routes/oa_core.rs:1101` |
+| 65 | POST | `/api/ai/oa-generate-response-letter` | — | 任意 JSON（§65） | — | SSE 事件流（text/event-stream） | `routes::api_ai_oa_generate_response_letter` | `src/routes/oa_core.rs:665` |
+| 66 | POST | `/api/ai/oa-discuss` | — | 任意 JSON（§66） | — | SSE 事件流（text/event-stream） | `routes::api_ai_oa_discuss` | `src/routes/oa_core.rs:1103` |
 | 67 | POST | `/api/ai/oa-fetch-refs` | — | 任意 JSON（§67） | — | JSON（§67） | `routes::api_ai_oa_fetch_refs` | `src/routes/oa_assist.rs:6` |
-| 68 | POST | `/api/ai/oa-panel` | — | 任意 JSON（§68） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_panel` | `src/routes/oa_assist.rs:113` |
-| 69 | POST | `/api/ai/oa-history-compare` | — | 任意 JSON（§69） | — | JSON（§69） | `routes::api_ai_oa_history_compare` | `src/routes/oa_assist.rs:294` |
-| 70 | POST | `/api/ai/oa-examiner-preview` | — | 任意 JSON（§70） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_examiner_preview` | `src/routes/oa_assist.rs:362` |
-| 71 | POST | `/api/ai/oa-defense-analysis` | — | 任意 JSON（§71） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_defense_analysis` | `src/routes/oa_assist.rs:409` |
-| 72 | POST | `/api/ai/oa-strategy-recommend` | — | 任意 JSON（§72） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_strategy_recommend` | `src/routes/oa_assist.rs:464` |
-| 73 | POST | `/api/ai/oa-quality-score` | — | 任意 JSON（§73） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_quality_score` | `src/routes/oa_assist.rs:502` |
+| 68 | POST | `/api/ai/oa-panel` | — | 任意 JSON（§68） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_panel` | `src/routes/oa_assist.rs:127` |
+| 69 | POST | `/api/ai/oa-history-compare` | — | 任意 JSON（§69） | — | JSON（§69） | `routes::api_ai_oa_history_compare` | `src/routes/oa_assist.rs:308` |
+| 70 | POST | `/api/ai/oa-examiner-preview` | — | 任意 JSON（§70） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_examiner_preview` | `src/routes/oa_assist.rs:376` |
+| 71 | POST | `/api/ai/oa-defense-analysis` | — | 任意 JSON（§71） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_defense_analysis` | `src/routes/oa_assist.rs:423` |
+| 72 | POST | `/api/ai/oa-strategy-recommend` | — | 任意 JSON（§72） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_strategy_recommend` | `src/routes/oa_assist.rs:478` |
+| 73 | POST | `/api/ai/oa-quality-score` | — | 任意 JSON（§73） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_quality_score` | `src/routes/oa_assist.rs:516` |
 | 74 | POST | `/api/ai/audit-checks` | — | 任意 JSON（§74） | — | JSON（§74） | `routes::api_ai_audit_checks` | `src/routes/audit.rs:17` |
 | 75 | POST | `/api/ai/prohibition-check` | — | 任意 JSON（§75） | — | JSON（§75） | `routes::api_ai_prohibition_check` | `src/routes/audit.rs:289` |
-| 76 | POST | `/api/ai/oa-claim-simulate` | — | 任意 JSON（§76） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_claim_simulate` | `src/routes/oa_assist.rs:663` |
-| 77 | POST | `/api/ai/oa-collect-evidence` | — | 任意 JSON（§77） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_collect_evidence` | `src/routes/oa_assist.rs:814` |
-| 78 | POST | `/api/ai/oa-adversarial` | — | 任意 JSON（§78） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_adversarial` | `src/routes/oa_assist.rs:886` |
-| 79 | POST | `/api/ai/vision-figure-check` | — | 任意 JSON（§79） | — | (StatusCode, Json<serde_json::Value>) | `routes::api_ai_vision_figure_check` | `src/routes/oa_assist.rs:987` |
-| 80 | POST | `/api/ai/oa-feature-matrix` | — | 任意 JSON（§80） | — | (StatusCode, Json<serde_json::Value>) | `routes::api_ai_oa_feature_matrix` | `src/routes/oa_assist.rs:1065` |
-| 81 | GET | `/api/oa/history/all` | — | — | — | JSON（§81） | `routes::api_oa_history_all` | `src/routes/oa_core.rs:1467` |
-| 82 | GET | `/api/oa/history/:patent_number` | `patent_number` | — | — | JSON（§82） | `routes::api_oa_history` | `src/routes/oa_core.rs:1456` |
-| 83 | GET | `/api/oa/history/detail/:id` | `id` | — | — | JSON（§83） | `routes::api_oa_history_detail` | `src/routes/oa_core.rs:1478` |
-| 84 | POST | `/api/oa/history/:id/delete` | `id` | — | — | JSON（§84） | `routes::api_oa_history_delete` | `src/routes/oa_core.rs:1630` |
+| 76 | POST | `/api/ai/oa-claim-simulate` | — | 任意 JSON（§76） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_claim_simulate` | `src/routes/oa_assist.rs:677` |
+| 77 | POST | `/api/ai/oa-collect-evidence` | — | 任意 JSON（§77） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_collect_evidence` | `src/routes/oa_assist.rs:850` |
+| 78 | POST | `/api/ai/oa-adversarial` | — | 任意 JSON（§78） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_oa_adversarial` | `src/routes/oa_assist.rs:922` |
+| 79 | POST | `/api/ai/vision-figure-check` | — | 任意 JSON（§79） | — | (StatusCode, Json<serde_json::Value>) | `routes::api_ai_vision_figure_check` | `src/routes/oa_assist.rs:1023` |
+| 80 | POST | `/api/ai/oa-feature-matrix` | — | 任意 JSON（§80） | — | (StatusCode, Json<serde_json::Value>) | `routes::api_ai_oa_feature_matrix` | `src/routes/oa_assist.rs:1101` |
+| 81 | GET | `/api/oa/history/all` | — | — | — | JSON（§81） | `routes::api_oa_history_all` | `src/routes/oa_core.rs:1469` |
+| 82 | GET | `/api/oa/history/:patent_number` | `patent_number` | — | — | JSON（§82） | `routes::api_oa_history` | `src/routes/oa_core.rs:1458` |
+| 83 | GET | `/api/oa/history/detail/:id` | `id` | — | — | JSON（§83） | `routes::api_oa_history_detail` | `src/routes/oa_core.rs:1480` |
+| 84 | POST | `/api/oa/history/:id/delete` | `id` | — | — | JSON（§84） | `routes::api_oa_history_delete` | `src/routes/oa_core.rs:1632` |
 | 85 | GET | `/api/oa/history/:patent_number/diff` | `patent_number` | — | — | JSON（§85） | `routes::api_oa_history_diff` | `src/routes/oa_diff.rs:21` |
-| 86 | GET | `/api/oa/discussions/:patent_number` | `patent_number` | — | — | JSON（§86） | `routes::api_oa_discussion_list` | `src/routes/oa_core.rs:1534` |
-| 87 | GET | `/api/oa/discussions/:patent_number/:discussion_id` | `patent_number`, `discussion_id` | — | — | JSON（§87） | `routes::api_oa_discussion_get` | `src/routes/oa_core.rs:1545` |
-| 88 | POST | `/api/oa/discussions/import` | — | 任意 JSON（§88） | — | JSON（§88） | `routes::api_oa_discussion_import` | `src/routes/oa_core.rs:1567` |
-| 89 | POST | `/api/oa/export-docx` | — | 任意 JSON（§89） | — | JSON（§89） | `routes::api_oa_export_docx` | `src/routes/oa_core.rs:1747` |
+| 86 | GET | `/api/oa/discussions/:patent_number` | `patent_number` | — | — | JSON（§86） | `routes::api_oa_discussion_list` | `src/routes/oa_core.rs:1536` |
+| 87 | GET | `/api/oa/discussions/:patent_number/:discussion_id` | `patent_number`, `discussion_id` | — | — | JSON（§87） | `routes::api_oa_discussion_get` | `src/routes/oa_core.rs:1547` |
+| 88 | POST | `/api/oa/discussions/import` | — | 任意 JSON（§88） | — | JSON（§88） | `routes::api_oa_discussion_import` | `src/routes/oa_core.rs:1569` |
+| 89 | POST | `/api/oa/export-docx` | — | 任意 JSON（§89） | — | JSON（§89） | `routes::api_oa_export_docx` | `src/routes/oa_core.rs:1749` |
 | 90 | POST | `/api/export/docx` | — | 任意 JSON（§90） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_markdown_docx` | `src/routes/oa_export.rs:789` |
 | 91 | GET / POST | `/api/oa/:case_id/export/docx` | `case_id` | `OaDocxQuery` | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_oa_case_export_docx`<br>`routes::api_oa_case_export_docx_post` | `src/routes/oa_export.rs:952`<br>`src/routes/oa_export.rs:961` |
 | 92 | POST | `/api/oa/export` | — | 任意 JSON | — | HTTP 响应（动态，状态码/正文见源码） | `routes::oa_export::api_oa_export_post` | `src/routes/oa_export.rs:314` |
 | 93 | GET | `/api/oa/export/:filename` | `filename` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::oa_export::api_oa_export_get` | `src/routes/oa_export.rs:331` |
 | 94 | GET | `/api/oa/rounds/:patent_id` | `patent_id` | — | — | JSON（§94） | `routes::api_oa_rounds_get` | `src/routes/oa_rounds.rs:15` |
-| 95 | GET | `/api/oa/:case_id/rounds/diff` | `case_id` | — | — | JSON（§95） | `routes::api_oa_rounds_diff` | `src/routes/oa_rounds.rs:279` |
+| 95 | GET | `/api/oa/:case_id/rounds/diff` | `case_id` | — | — | JSON（§95） | `routes::api_oa_rounds_diff` | `src/routes/oa_rounds.rs:308` |
 | 96 | POST | `/api/oa/rounds` | — | 任意 JSON（§96） | — | JSON（§96） | `routes::api_oa_rounds_create` | `src/routes/oa_rounds.rs:41` |
 | 97 | PUT | `/api/oa/rounds/update/:id` | `id` | 任意 JSON（§97） | — | JSON（§97） | `routes::api_oa_rounds_update` | `src/routes/oa_rounds.rs:156` |
 | 98 | GET | `/api/oa/timeline/:patent_id` | `patent_id` | — | — | JSON（§98） | `routes::api_oa_timeline` | `src/routes/oa_rounds.rs:231` |
-| 99 | POST | `/api/ai/check-amendments` | — | 任意 JSON（§99） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_check_amendments` | `src/routes/oa_core.rs:1641` |
-| 100 | POST | `/api/ai/threat-assessment` | — | 任意 JSON（§100） | — | JSON（§100） | `routes::api_ai_threat_assessment` | `src/routes/oa_core.rs:1678` |
-| 101 | POST | `/api/ai/claim-chart` | — | 任意 JSON（§101） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_claim_chart` | `src/routes/oa_core.rs:1709` |
-| 102 | GET | `/api/ai/cost` | — | — | — | JSON（§102） | `routes::api_ai_cost_summary` | `src/routes/oa_core.rs:1784` |
-| 103 | GET | `/api/ai/cost/records` | — | — | — | JSON（§103） | `routes::api_ai_cost_records` | `src/routes/oa_core.rs:1795` |
-| 104 | POST | `/api/ai/cost/record` | — | 任意 JSON（§104） | — | JSON（§104） | `routes::api_ai_cost_save` | `src/routes/oa_core.rs:1810` |
+| 99 | POST | `/api/ai/check-amendments` | — | 任意 JSON（§99） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_check_amendments` | `src/routes/oa_core.rs:1643` |
+| 100 | POST | `/api/ai/threat-assessment` | — | 任意 JSON（§100） | — | JSON（§100） | `routes::api_ai_threat_assessment` | `src/routes/oa_core.rs:1680` |
+| 101 | POST | `/api/ai/claim-chart` | — | 任意 JSON（§101） | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_ai_claim_chart` | `src/routes/oa_core.rs:1711` |
+| 102 | GET | `/api/ai/cost` | — | — | — | JSON（§102） | `routes::api_ai_cost_summary` | `src/routes/oa_core.rs:1786` |
+| 103 | GET | `/api/ai/cost/records` | — | — | — | JSON（§103） | `routes::api_ai_cost_records` | `src/routes/oa_core.rs:1797` |
+| 104 | POST | `/api/ai/cost/record` | — | 任意 JSON（§104） | — | JSON（§104） | `routes::api_ai_cost_save` | `src/routes/oa_core.rs:1812` |
 | 105 | POST | `/api/idea/submit` | — | `IdeaSubmitRequest` | — | JSON（§105） | `routes::api_idea_submit` | `src/routes/idea.rs:176` |
 | 106 | POST | `/api/idea/decompose` | — | 任意 JSON（§106） | — | JSON（§106） | `routes::api_idea_decompose` | `src/routes/idea_reports.rs:1088` |
 | 107 | POST | `/api/idea/analyze` | — | 任意 JSON（§107） | — | JSON（§107） | `routes::api_idea_analyze` | `src/routes/idea.rs:230` |
@@ -167,8 +167,8 @@
 | 135 | DELETE | `/api/ideas/:id/experiments/:exp_id` | `id`, `exp_id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_experiments_delete` | `src/routes/experiments.rs:200` |
 | 136 | GET | `/api/ideas/:id/experiments/:exp_id/svg` | `id`, `exp_id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_experiments_svg` | `src/routes/experiments.rs:228` |
 | 137 | GET | `/api/ideas/:id/archive/zip` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_archive_zip` | `src/routes/idea_reports.rs:2129` |
-| 138 | GET | `/api/ideas/:id/paper/latex-bundle` | `id` | — | `LatexBundleQuery` | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_paper_latex_bundle` | `src/routes/idea_reports.rs:2610` |
-| 139 | GET | `/api/ideas/:id/paper/docx` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_paper_docx` | `src/routes/idea_reports.rs:2649` |
+| 138 | GET | `/api/ideas/:id/paper/latex-bundle` | `id` | — | `LatexBundleQuery` | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_paper_latex_bundle` | `src/routes/idea_reports.rs:2619` |
+| 139 | GET | `/api/ideas/:id/paper/docx` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_paper_docx` | `src/routes/idea_reports.rs:2658` |
 | 140 | GET | `/api/feature-cards/diff` | — | — | `FeatureCardDiffQuery` | HTTP 响应（动态，状态码/正文见源码） | `routes::api_feature_card_diff` | `src/routes/feature_cards.rs:132` |
 | 141 | PUT | `/api/ideas/:id/claims` | `id` | `ReplaceClaimsRequest` | — | impl axum::response::IntoResponse | `routes::api_idea_claims_replace` | `src/routes/idea_ops.rs:261` |
 | 142 | POST | `/api/ideas/:id/claims/validate` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_idea_claims_validate` | `src/routes/idea_ops.rs:617` |
@@ -184,7 +184,7 @@
 | 152 | DELETE | `/api/idea/:id/memory/:entry_id` | `id`, `entry_id` | — | — | JSON（§152） | `routes::api_idea_memory_delete` | `src/routes/idea_ops.rs:848` |
 | 153 | GET | `/api/ipc/tree` | — | — | — | JSON（§153） | `routes::api_ipc_tree` | `src/routes/ipc.rs:340` |
 | 154 | GET | `/api/ipc/:code/patents` | `code` | — | — | JSON（§154） | `routes::api_ipc_patents` | `src/routes/ipc.rs:350` |
-| 155 | POST | `/api/patents/import` | — | `ImportRequest` | — | JSON（§155） | `routes::api_import_patents` | `src/routes/settings.rs:1122` |
+| 155 | POST | `/api/patents/import` | — | `ImportRequest` | — | JSON（§155） | `routes::api_import_patents` | `src/routes/settings.rs:1145` |
 | 156 | POST | `/api/patents/import-table` | — | — | — | JSON（§156） | `routes::api_import_patent_table` | `src/routes/patent_import.rs:1464` |
 | 157 | GET / POST | `/api/patents/sync-folder` | — | `SyncFolderRequest` | — | JSON（§157） | `routes::api_get_patent_sync_folder`<br>`routes::api_sync_patent_folder` | `src/routes/patent_import.rs:3479`<br>`src/routes/patent_import.rs:3682` |
 | 158 | GET | `/api/patents/sync-folder/progress` | — | — | — | JSON（§158） | `routes::api_get_patent_sync_progress` | `src/routes/patent_import.rs:3586` |
@@ -195,8 +195,8 @@
 | 163 | POST | `/api/patents/cnipa-query` | — | `CnipaQueryRequest` | — | JSON CnipaQueryResponse | `routes::api_build_cnipa_query` | `src/routes/cnipa_companion.rs:484` |
 | 164 | POST | `/api/patents/clip` | — | `ClipPatentsRequest` | — | JSON（§164） | `routes::api_clip_patents` | `src/routes/cnipa_companion.rs:708` |
 | 165 | GET | `/api/patents/cnipa-clipper.zip` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_download_cnipa_clipper_zip` | `src/routes/cnipa_companion.rs:943` |
-| 166 | POST | `/api/backup/export` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_backup_export` | `src/routes/settings.rs:1976` |
-| 167 | POST | `/api/backup/check` | — | 任意 JSON（§167） | — | JSON（§167） | `routes::api_backup_check` | `src/routes/settings.rs:2049` |
+| 166 | POST | `/api/backup/export` | — | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_backup_export` | `src/routes/settings.rs:1999` |
+| 167 | POST | `/api/backup/check` | — | 任意 JSON（§167） | — | JSON（§167） | `routes::api_backup_check` | `src/routes/settings.rs:2072` |
 | 168 | GET / POST | `/api/collections` | — | POST 任意 JSON（§168） | — | JSON（§168） | `routes::api_list_collections`<br>`routes::api_create_collection` | `src/routes/collections.rs:36`<br>`src/routes/collections.rs:8` |
 | 169 | DELETE | `/api/collections/:id` | `id` | — | — | JSON（§169） | `routes::api_delete_collection` | `src/routes/collections.rs:59` |
 | 170 | GET | `/api/collections/:id/patents` | `id` | — | — | JSON（§170） | `routes::api_get_collection_patents` | `src/routes/collections.rs:116` |
@@ -390,7 +390,7 @@
 
 使用该类型的端点：`/api/patents/import`
 
-### `LatexBundleQuery`（查询；定义于 `src/routes/idea_reports.rs:2604`）
+### `LatexBundleQuery`（查询；定义于 `src/routes/idea_reports.rs:2613`）
 
 | 字段（JSON 名） | 类型 | 可省略 |
 | --- | --- | --- |
@@ -728,10 +728,10 @@
 
 ### §15 GET / POST `/api/settings/ai-budget`
 
-- **GET** `routes::api_get_ai_budget`（`src/routes/settings.rs:1009`）
+- **GET** `routes::api_get_ai_budget`（`src/routes/settings.rs:1032`）
   - 响应顶层键：`message`、`status`
   - `status` 取值：error
-- **POST** `routes::api_save_ai_budget`（`src/routes/settings.rs:1017`）
+- **POST** `routes::api_save_ai_budget`（`src/routes/settings.rs:1040`）
   - 读取的请求键：`daily_max_calls`、`daily_max_tokens`、`idea_max_tokens`
   - 响应顶层键：`message`、`status`
   - `status` 取值：error / ok
@@ -744,7 +744,7 @@
 
 ### §17 GET `/api/settings/serpapi/balance`
 
-- 源码：`src/routes/settings.rs:1059`
+- 源码：`src/routes/settings.rs:1082`
 - 响应顶层键：`key_count`、`message`、`plan_name`、`remaining`、`searches_per_month`、`status`、`this_month_usage`、`total_usage`
 - `status` 取值：error / ok
 
@@ -1009,13 +1009,13 @@
 
 ### §65 POST `/api/ai/oa-generate-response-letter`
 
-- 源码：`src/routes/oa_core.rs:663`
+- 源码：`src/routes/oa_core.rs:665`
 - 读取的请求键：`analysis`、`analysis_source`、`case_meta`、`current_claims`、`discussion`、`discussion_id`、`historical_constraints`、`oa_date`、`oa_full_text`、`oa_type`、`office_action`、`references`
 - 响应顶层键：未抽取到（动态构造或非 JSON 响应）
 
 ### §66 POST `/api/ai/oa-discuss`
 
-- 源码：`src/routes/oa_core.rs:1101`
+- 源码：`src/routes/oa_core.rs:1103`
 - 读取的请求键：`analysis`、`applicant_name`、`discussion`、`discussion_id`、`file_base64`、`file_name`、`file_text`、`file_type`、`message`、`oa_text`、`oa_type`、`office_action`、`patent_number`
 - 响应顶层键：`content`、`role`
 
@@ -1028,42 +1028,42 @@
 
 ### §68 POST `/api/ai/oa-panel`
 
-- 源码：`src/routes/oa_assist.rs:113`
+- 源码：`src/routes/oa_assist.rs:127`
 - 读取的请求键：`my_patent`、`oa_text`、`refs`
 - 响应顶层键：`chair`、`error`、`rebuttals`、`roles`、`status`、`synthesis`
 - `status` 取值：ok
 
 ### §69 POST `/api/ai/oa-history-compare`
 
-- 源码：`src/routes/oa_assist.rs:294`
+- 源码：`src/routes/oa_assist.rs:308`
 - 读取的请求键：`current_oa_text`、`current_oa_type`、`patent_id`
 - 响应顶层键：`analysis`、`error`、`history_count`、`message`、`status`
 - `status` 取值：no_history / ok
 
 ### §70 POST `/api/ai/oa-examiner-preview`
 
-- 源码：`src/routes/oa_assist.rs:362`
+- 源码：`src/routes/oa_assist.rs:376`
 - 读取的请求键：`my_patent`、`oa_text`、`response_text`
 - 响应顶层键：`error`、`preview`、`status`
 - `status` 取值：ok
 
 ### §71 POST `/api/ai/oa-defense-analysis`
 
-- 源码：`src/routes/oa_assist.rs:409`
+- 源码：`src/routes/oa_assist.rs:423`
 - 读取的请求键：`claims`、`my_patent`
 - 响应顶层键：`analysis`、`error`、`status`
 - `status` 取值：ok
 
 ### §72 POST `/api/ai/oa-strategy-recommend`
 
-- 源码：`src/routes/oa_assist.rs:464`
+- 源码：`src/routes/oa_assist.rs:478`
 - 读取的请求键：`my_patent`、`oa_text`、`oa_type`、`refs`
 - 响应顶层键：`error`、`status`、`strategies`
 - `status` 取值：ok
 
 ### §73 POST `/api/ai/oa-quality-score`
 
-- 源码：`src/routes/oa_assist.rs:502`
+- 源码：`src/routes/oa_assist.rs:516`
 - 读取的请求键：`my_patent`、`oa_text`、`response_text`
 - 响应顶层键：`error`
 - `status` 取值：ok
@@ -1084,58 +1084,58 @@
 
 ### §76 POST `/api/ai/oa-claim-simulate`
 
-- 源码：`src/routes/oa_assist.rs:663`
+- 源码：`src/routes/oa_assist.rs:677`
 - 读取的请求键：`modified_claims`、`oa_text`、`original_claims`、`refs`
 - 响应顶层键：`error`、`raw`、`simulation`、`status`
 - `status` 取值：ok
 
 ### §77 POST `/api/ai/oa-collect-evidence`
 
-- 源码：`src/routes/oa_assist.rs:814`
+- 源码：`src/routes/oa_assist.rs:850`
 - 读取的请求键：`my_patent`、`oa_text`、`refs`
 - 响应顶层键：`evidence`、`message`、`stats`、`status`、`summary`
 - `status` 取值：error / ok
 
 ### §78 POST `/api/ai/oa-adversarial`
 
-- 源码：`src/routes/oa_assist.rs:886`
+- 源码：`src/routes/oa_assist.rs:922`
 - 读取的请求键：`claims`、`focus`、`goal_threshold`、`my_patent`、`oa_text`、`refs`、`rounds`
 - 响应顶层键：`confidence_score`、`converged`、`error`、`final_response`、`goal_achieved`、`goal_threshold`、`rounds_completed`、`status`、`transcript`、`weak_points`
 - `status` 取值：ok
 
 ### §79 POST `/api/ai/vision-figure-check`
 
-- 源码：`src/routes/oa_assist.rs:987`
+- 源码：`src/routes/oa_assist.rs:1023`
 - 读取的请求键：`image_base64_urls`、`patent_id`、`spec_text`
 - 响应顶层键：未抽取到（动态构造或非 JSON 响应）
 
 ### §80 POST `/api/ai/oa-feature-matrix`
 
-- 源码：`src/routes/oa_assist.rs:1065`
+- 源码：`src/routes/oa_assist.rs:1101`
 - 读取的请求键：`claims`、`refs`、`spec_text`
 - 响应顶层键：未抽取到（动态构造或非 JSON 响应）
 
 ### §81 GET `/api/oa/history/all`
 
-- 源码：`src/routes/oa_core.rs:1467`
+- 源码：`src/routes/oa_core.rs:1469`
 - 响应顶层键：`analyses`、`message`、`status`
 - `status` 取值：error / ok
 
 ### §82 GET `/api/oa/history/:patent_number`
 
-- 源码：`src/routes/oa_core.rs:1456`
+- 源码：`src/routes/oa_core.rs:1458`
 - 响应顶层键：`analyses`、`message`、`status`
 - `status` 取值：error / ok
 
 ### §83 GET `/api/oa/history/detail/:id`
 
-- 源码：`src/routes/oa_core.rs:1478`
+- 源码：`src/routes/oa_core.rs:1480`
 - 响应顶层键：`analysis`、`message`、`status`
 - `status` 取值：error / ok
 
 ### §84 POST `/api/oa/history/:id/delete`
 
-- 源码：`src/routes/oa_core.rs:1630`
+- 源码：`src/routes/oa_core.rs:1632`
 - 响应顶层键：`message`、`status`
 - `status` 取值：error / ok
 
@@ -1147,26 +1147,26 @@
 
 ### §86 GET `/api/oa/discussions/:patent_number`
 
-- 源码：`src/routes/oa_core.rs:1534`
+- 源码：`src/routes/oa_core.rs:1536`
 - 响应顶层键：`discussions`、`message`、`status`
 - `status` 取值：error / ok
 
 ### §87 GET `/api/oa/discussions/:patent_number/:discussion_id`
 
-- 源码：`src/routes/oa_core.rs:1545`
+- 源码：`src/routes/oa_core.rs:1547`
 - 响应顶层键：`discussion`、`message`、`status`
 - `status` 取值：error / ok
 
 ### §88 POST `/api/oa/discussions/import`
 
-- 源码：`src/routes/oa_core.rs:1567`
+- 源码：`src/routes/oa_core.rs:1569`
 - 读取的请求键：`messages`、`oa_text`、`patent_number`
 - 响应顶层键：`content`、`discussion_id`、`message`、`ok`、`role`、`status`
 - `status` 取值：error / ok
 
 ### §89 POST `/api/oa/export-docx`
 
-- 源码：`src/routes/oa_core.rs:1747`
+- 源码：`src/routes/oa_core.rs:1749`
 - 读取的请求键：`applicant`、`oa_type`、`patent_number`、`response_text`
 - 响应顶层键：`docx`、`error`、`status`
 - `status` 取值：ok
@@ -1192,7 +1192,7 @@
 
 ### §95 GET `/api/oa/:case_id/rounds/diff`
 
-- 源码：`src/routes/oa_rounds.rs:279`
+- 源码：`src/routes/oa_rounds.rs:308`
 - 响应顶层键：`accepted_features`、`case_id`、`consistency_redlines`、`message`、`new_rejection_grounds`、`newly_introduced_prior_art`、`prompt_constraints_block`、`status`、`summary`、`timeline`、`total_rounds`、`transitions`
 - `status` 取值：error / ok
 
@@ -1218,39 +1218,39 @@
 
 ### §99 POST `/api/ai/check-amendments`
 
-- 源码：`src/routes/oa_core.rs:1641`
+- 源码：`src/routes/oa_core.rs:1643`
 - 读取的请求键：`amended_claims`、`office_action`、`original_claims`
 - 响应顶层键：`analysis`、`error`、`status`
 - `status` 取值：ok
 
 ### §100 POST `/api/ai/threat-assessment`
 
-- 源码：`src/routes/oa_core.rs:1678`
+- 源码：`src/routes/oa_core.rs:1680`
 - 读取的请求键：`my_claims`、`patents`
 - 响应顶层键：`analysis`、`error`、`status`
 - `status` 取值：ok
 
 ### §101 POST `/api/ai/claim-chart`
 
-- 源码：`src/routes/oa_core.rs:1709`
+- 源码：`src/routes/oa_core.rs:1711`
 - 读取的请求键：`my_claims`、`prior_art`
 - 响应顶层键：`analysis`、`error`、`status`
 - `status` 取值：ok
 
 ### §102 GET `/api/ai/cost`
 
-- 源码：`src/routes/oa_core.rs:1784`
+- 源码：`src/routes/oa_core.rs:1786`
 - 响应顶层键：`error`
 
 ### §103 GET `/api/ai/cost/records`
 
-- 源码：`src/routes/oa_core.rs:1795`
+- 源码：`src/routes/oa_core.rs:1797`
 - 响应顶层键：`count`、`error`、`records`、`status`
 - `status` 取值：ok
 
 ### §104 POST `/api/ai/cost/record`
 
-- 源码：`src/routes/oa_core.rs:1810`
+- 源码：`src/routes/oa_core.rs:1812`
 - 读取的请求键：`duration_ms`、`estimated_cost_cents`、`input_tokens`、`model`、`output_tokens`、`pipeline_run_id`、`provider`、`step`
 - 响应顶层键：`error`、`id`、`status`
 - `status` 取值：ok
@@ -1552,7 +1552,7 @@
 
 ### §155 POST `/api/patents/import`
 
-- 源码：`src/routes/settings.rs:1122`
+- 源码：`src/routes/settings.rs:1145`
 - 请求体：`ImportRequest`（字段见上文类型表）
 - 响应顶层键：`chunks`、`imported`、`message`、`status`
 - `status` 取值：error / ok
@@ -1622,7 +1622,7 @@
 
 ### §167 POST `/api/backup/check`
 
-- 源码：`src/routes/settings.rs:2049`
+- 源码：`src/routes/settings.rs:2072`
 - 读取的请求键：`path`
 - 响应顶层键：`message`、`schema_version`、`size_bytes`、`status`、`valid_sqlite`
 - `status` 取值：error / ok
