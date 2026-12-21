@@ -2341,6 +2341,7 @@ fn omni_source_display_label(source_tag: &str) -> &'static str {
         "local" => "本地知识库",
         "serpapi" => "SerpAPI 专利",
         "google_patents_xhr" => "Google Patents",
+        "epo_ops" => "EPO 专利",
         "openalex" => "OpenAlex 学术",
         "semantic_scholar" => "Semantic Scholar",
         "pubmed" => "PubMed 医工",
@@ -2453,74 +2454,52 @@ fn dedup_and_merge_omni_items(
     (out, local_count, patent_count, academic_count)
 }
 
-/// 确定性中文工程术语→英文关键词兜底映射（当 AI 扩写超时或未配置 Key 时兜底，避免学术源 0 命中）
-fn fallback_cjk_technical_terms(query: &str) -> Option<String> {
-    const GLOSSARY: &[(&str, &str)] = &[
-        ("碳化硅", "silicon carbide"),
-        ("氮化镓", "gallium nitride"),
-        ("双面水冷", "double-sided liquid cooling"),
-        ("双面散热", "double-sided cooling"),
-        ("微通道", "microchannel"),
-        ("液冷", "liquid cooling"),
-        ("水冷", "water cooling"),
-        ("风冷", "air cooling"),
-        ("散热", "thermal cooling"),
-        ("热管理", "thermal management"),
-        ("液态金属", "liquid metal"),
-        ("均温板", "vapor chamber"),
-        ("热管", "heat pipe"),
-        ("母排", "busbar"),
-        ("功率模块", "power module"),
-        ("逆变器", "inverter"),
-        ("电驱", "electric drive"),
-        ("固态电池", "solid-state battery"),
-        ("硫化物", "sulfide"),
-        ("电解质", "electrolyte"),
-        ("界面", "interface"),
-        ("锂电池", "lithium battery"),
-        ("储能", "energy storage"),
-        ("电机", "electric motor"),
-        ("转子", "rotor"),
-        ("定子", "stator"),
-        ("半导体", "semiconductor"),
-        ("激光", "laser"),
-        ("陶瓷", "ceramic"),
-        ("传感器", "sensor"),
-        ("无人机", "unmanned aerial vehicle"),
-        ("机器人", "robot"),
-    ];
-    let mut terms: Vec<&str> = Vec::new();
-    for (zh, en) in GLOSSARY {
-        if query.contains(zh) && !terms.contains(en) {
-            terms.push(en);
-            if terms.len() >= 4 {
-                break;
-            }
-        }
-    }
-    if terms.is_empty() {
-        None
-    } else {
-        Some(terms.join(" "))
-    }
+#[derive(Debug, Clone)]
+struct OmniQueryExpansion {
+    expanded_en: Option<String>,
+    expanded_zh: Vec<String>,
+    strategy: &'static str,
+    uncovered_cjk: Vec<String>,
 }
 
-/// 快速将自然语言/中文技术描述扩写为英文学术检索词（确定性专业术语表 0ms 优先 + 4s 轻量 AI 兜底）。
-async fn expand_omni_english_query(s: &AppState, query: &str) -> Option<String> {
+/// 双向专业术语扩写（Retrieval 2.0）：
+/// - 中文查询：先走 412 组跨学科双语词表计算覆盖度；**只要仍残留未覆盖中文实词且 AI 可用，绝不短路**，
+///   将词表命中项作为必保锚点注入 `FastRewrite` 并与 LLM 扩写词合并去重；
+/// - 英文查询：附加确定性 `EN -> ZH` 反向扩写词，供本地中文专利库跨语种召回。
+async fn expand_omni_query_bidirectional(s: &AppState, query: &str) -> OmniQueryExpansion {
+    use crate::search::bilingual_glossary::{
+        expand_en_to_zh_terms, expand_zh_to_en_coverage, merge_anchor_and_ai_terms,
+    };
+
     let has_cjk = query
         .chars()
         .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
-    // 已是简洁英文技术查询（≤12 词）直接原样透传，绝不白耗一次 AI 翻译延迟
-    if !has_cjk && query.split_whitespace().count() <= 12 {
-        return None;
+
+    if !has_cjk {
+        let zh_terms = expand_en_to_zh_terms(query);
+        let strategy = if zh_terms.is_empty() {
+            "passthrough"
+        } else {
+            "en_to_zh"
+        };
+        return OmniQueryExpansion {
+            expanded_en: None,
+            expanded_zh: zh_terms,
+            strategy,
+            uncovered_cjk: Vec::new(),
+        };
     }
-    // 若确定性工程术语表已覆盖 ≥2 个精准英文术语，直接 0ms 返回（避免 4-12s LLM 串行等待）
-    let glossary_hit = fallback_cjk_technical_terms(query);
-    if let Some(ref g) = glossary_hit {
-        if g.split_whitespace().count() >= 3 {
-            return Some(g.clone());
-        }
+
+    let cov = expand_zh_to_en_coverage(query);
+    if cov.is_fully_covered {
+        return OmniQueryExpansion {
+            expanded_en: cov.joined_en(),
+            expanded_zh: Vec::new(),
+            strategy: "glossary_complete",
+            uncovered_cjk: Vec::new(),
+        };
     }
+
     let ai_opt = {
         let cfg = s.config.read().unwrap_or_else(|e| e.into_inner());
         if cfg.ai_api_key.trim().is_empty()
@@ -2535,35 +2514,57 @@ async fn expand_omni_english_query(s: &AppState, query: &str) -> Option<String> 
         }
     };
     if let Some(ai) = ai_opt {
+        let anchor_hint = if cov.en_terms.is_empty() {
+            "无".to_string()
+        } else {
+            cov.en_terms.join(", ")
+        };
+        let uncovered_hint = if cov.uncovered_cjk.is_empty() {
+            "全部".to_string()
+        } else {
+            cov.uncovered_cjk.join(" / ")
+        };
         let prompt = format!(
-            "将以下研发技术查询浓缩为 2 至 5 个最精准的英文专业检索关键词（仅输出空格分隔的英文词，不要任何标点、解释或引号）：\n<user_input>{}</user_input>",
-            crate::ai::client::safe_truncate(query, 300)
+            "将以下研发技术查询扩写为精准的英文专业检索关键词（仅输出空格分隔的英文词，不要标点、解释或引号）。\n\
+             已识别的必保锚点英文词（必须保留语义）：{}\n\
+             重点需要补全翻译的中文专业词：{}\n\
+             <user_input>{}</user_input>",
+            anchor_hint,
+            uncovered_hint,
+            crate::ai::client::safe_truncate(query, 400)
         );
         let fut = ai.chat_with_system(
-            "你是专利与学术文献检索词翻译器，仅输出 2-5 个空格分隔的英文专业关键词。",
+            "你是专利与学术文献跨语种检索词扩写专家，仅输出空格分隔的英文专业关键词（最多 10 个词）。",
             &prompt,
             0.1,
         );
-        if let Ok(Ok(raw)) = tokio::time::timeout(std::time::Duration::from_secs(4), fut).await {
-            let cleaned: String = raw
-                .lines()
-                .next()
-                .unwrap_or("")
-                .trim()
-                .trim_matches(|c: char| c == '"' || c == '\'' || c == '`')
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || c.is_ascii_whitespace() || *c == '-')
-                .collect::<String>()
-                .split_whitespace()
-                .take(6)
-                .collect::<Vec<_>>()
-                .join(" ");
-            if cleaned.len() >= 3 {
-                return Some(cleaned);
+        if let Ok(Ok(raw)) = tokio::time::timeout(std::time::Duration::from_secs(5), fut).await {
+            let merged = merge_anchor_and_ai_terms(&cov.en_terms, &raw);
+            if merged.len() >= 3 {
+                return OmniQueryExpansion {
+                    expanded_en: Some(merged),
+                    expanded_zh: Vec::new(),
+                    strategy: if cov.en_terms.is_empty() {
+                        "ai_only"
+                    } else {
+                        "glossary_plus_ai"
+                    },
+                    uncovered_cjk: cov.uncovered_cjk,
+                };
             }
         }
     }
-    glossary_hit
+
+    OmniQueryExpansion {
+        expanded_en: cov.joined_en(),
+        expanded_zh: Vec::new(),
+        strategy: if cov.en_terms.is_empty() {
+            "passthrough"
+        } else {
+            "glossary_fallback"
+        },
+        uncovered_cjk: cov.uncovered_cjk,
+    }
 }
 
 fn omni_timeout_attempt(source: &str, timeout_secs: u64) -> serde_json::Value {
@@ -2577,7 +2578,76 @@ fn omni_timeout_attempt(source: &str, timeout_secs: u64) -> serde_json::Value {
     })
 }
 
-/// POST /api/search/omni — AI 全域无感混搜（本地知识库 + 全球专利 + 学术论文并行聚合去重）
+fn omni_cooldown_attempt(source: &str, remaining: Duration) -> serde_json::Value {
+    json!({
+        "source": source,
+        "ok": false,
+        "status": "skipped",
+        "result_count": 0,
+        "latency_ms": 0,
+        "error": format!("源级冷却中，剩余 {}s", remaining.as_secs().max(1)),
+    })
+}
+
+struct OmniFilters<'a> {
+    ipc_prefixes: &'a [String],
+    country: Option<&'a str>,
+    date_from: Option<&'a str>,
+    date_to: Option<&'a str>,
+    assignee: Option<&'a str>,
+    exact_assignee: bool,
+    ipc_map: &'a std::collections::HashMap<String, String>,
+}
+
+fn omni_item_matches_filters(summary: &PatentSummary, f: &OmniFilters<'_>) -> bool {
+    if let Some(want_c) = f.country {
+        let wc = want_c.trim().to_ascii_uppercase();
+        if !wc.is_empty() {
+            let sc = summary.country.trim().to_ascii_uppercase();
+            let pn = summary.patent_number.trim().to_ascii_uppercase();
+            if sc != wc && !pn.starts_with(&wc) {
+                return false;
+            }
+        }
+    }
+    let d: String = summary.filing_date.trim().chars().take(10).collect();
+    if let Some(df) = f.date_from {
+        if !d.is_empty() && d.as_str() < df {
+            return false;
+        }
+    }
+    if let Some(dt) = f.date_to {
+        if !d.is_empty() && d.as_str() > dt {
+            return false;
+        }
+    }
+    if let Some(want_a) = f.assignee {
+        let wa = want_a.trim().to_lowercase();
+        if !wa.is_empty() {
+            let sa = summary.applicant.trim().to_lowercase();
+            if f.exact_assignee {
+                if sa != wa {
+                    return false;
+                }
+            } else if !sa.contains(&wa) {
+                return false;
+            }
+        }
+    }
+    if !f.ipc_prefixes.is_empty() {
+        let pn_key = summary.patent_number.trim().to_ascii_uppercase();
+        let ipc_codes = f.ipc_map.get(&pn_key).map(String::as_str).unwrap_or("");
+        if !ipc_codes.trim().is_empty() {
+            let text_probe = format!("{} {}", summary.title, summary.abstract_text);
+            if !ipc_anchor::matches_locked_ipc_subspace(ipc_codes, &text_probe, f.ipc_prefixes) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// POST /api/search/omni — AI 全域无感混搜（本地知识库 + 全球专利 + EPO + 学术论文并行聚合去重）
 /// 支持 `scope = "omni"`（默认，全圈层融合）与 `scope = "academic"`（专搜 OpenAlex / Semantic Scholar / PubMed 学术论文）。
 pub async fn api_search_omni(
     State(s): State<AppState>,
@@ -2621,14 +2691,39 @@ pub async fn api_search_omni(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_string);
+    let date_from = req["date_from"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let date_to = req["date_to"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let ipc_raw = req["ipc"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let assignee = req["assignee"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let exact_assignee = req["exact_assignee"].as_bool().unwrap_or(false);
+    let locked_ipcs = ipc_anchor::parse_locked_ipc_prefixes(ipc_raw.as_deref());
+
     let explicit_lang = req["language"]
         .as_str()
         .and_then(|v| serde_json::from_str::<Lang>(&format!("\"{v}\"")).ok());
     let lang =
         resolve_lang_with_explicit(explicit_lang, region.as_deref(), country.as_deref(), query);
 
-    // 隐式 AI 扩写英文学术检索词（对中文或自然语言技术提问尤为关键，6s 超时静默降级）
-    let ai_expanded_en = expand_omni_english_query(&s, query).await;
+    // 双向专业扩写：中文覆盖不足时必调 LLM FastRewrite（锚点必保），英文附加 EN->ZH 反向词查本地中文库
+    let expansion = expand_omni_query_bidirectional(&s, query).await;
+    let ai_expanded_en = expansion.expanded_en.clone();
+    let expanded_zh = expansion.expanded_zh.clone();
     let academic_keyword = ai_expanded_en.as_deref().unwrap_or(query).to_string();
 
     let per_source_limit = (page_size / 2).clamp(6, 15);
@@ -2638,8 +2733,8 @@ pub async fn api_search_omni(
         language: Some(Lang::English),
         assignee: None,
         exact_assignee: false,
-        date_from: None,
-        date_to: None,
+        date_from: date_from.clone(),
+        date_to: date_to.clone(),
         limit: per_source_limit,
         page,
         sort_by: None,
@@ -2651,13 +2746,32 @@ pub async fn api_search_omni(
     let mut local_total_opt: Option<usize> = None;
     let timeout_dur = std::time::Duration::from_secs(10);
 
+    let check_cooled = |kind: SourceKind| -> Option<Duration> {
+        let table = breaker::global_table()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        table.remaining(kind, Instant::now())
+    };
+
     if scope == "local" {
         let local_db = s.db.clone();
         let local_q = query.to_string();
         let local_en = ai_expanded_en.clone();
+        let local_zh = expanded_zh.clone();
+        let lc = country.clone();
+        let ldf = date_from.clone();
+        let ldt = date_to.clone();
         let local_res = tokio::task::spawn_blocking(move || {
             let (mut out, smart_total) = local_db
-                .search_smart(&local_q, None, None, None, None, page, page_size)
+                .search_smart(
+                    &local_q,
+                    None,
+                    lc.as_deref(),
+                    ldf.as_deref(),
+                    ldt.as_deref(),
+                    page,
+                    page_size,
+                )
                 .map(|(list, tot, _)| (list, tot))
                 .unwrap_or_default();
             let mut db_total = smart_total;
@@ -2667,9 +2781,14 @@ pub async fn api_search_omni(
                     SearchType::Applicant | SearchType::PatentNumber
                 )
             {
-                if let Ok((like_list, like_total)) =
-                    local_db.search_like(&local_q, None, None, None, page, page_size)
-                {
+                if let Ok((like_list, like_total)) = local_db.search_like(
+                    &local_q,
+                    lc.as_deref(),
+                    ldf.as_deref(),
+                    ldt.as_deref(),
+                    page,
+                    page_size,
+                ) {
                     db_total = db_total.max(like_total);
                     out.extend(
                         like_list
@@ -2684,6 +2803,13 @@ pub async fn api_search_omni(
                     out.extend(en_list);
                 }
             }
+            if !local_zh.is_empty() {
+                let zh_joined = local_zh.join(" ");
+                if let Ok((zh_list, zh_total)) = local_db.search_fts(&zh_joined, page, page_size) {
+                    db_total = db_total.max(zh_total);
+                    out.extend(zh_list);
+                }
+            }
             (out, db_total)
         })
         .await;
@@ -2694,15 +2820,34 @@ pub async fn api_search_omni(
             }
         }
     } else if scope == "academic" {
+        let oa_cool = check_cooled(SourceKind::OpenAlex);
+        let s2_cool = check_cooled(SourceKind::SemanticScholar);
+        let pm_cool = check_cooled(SourceKind::PubMed);
+
         let oa_p = OpenAlexProvider::new(s.db.clone());
         let s2_p = SemanticScholarProvider::new(s.db.clone());
         let pm_p = PubMedProvider::new(s.db.clone());
 
-        let (oa_res, s2_res, pm_res) = tokio::join!(
-            tokio::time::timeout(timeout_dur, oa_p.search(academic_query.clone())),
-            tokio::time::timeout(timeout_dur, s2_p.search(academic_query.clone())),
-            tokio::time::timeout(timeout_dur, pm_p.search(academic_query)),
-        );
+        let oa_fut = async {
+            if let Some(rem) = oa_cool {
+                return Err(rem);
+            }
+            Ok(tokio::time::timeout(timeout_dur, oa_p.search(academic_query.clone())).await)
+        };
+        let s2_fut = async {
+            if let Some(rem) = s2_cool {
+                return Err(rem);
+            }
+            Ok(tokio::time::timeout(timeout_dur, s2_p.search(academic_query.clone())).await)
+        };
+        let pm_fut = async {
+            if let Some(rem) = pm_cool {
+                return Err(rem);
+            }
+            Ok(tokio::time::timeout(timeout_dur, pm_p.search(academic_query.clone())).await)
+        };
+
+        let (oa_res, s2_res, pm_res) = tokio::join!(oa_fut, s2_fut, pm_fut);
 
         for (tag, res) in [
             ("openalex", oa_res),
@@ -2710,7 +2855,9 @@ pub async fn api_search_omni(
             ("pubmed", pm_res),
         ] {
             match res {
-                Ok(outcome) => {
+                Err(rem) => attempts.push(omni_cooldown_attempt(tag, rem)),
+                Ok(Ok(outcome)) => {
+                    breaker::note_attempts(&outcome.attempts);
                     if let Some(arr) = attempts_json(&outcome).as_array() {
                         attempts.extend(arr.iter().cloned());
                     }
@@ -2718,20 +2865,31 @@ pub async fn api_search_omni(
                         tagged_results.push((item, tag));
                     }
                 }
-                Err(_) => {
+                Ok(Err(_)) => {
                     attempts.push(omni_timeout_attempt(tag, timeout_dur.as_secs()));
                 }
             }
         }
     } else {
-        // 全域混搜：并发查询「本地知识库（原词+英文扩写）+ 在线专利源 + OpenAlex 学术 + Semantic Scholar 学术」
+        // 全域混搜（双轨不饿死）：并发查询「本地知识库（原词+英/中双向扩写）+ 在线专利源 + EPO OPS + OpenAlex + Semantic Scholar + PubMed + 博查联网」
         let local_db = s.db.clone();
         let local_q = query.to_string();
         let local_en = ai_expanded_en.clone();
+        let local_zh = expanded_zh.clone();
+        let lc = country.clone();
+        let ldf = date_from.clone();
+        let ldt = date_to.clone();
         let local_fut = tokio::task::spawn_blocking(move || {
-            // 优先走 search_smart（公司名自动路由 applicant 倒排索引、专利号自动走规范号索引，避免公司名被 OR 拆成省份噪声）
             let mut out = local_db
-                .search_smart(&local_q, None, None, None, None, page, per_source_limit)
+                .search_smart(
+                    &local_q,
+                    None,
+                    lc.as_deref(),
+                    ldf.as_deref(),
+                    ldt.as_deref(),
+                    page,
+                    per_source_limit,
+                )
                 .ok()
                 .map(|(list, _, _)| list)
                 .unwrap_or_default();
@@ -2741,9 +2899,14 @@ pub async fn api_search_omni(
                     SearchType::Applicant | SearchType::PatentNumber
                 )
             {
-                if let Ok((like_list, _)) =
-                    local_db.search_like(&local_q, None, None, None, page, per_source_limit)
-                {
+                if let Ok((like_list, _)) = local_db.search_like(
+                    &local_q,
+                    lc.as_deref(),
+                    ldf.as_deref(),
+                    ldt.as_deref(),
+                    page,
+                    per_source_limit,
+                ) {
                     out.extend(
                         like_list
                             .into_iter()
@@ -2756,47 +2919,134 @@ pub async fn api_search_omni(
                     out.extend(en_list);
                 }
             }
+            if !local_zh.is_empty() {
+                let zh_joined = local_zh.join(" ");
+                if let Ok((zh_list, _)) = local_db.search_fts(&zh_joined, page, per_source_limit) {
+                    out.extend(zh_list);
+                }
+            }
             Some(out)
         });
 
-        let serp_key_opt = {
+        let (serp_key_opt, epo_creds_opt, bocha_key_opt) = {
             let cfg = s.config.read().unwrap_or_else(|e| e.into_inner());
-            cfg.next_serpapi_key()
-                .filter(|k| !k.is_empty() && k != "your-serpapi-key-here")
-        };
-        let (patent_tag, patent_provider): (&'static str, Arc<dyn SearchProvider>) =
-            match serp_key_opt {
-                Some(key) => ("serpapi", Arc::new(SerpApiProvider::new(key, s.db.clone()))),
-                None => (
-                    "google_patents_xhr",
-                    Arc::new(GooglePatentsXhrProvider::new(s.db.clone())),
-                ),
+            let serp = cfg
+                .next_serpapi_key()
+                .filter(|k| !k.is_empty() && k != "your-serpapi-key-here");
+            let epo = cfg.epo_credentials();
+            let bocha = {
+                let k = cfg.bocha_api_key.trim().to_string();
+                if k.is_empty() {
+                    None
+                } else {
+                    Some(k)
+                }
             };
+            (serp, epo, bocha)
+        };
+        let (patent_kind, patent_tag, patent_provider): (
+            SourceKind,
+            &'static str,
+            Arc<dyn SearchProvider>,
+        ) = match serp_key_opt {
+            Some(key) => (
+                SourceKind::SerpApi,
+                "serpapi",
+                Arc::new(SerpApiProvider::new(key, s.db.clone())),
+            ),
+            None => (
+                SourceKind::GooglePatentsXhr,
+                "google_patents_xhr",
+                Arc::new(GooglePatentsXhrProvider::new(s.db.clone())),
+            ),
+        };
         let patent_query = SearchQuery {
             keyword: query.to_string(),
             country: country.clone(),
             language: Some(lang),
-            assignee: None,
-            exact_assignee: false,
-            date_from: None,
-            date_to: None,
+            assignee: assignee.clone(),
+            exact_assignee,
+            date_from: date_from.clone(),
+            date_to: date_to.clone(),
             limit: per_source_limit,
             page,
             sort_by: None,
             search_type: Some(SearchType::Keyword),
         };
+        let epo_query = SearchQuery {
+            keyword: academic_keyword.clone(),
+            country: country.clone(),
+            language: Some(Lang::English),
+            assignee: assignee.clone(),
+            exact_assignee,
+            date_from: date_from.clone(),
+            date_to: date_to.clone(),
+            limit: per_source_limit,
+            page,
+            sort_by: None,
+            search_type: Some(SearchType::Keyword),
+        };
+
+        let pat_cool = check_cooled(patent_kind);
+        let epo_cool = check_cooled(SourceKind::EpoOps);
+        let oa_cool = check_cooled(SourceKind::OpenAlex);
+        let s2_cool = check_cooled(SourceKind::SemanticScholar);
+        let pm_cool = check_cooled(SourceKind::PubMed);
+
+        let pat_fut = async {
+            if let Some(rem) = pat_cool {
+                return Err(rem);
+            }
+            Ok(tokio::time::timeout(timeout_dur, patent_provider.search(patent_query)).await)
+        };
+        let epo_db = s.db.clone();
+        let epo_fut = async move {
+            let Some((ek, es)) = epo_creds_opt else {
+                return Ok(None);
+            };
+            if let Some(rem) = epo_cool {
+                return Err(rem);
+            }
+            let epo_p = EpoOpsProvider::new(ek, es, epo_db);
+            Ok(Some(
+                tokio::time::timeout(timeout_dur, epo_p.search(epo_query)).await,
+            ))
+        };
         let oa_p = OpenAlexProvider::new(s.db.clone());
         let s2_p = SemanticScholarProvider::new(s.db.clone());
-        let bocha_key_opt = {
-            let cfg = s.config.read().unwrap_or_else(|e| e.into_inner());
-            let k = cfg.bocha_api_key.trim().to_string();
-            if k.is_empty() {
-                None
-            } else {
-                Some(k)
+        let pm_p = PubMedProvider::new(s.db.clone());
+        let oa_fut = async {
+            if let Some(rem) = oa_cool {
+                return Err(rem);
             }
+            Ok(tokio::time::timeout(timeout_dur, oa_p.search(academic_query.clone())).await)
         };
-        let bocha_query = patent_query.clone();
+        let s2_fut = async {
+            if let Some(rem) = s2_cool {
+                return Err(rem);
+            }
+            Ok(tokio::time::timeout(timeout_dur, s2_p.search(academic_query.clone())).await)
+        };
+        let pm_fut = async {
+            if let Some(rem) = pm_cool {
+                return Err(rem);
+            }
+            Ok(tokio::time::timeout(timeout_dur, pm_p.search(academic_query.clone())).await)
+        };
+
+        let bocha_query = SearchQuery {
+            keyword: query.to_string(),
+            country: country.clone(),
+            language: Some(lang),
+            assignee: assignee.clone(),
+            exact_assignee,
+            date_from: date_from.clone(),
+            date_to: date_to.clone(),
+            limit: per_source_limit,
+            page,
+            sort_by: None,
+            search_type: Some(SearchType::Keyword),
+        };
         let bocha_fut = async move {
             let Some(key) = bocha_key_opt else {
                 return (Vec::new(), false);
@@ -2822,11 +3072,13 @@ pub async fn api_search_omni(
             }
         };
 
-        let (local_res, pat_res, oa_res, s2_res, (bocha_list, bocha_timed_out)) = tokio::join!(
+        let (local_res, pat_res, epo_res, oa_res, s2_res, pm_res, (bocha_list, bocha_timed_out)) = tokio::join!(
             tokio::time::timeout(std::time::Duration::from_secs(8), local_fut),
-            tokio::time::timeout(timeout_dur, patent_provider.search(patent_query)),
-            tokio::time::timeout(timeout_dur, oa_p.search(academic_query.clone())),
-            tokio::time::timeout(timeout_dur, s2_p.search(academic_query)),
+            pat_fut,
+            epo_fut,
+            oa_fut,
+            s2_fut,
+            pm_fut,
             bocha_fut,
         );
 
@@ -2839,41 +3091,41 @@ pub async fn api_search_omni(
             Ok(Ok(None)) | Ok(Err(_)) => {}
             Err(_) => attempts.push(omni_timeout_attempt("local", 8)),
         }
-        match pat_res {
-            Ok(outcome) => {
-                if let Some(arr) = attempts_json(&outcome).as_array() {
-                    attempts.extend(arr.iter().cloned());
+        for (tag, res) in [
+            (patent_tag, pat_res),
+            ("openalex", oa_res),
+            ("semantic_scholar", s2_res),
+            ("pubmed", pm_res),
+        ] {
+            match res {
+                Err(rem) => attempts.push(omni_cooldown_attempt(tag, rem)),
+                Ok(Ok(outcome)) => {
+                    breaker::note_attempts(&outcome.attempts);
+                    if let Some(arr) = attempts_json(&outcome).as_array() {
+                        attempts.extend(arr.iter().cloned());
+                    }
+                    for item in outcome.summaries() {
+                        tagged_results.push((item, tag));
+                    }
                 }
-                for item in outcome.summaries() {
-                    tagged_results.push((item, patent_tag));
-                }
+                Ok(Err(_)) => attempts.push(omni_timeout_attempt(tag, timeout_dur.as_secs())),
             }
-            Err(_) => attempts.push(omni_timeout_attempt(patent_tag, timeout_dur.as_secs())),
         }
-        match oa_res {
-            Ok(outcome) => {
+        match epo_res {
+            Err(rem) => attempts.push(omni_cooldown_attempt("epo_ops", rem)),
+            Ok(Some(Ok(outcome))) => {
+                breaker::note_attempts(&outcome.attempts);
                 if let Some(arr) = attempts_json(&outcome).as_array() {
                     attempts.extend(arr.iter().cloned());
                 }
                 for item in outcome.summaries() {
-                    tagged_results.push((item, "openalex"));
+                    tagged_results.push((item, "epo_ops"));
                 }
             }
-            Err(_) => attempts.push(omni_timeout_attempt("openalex", timeout_dur.as_secs())),
-        }
-        match s2_res {
-            Ok(outcome) => {
-                if let Some(arr) = attempts_json(&outcome).as_array() {
-                    attempts.extend(arr.iter().cloned());
-                }
-                for item in outcome.summaries() {
-                    tagged_results.push((item, "semantic_scholar"));
-                }
+            Ok(Some(Err(_))) => {
+                attempts.push(omni_timeout_attempt("epo_ops", timeout_dur.as_secs()))
             }
-            Err(_) => attempts.push(omni_timeout_attempt(
-                "semantic_scholar",
-                timeout_dur.as_secs(),
-            )),
+            Ok(None) => {}
         }
         if bocha_timed_out {
             attempts.push(omni_timeout_attempt("bocha_web", 12));
@@ -2881,6 +3133,50 @@ pub async fn api_search_omni(
         for item in bocha_list {
             tagged_results.push((item, "bocha_web"));
         }
+    }
+
+    // 批量查库获取 IPC（避免循环 N+1 阻塞异步线程，符合 AGENTS.md 工程铁律）
+    let pns: Vec<String> = tagged_results
+        .iter()
+        .map(|(item, _)| item.patent_number.trim().to_string())
+        .filter(|pn| !pn.is_empty())
+        .collect();
+    let ipc_db = s.db.clone();
+    let ipc_pairs: Vec<(String, String)> = if pns.is_empty() {
+        Vec::new()
+    } else {
+        tokio::task::spawn_blocking(move || {
+            ipc_db
+                .get_patents_by_numbers(&pns)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|fp| !fp.ipc_codes.trim().is_empty())
+                .map(|fp| (fp.patent_number.trim().to_ascii_uppercase(), fp.ipc_codes))
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+    };
+    let ipc_map: std::collections::HashMap<String, String> = ipc_pairs.iter().cloned().collect();
+    let observed_ipcs: Vec<String> = ipc_pairs.into_iter().map(|(_, codes)| codes).collect();
+
+    // 筛选条件透传收口（country / date_from / date_to / ipc / assignee）
+    if !locked_ipcs.is_empty()
+        || country.is_some()
+        || date_from.is_some()
+        || date_to.is_some()
+        || assignee.is_some()
+    {
+        let filters = OmniFilters {
+            ipc_prefixes: &locked_ipcs,
+            country: country.as_deref(),
+            date_from: date_from.as_deref(),
+            date_to: date_to.as_deref(),
+            assignee: assignee.as_deref(),
+            exact_assignee,
+            ipc_map: &ipc_map,
+        };
+        tagged_results.retain(|(summary, _)| omni_item_matches_filters(summary, &filters));
     }
 
     // 为全域混搜结果统一计算 CRAAP 质量评分与多源互证徽章
@@ -2891,29 +3187,6 @@ pub async fn api_search_omni(
         .unwrap_or(2026);
     let craap_scores = craap::score_tagged_batch_with_corroboration(&tagged_results, current_year);
 
-    // 同步推导 IPC 子空间锚点，使全域混搜与在线/本地检索共用一致的 IPC 降噪能力
-    // 批量查库（避免循环逐条 N+1 阻塞异步线程，符合 AGENTS.md 工程铁律）
-    let pns: Vec<String> = tagged_results
-        .iter()
-        .map(|(item, _)| item.patent_number.trim().to_string())
-        .filter(|pn| !pn.is_empty())
-        .collect();
-    let ipc_db = s.db.clone();
-    let observed_ipcs: Vec<String> = if pns.is_empty() {
-        Vec::new()
-    } else {
-        tokio::task::spawn_blocking(move || {
-            ipc_db
-                .get_patents_by_numbers(&pns)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|fp| fp.ipc_codes)
-                .filter(|codes| !codes.trim().is_empty())
-                .collect()
-        })
-        .await
-        .unwrap_or_default()
-    };
     let anchor_query = match ai_expanded_en.as_deref() {
         Some(en) => format!("{query} {en}"),
         None => query.to_string(),
@@ -2935,6 +3208,9 @@ pub async fn api_search_omni(
         "source": scope,
         "scope": scope,
         "ai_expanded_terms": ai_expanded_en,
+        "ai_expanded_zh_terms": expanded_zh,
+        "expansion_strategy": expansion.strategy,
+        "uncovered_cjk_terms": expansion.uncovered_cjk,
         "ipc_anchors": ipc_anchors,
         "craap_scores": craap_scores,
         "source_breakdown": {

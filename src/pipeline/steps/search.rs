@@ -520,16 +520,34 @@ pub async fn search_patents(
         None
     };
 
-    // EPO 凭证暂不从 pipeline 获取（pipeline 无 config 读取），仅用 SerpAPI + GooglePatentsXhr
+    // EPO 凭证暂不从 pipeline 获取（pipeline 无 config 读取），仅用 SerpAPI + GooglePatentsXhr；
+    // 学术轨免费无 Key（OpenAlex / SemanticScholar / PubMed），通过 run_dual_track 并发召回不饿死。
     let providers = build_online_chain(db, serpapi_opt.clone(), None);
+    let academic_providers: Vec<Arc<dyn SearchProvider>> = vec![
+        Arc::new(crate::search::providers::openalex::OpenAlexProvider::new(
+            db.clone(),
+        )),
+        Arc::new(
+            crate::search::providers::semantic_scholar::SemanticScholarProvider::new(db.clone()),
+        ),
+        Arc::new(crate::search::providers::pubmed::PubMedProvider::new(
+            db.clone(),
+        )),
+    ];
 
-    if !providers.is_empty() {
+    if !providers.is_empty() || !academic_providers.is_empty() {
         for query in queries.iter().take(2) {
             let lang = if contains_cjk(query) {
                 Lang::Chinese
             } else {
                 Lang::English
             };
+            let expanded_en = if matches!(lang, Lang::Chinese) {
+                crate::search::bilingual_glossary::expand_zh_to_en_coverage(query).joined_en()
+            } else {
+                None
+            };
+            let academic_kw = expanded_en.clone().unwrap_or_else(|| query.clone());
             let search_query = SearchQuery {
                 keyword: query.clone(),
                 country: None,
@@ -543,8 +561,29 @@ pub async fn search_patents(
                 sort_by: None,
                 search_type: Some(SearchType::Keyword),
             };
+            let academic_query = SearchQuery {
+                keyword: academic_kw,
+                country: None,
+                language: Some(Lang::English),
+                assignee: None,
+                exact_assignee: false,
+                date_from: None,
+                date_to: None,
+                limit: 8,
+                page: 1,
+                sort_by: None,
+                search_type: Some(SearchType::Keyword),
+            };
 
-            let outcome = SourceChain::new(providers.clone()).run(search_query).await;
+            let outcome = SourceChain::run_dual_track(
+                providers.clone(),
+                academic_providers.clone(),
+                search_query,
+                academic_query,
+                20,
+                12,
+            )
+            .await;
             let summaries = outcome.summaries();
 
             for summary in &summaries {

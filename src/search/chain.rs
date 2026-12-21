@@ -197,6 +197,84 @@ pub(crate) fn resolve_by_precedence(outcomes: Vec<SearchOutcome>) -> SearchOutco
     }
 }
 
+/// 双轨（专利轨 + 学术轨）并发执行结果合并：
+/// - 专利轨胜出或遇 `FailKind::Parse` **绝不饿死或截断**学术轨；
+/// - 学术轨全部结果按独立配额保留，与专利轨合并返回并完整留存双轨 `attempts`。
+pub(crate) fn resolve_dual_track(
+    patent_outcome: SearchOutcome,
+    academic_outcomes: Vec<SearchOutcome>,
+    patent_quota: usize,
+    academic_quota: usize,
+) -> SearchOutcome {
+    let mut attempts = patent_outcome.attempts;
+    let mut results = Vec::new();
+    let mut upstream_total = patent_outcome.upstream_total;
+
+    for item in patent_outcome.results.into_iter().take(patent_quota) {
+        results.push(item);
+    }
+
+    let mut academic_added = 0usize;
+    for outcome in academic_outcomes {
+        attempts.extend(outcome.attempts);
+        if upstream_total.is_none() {
+            upstream_total = outcome.upstream_total;
+        }
+        for item in outcome.results {
+            if academic_added >= academic_quota {
+                break;
+            }
+            results.push(item);
+            academic_added += 1;
+        }
+    }
+
+    SearchOutcome {
+        results,
+        attempts,
+        upstream_total,
+    }
+}
+
+impl SourceChain {
+    /// 双轨并发检索：专利源轨（优先级择胜）与学术源轨（全源并收）互不饿死。
+    /// `patent_query` 用于专利轨（可保留原中文词），`academic_query` 用于学术轨（可传入扩写英文词）。
+    pub async fn run_dual_track(
+        patent_providers: Vec<Arc<dyn SearchProvider>>,
+        academic_providers: Vec<Arc<dyn SearchProvider>>,
+        patent_query: crate::search::model::SearchQuery,
+        academic_query: crate::search::model::SearchQuery,
+        patent_quota: usize,
+        academic_quota: usize,
+    ) -> SearchOutcome {
+        let patent_chain = SourceChain::new(patent_providers);
+        let patent_fut = patent_chain.run(patent_query);
+
+        let academic_fut = async move {
+            let mut handles = Vec::with_capacity(academic_providers.len());
+            for provider in academic_providers {
+                let q = academic_query.clone();
+                handles.push(tokio::spawn(async move { provider.search(q).await }));
+            }
+            let mut outs = Vec::with_capacity(handles.len());
+            for handle in handles {
+                if let Ok(out) = handle.await {
+                    outs.push(out);
+                }
+            }
+            outs
+        };
+
+        let (patent_outcome, academic_outcomes) = tokio::join!(patent_fut, academic_fut);
+        resolve_dual_track(
+            patent_outcome,
+            academic_outcomes,
+            patent_quota,
+            academic_quota,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -841,5 +919,66 @@ mod tests {
         assert_eq!(2, outcome.attempts.len());
         assert_eq!(AttemptStatus::Success, outcome.attempts[0].status);
         assert_eq!(AttemptStatus::Success, outcome.attempts[1].status);
+    }
+
+    #[tokio::test]
+    async fn dual_track_preserves_both_patent_and_academic_hits() {
+        let patent_providers = vec![stub(SourceKind::SerpApi, AttemptStatus::Success, true)];
+        let academic_providers = vec![
+            stub(SourceKind::OpenAlex, AttemptStatus::Success, true),
+            stub(SourceKind::PubMed, AttemptStatus::Success, true),
+        ];
+        let outcome = SourceChain::run_dual_track(
+            patent_providers,
+            academic_providers,
+            cn_query(),
+            epo::tests::en_query("orthopedic implant antibacterial coating"),
+            10,
+            10,
+        )
+        .await;
+        assert_eq!(outcome.results.len(), 3, "专利胜出绝不可饿死学术轨");
+        assert!(outcome
+            .results
+            .iter()
+            .any(|r| r.sources.contains(&SourceKind::SerpApi)));
+        assert!(outcome
+            .results
+            .iter()
+            .any(|r| r.sources.contains(&SourceKind::OpenAlex)));
+        assert!(outcome
+            .results
+            .iter()
+            .any(|r| r.sources.contains(&SourceKind::PubMed)));
+    }
+
+    #[tokio::test]
+    async fn dual_track_parse_failure_in_patent_does_not_starve_academic() {
+        let patent_providers = vec![
+            stub(
+                SourceKind::SerpApi,
+                AttemptStatus::Failed(FailKind::Parse),
+                false,
+            ),
+            stub(SourceKind::GooglePatentsXhr, AttemptStatus::Success, true),
+        ];
+        let academic_providers = vec![stub(SourceKind::PubMed, AttemptStatus::Success, true)];
+        let outcome = SourceChain::run_dual_track(
+            patent_providers,
+            academic_providers,
+            cn_query(),
+            epo::tests::en_query("titanium alloy implant"),
+            10,
+            10,
+        )
+        .await;
+        // 专利轨内仍遵循 FailKind::Parse 截断规则，但学术轨不得被连坐饿死
+        assert_eq!(outcome.results.len(), 1);
+        assert!(outcome.results[0].sources.contains(&SourceKind::PubMed));
+        assert!(outcome
+            .attempts
+            .iter()
+            .any(|a| a.source == SourceKind::SerpApi
+                && a.status == AttemptStatus::Failed(FailKind::Parse)));
     }
 }

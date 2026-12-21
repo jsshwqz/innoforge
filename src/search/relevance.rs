@@ -197,6 +197,28 @@ pub fn is_online_result_relevant(
     is_cn_query: bool,
     inventor: &str,
 ) -> bool {
+    is_online_result_relevant_cross_lingual(
+        query,
+        None,
+        title,
+        abstract_text,
+        content_score,
+        is_cn_query,
+        inventor,
+    )
+}
+
+/// 跨语种相关性门禁：当中文查询附带英文扩写词 `expanded_en` 且候选为英文文献/专利时，
+/// 改用扩写英文词评估相关度，杜绝因中文词项无法匹配英文摘要而一刀切误杀高分 US/EP/WO 与 SCI 论文。
+pub fn is_online_result_relevant_cross_lingual(
+    query: &str,
+    expanded_en: Option<&str>,
+    title: &str,
+    abstract_text: &str,
+    content_score: f64,
+    is_cn_query: bool,
+    inventor: &str,
+) -> bool {
     let q = query.trim();
     if q.is_empty() {
         return false;
@@ -235,6 +257,46 @@ pub fn is_online_result_relevant(
         return true;
     }
 
+    let result_has_cjk = contains_cjk(title) || contains_cjk(abstract_text);
+
+    // 中文查询 + 英文扩写词 + 英文结果：按英文扩写词项判定相关度，防止中文词项错配误杀
+    if is_cn_query && !result_has_cjk {
+        if let Some(en_raw) = expanded_en.map(str::trim).filter(|s| !s.is_empty()) {
+            let en_terms: Vec<String> = en_raw
+                .to_lowercase()
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .filter(|w| w.len() >= 3)
+                .filter(|w| {
+                    !matches!(
+                        *w,
+                        "and"
+                            | "for"
+                            | "the"
+                            | "with"
+                            | "from"
+                            | "using"
+                            | "based"
+                            | "method"
+                            | "device"
+                            | "system"
+                            | "patent"
+                            | "apparatus"
+                    )
+                })
+                .map(str::to_string)
+                .collect();
+            if !en_terms.is_empty() {
+                let haystack = format!("{t} {a}");
+                let matched = en_terms
+                    .iter()
+                    .filter(|term| haystack.contains(term.as_str()))
+                    .count();
+                let required = if en_terms.len() <= 2 { 1 } else { 2 };
+                return matched >= required;
+            }
+        }
+    }
+
     // 中文查询：门槛与核心词放行（避免无关英文噪声，同时支持中文长句检索）
     if is_cn_query {
         let q_words = extract_query_words(&ql);
@@ -256,7 +318,7 @@ pub fn is_online_result_relevant(
             }
         }
 
-        if contains_cjk(title) || contains_cjk(abstract_text) {
+        if result_has_cjk {
             return content_score >= 45.0;
         }
         return content_score >= 62.0;
@@ -340,6 +402,35 @@ pub fn rank_and_gate_hits<F>(
 where
     F: Fn(&serde_json::Value) -> Patent,
 {
+    rank_and_gate_hits_with_options(
+        db,
+        source_label,
+        keyword,
+        cn_query,
+        None,
+        false,
+        rows,
+        to_patent,
+    )
+}
+
+/// 带跨语种扩写与英文结果保留开关的打分/门禁流水线（Retrieval 2.0）：
+/// 当 `keep_english_alongside_zh == true` 或 `expanded_en.is_some()` 时，
+/// 严禁因出现 1 条中文记录就一刀切丢弃高分英文 US/EP/WO 专利与 SCI 论文。
+#[allow(clippy::too_many_arguments)]
+pub fn rank_and_gate_hits_with_options<F>(
+    db: &Database,
+    source_label: &str,
+    keyword: &str,
+    cn_query: bool,
+    expanded_en: Option<&str>,
+    keep_english_alongside_zh: bool,
+    rows: &[serde_json::Value],
+    to_patent: F,
+) -> Vec<PatentSummary>
+where
+    F: Fn(&serde_json::Value) -> Patent,
+{
     let mut patents: Vec<PatentSummary> = Vec::new();
     let mut skip_sync_cache = db.is_bulk_write_active();
     if skip_sync_cache && !rows.is_empty() {
@@ -412,8 +503,9 @@ where
         );
         let applicant_hit = applicant_matches_online_query(keyword, &p.applicant);
         if !applicant_hit
-            && !is_online_result_relevant(
+            && !is_online_result_relevant_cross_lingual(
                 keyword,
+                expanded_en,
                 &p.title,
                 &p.abstract_text,
                 content_score,
@@ -453,7 +545,7 @@ where
             score_source: Some(source),
         });
     }
-    if cn_query {
+    if cn_query && !keep_english_alongside_zh && expanded_en.is_none() {
         let zh_patents: Vec<PatentSummary> = patents
             .iter()
             .filter(|p| contains_cjk(&p.title) || contains_cjk(&p.abstract_text))
@@ -704,5 +796,75 @@ mod tests {
             "申请人名命中（含中英文括号归一化）时不得被标题/摘要门槛误杀"
         );
         assert_eq!(hits[0].patent_number, "CN990995A");
+    }
+
+    #[test]
+    fn cross_lingual_gate_keeps_relevant_english_and_rejects_noise() {
+        let q = "双面水冷钛合金骨科植入物表面抗菌涂层";
+        let expanded =
+            "double-sided liquid cooling titanium alloy orthopedic implant antibacterial coating";
+        assert!(
+            is_online_result_relevant_cross_lingual(
+                q,
+                Some(expanded),
+                "Antibacterial coating on titanium alloy orthopedic implant",
+                "Surface modification improves osseointegration and prevents biofilm formation.",
+                10.0,
+                true,
+                "",
+            ),
+            "附带英文扩写词时，命核心英文词的高相关英文文献必须放行"
+        );
+        assert!(
+            !is_online_result_relevant_cross_lingual(
+                q,
+                Some(expanded),
+                "Foldable smartphone display hinge assembly",
+                "A dustproof mechanical hinge for mobile phones.",
+                10.0,
+                true,
+                "",
+            ),
+            "无关英文噪声必须继续被拦截"
+        );
+    }
+
+    #[test]
+    fn rank_and_gate_keeps_english_papers_alongside_chinese_hit() {
+        let db = Database::init(":memory:").expect("init db");
+        let rows = vec![
+            serde_json::json!({
+                "patent_number": "CN990001011A",
+                "title": "钛合金骨科植入物抗菌涂层",
+                "abstract": "一种双面水冷辅助制备的抗菌涂层。"
+            }),
+            serde_json::json!({
+                "patent_number": "OPENALEX:W9990001",
+                "title": "Antibacterial titanium alloy orthopedic implant coating",
+                "abstract": "Liquid cooling assisted deposition of antibacterial coating on titanium alloy."
+            }),
+        ];
+        let hits = rank_and_gate_hits_with_options(
+            &db,
+            "test_cross_lingual",
+            "双面水冷钛合金骨科植入物表面抗菌涂层",
+            true,
+            Some("double-sided liquid cooling titanium alloy orthopedic implant antibacterial coating"),
+            true,
+            &rows,
+            |row| Patent {
+                id: row["patent_number"].as_str().unwrap_or("").into(),
+                patent_number: row["patent_number"].as_str().unwrap_or("").into(),
+                title: row["title"].as_str().unwrap_or("").into(),
+                abstract_text: row["abstract"].as_str().unwrap_or("").into(),
+                ..Default::default()
+            },
+        );
+        let pns: Vec<&str> = hits.iter().map(|h| h.patent_number.as_str()).collect();
+        assert!(pns.contains(&"CN990001011A"), "应保留中文命中: {pns:?}");
+        assert!(
+            pns.contains(&"OPENALEX:W9990001"),
+            "绝不可因出现 1 条中文命中就误杀英文 US/EP/SCI 结果: {pns:?}"
+        );
     }
 }

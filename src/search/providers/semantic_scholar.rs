@@ -10,7 +10,6 @@ use crate::search::model::{
     SourceKind,
 };
 use crate::search::provider::SearchProvider;
-use crate::search::relevance::rank_and_gate_hits;
 use crate::types::search::PatentSummary;
 use std::future::Future;
 use std::pin::Pin;
@@ -225,11 +224,13 @@ impl SemanticScholarProvider {
         rows: Vec<serde_json::Value>,
     ) -> Vec<PatentSummary> {
         let cn_query = matches!(query.language, Some(Lang::Chinese));
-        let mut patents = rank_and_gate_hits(
+        let mut patents = crate::search::relevance::rank_and_gate_hits_with_options(
             db,
             SOURCE_LABEL,
             query.keyword.trim(),
             cn_query,
+            None,
+            true,
             &rows,
             Self::paper_to_patent,
         );
