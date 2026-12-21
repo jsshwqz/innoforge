@@ -4,6 +4,23 @@
 All notable changes are documented here. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ---
+## [v0.9.98] - 2026-12-20
+
+### P1 开放调研意图纠偏、CI/评测反假绿与发版链路解冻 / Survey Intent, Dedup, Anti-Fake-Green CI & Release Fix
+
+- **开放式调研意图贯穿与去重修复（[#329](../issues/329)）**：
+  - `src/pipeline/steps/{scoring,analysis,provenance}.rs` 全面贯穿 `QueryIntent::MarketLandscapeSurvey` 与 `NoveltyStatus::InsufficientEvidence`：开放式行业调研模式跳过单一专利数值评分，不在 `evidence_chain`、`research_state`、`action_plan` 或 `decision` 中写入 `"高新颖性"` 或 `"建议：申请"`；
+  - `src/pipeline/steps/{search,rank}.rs` 废除 20/30 字标题前缀截断去重，改为优先按规范公开号/DOI/PMID、无号记录按完整规范化标题+区分字段去重，避免同前缀不同对比文件被误杀；`summary_to_hit` 复用 `patent_google_link` 防空号坏链；`search_web` 补齐 `.connect_timeout(10s)` 并移除 `.expect()`。
+- **发版、CI 守卫、评测脚手架与隐私扫描闭环（[#330](../issues/330)）**：
+  - `.github/workflows/ci.yml` 将 `release-metadata-guard` 扩展到 `push` + `pull_request` 并使用与 `release.yml` 一致的 `awk` 校验非空 Release Notes 正文；`template-guards` 纳入 `xss_hardening_guards` 与 `python3 tools/eval_suite.py --self-test`；
+  - `.github/workflows/release.yml` 清理永远不触发的分支推导死代码，在构建前前置非空 Release Notes 校验，并在各平台安装包中同步附带 `innoforge-mcp`；
+  - `.github/workflows/ai-review.yml` 改走带鉴权 GitHub REST API 拉取 diff 并加退避重试，解析 Gemini 响应增加空候选/`finishReason` 异常优雅降级 `exit 0`；
+  - `tools/eval_cases.json` 与 `tools/eval_suite.py` 严禁 `0 hits` 得满分或 `PASS`（默认端口修正为 `3000`，示例号替换为白名单 `CN990001011A`，补 0 命中负控自测）；
+  - `tests/no_case_data_in_repo.rs` 用 `OnceLock` 缓存形状正则并扩展覆盖 `tools/`、`scripts/`、`static/`；
+  - `src/bin/mcp-server.rs` 对 `/api/patent/enrich/:id` 路径参数做 `urlencoding::encode`；`tools/build_patent_feed.py` 支持 POSIX/WSL 下盘符路径转换并以 `src_size + src_mtime_ns` 判定增量重压。
+- **防再犯索引瘦身**：将 `docs/errors.md` 归档瘦身至 Top-15 高频跨模块避坑条目。
+
+---
 ## [v0.9.97] - 2026-12-20
 
 ### P1 XSS 纵深收口、国知局插件修复与检索/工作台实盘缺陷闭环 / XSS Hardening, CNIPA Clipper & Workbench Fixes

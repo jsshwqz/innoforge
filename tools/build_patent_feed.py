@@ -39,7 +39,14 @@ def should_skip_dir(name: str) -> bool:
 
 
 def resolve_source_root(raw_src: str) -> Path:
-    src = Path(raw_src).expanduser()
+    text = raw_src.strip()
+    if os.name != "nt" and len(text) >= 3 and text[1] == ":" and text[2] in ("\\", "/"):
+        drive = text[0].lower()
+        rest = text[3:].replace("\\", "/")
+        candidate = Path(f"/mnt/{drive}/{rest}")
+        if candidate.exists() or Path(f"/mnt/{drive}").is_dir():
+            text = str(candidate)
+    src = Path(text).expanduser()
     headers = src / "headers_v2"
     if headers.is_dir():
         return headers
@@ -70,16 +77,22 @@ def compress_jsonl_incremental(
     dst_gz: Path,
     prev_item: Optional[Dict[str, object]] = None,
 ) -> Tuple[bool, int]:
-    """若目标 .jsonl.gz 已存在且整秒 mtime 与源文件匹配（兼容 WSL2/NTFS 纳秒截断）则跳过重压。返回 (是否重新压缩, 行数估算/0)。"""
+    """若目标 .jsonl.gz 已存在且源大小与纳秒/整秒 mtime 均未变化则跳过重压（防同秒修改漏重压）。"""
     dst_gz.parent.mkdir(parents=True, exist_ok=True)
     src_stat = src_file.stat()
     src_mtime_sec = int(src_stat.st_mtime)
-    if dst_gz.is_file():
+    src_mtime_ns = int(src_stat.st_mtime_ns)
+    if dst_gz.is_file() and isinstance(prev_item, dict):
         dst_stat = dst_gz.stat()
-        dst_mtime_sec = int(dst_stat.st_mtime)
-        prev_src_size = prev_item.get("src_size") if isinstance(prev_item, dict) else None
-        src_size_unchanged = prev_src_size is None or int(prev_src_size) == int(src_stat.st_size)
-        if dst_stat.st_size > 0 and dst_mtime_sec + 1 >= src_mtime_sec and src_size_unchanged:
+        prev_src_size = prev_item.get("src_size")
+        prev_src_mtime_ns = prev_item.get("src_mtime_ns")
+        if (
+            dst_stat.st_size > 0
+            and prev_src_size is not None
+            and int(prev_src_size) == int(src_stat.st_size)
+            and prev_src_mtime_ns is not None
+            and int(prev_src_mtime_ns) == src_mtime_ns
+        ):
             return False, 0
 
     tmp_path = dst_gz.with_suffix(dst_gz.suffix + ".tmp")
@@ -157,13 +170,20 @@ def build_feed(
         src_file = by_stem[stem]
         rel_out = f"{stem}.jsonl.gz"
         dst_gz = out_root / rel_out
-        src_size = src_file.stat().st_size
+        src_stat = src_file.stat()
+        src_size = src_stat.st_size
+        src_mtime_ns = int(src_stat.st_mtime_ns)
         total_raw_bytes += src_size
 
         old_item = prev_index.get(rel_out)
         if src_file.name.lower().endswith(".jsonl.gz"):
             dst_gz.parent.mkdir(parents=True, exist_ok=True)
-            if not dst_gz.is_file() or int(dst_gz.stat().st_mtime) + 1 < int(src_file.stat().st_mtime):
+            if (
+                not dst_gz.is_file()
+                or not isinstance(old_item, dict)
+                or old_item.get("src_size") != int(src_size)
+                or old_item.get("src_mtime_ns") != src_mtime_ns
+            ):
                 shutil.copy2(src_file, dst_gz)
                 changed = True
             else:
@@ -195,6 +215,7 @@ def build_feed(
             "path": rel_out,
             "size": size,
             "src_size": int(src_size),
+            "src_mtime_ns": src_mtime_ns,
             "mtime": mtime,
             "sha256": sha,
         }

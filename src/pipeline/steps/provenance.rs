@@ -111,7 +111,10 @@ pub fn annotate_provenance(ctx: &mut PipelineContext) {
 
 /// 阶段 2: 生成决策建议 — 基于证据链、新颖性得分、矛盾生成申请/放弃/转向
 pub fn generate_decision(ctx: &PipelineContext) -> Option<DecisionRecommendation> {
-    if ctx.evidence_chain.is_empty() {
+    if ctx.query_intent == crate::pipeline::context::QueryIntent::MarketLandscapeSurvey
+        || ctx.novelty_status == crate::pipeline::context::NoveltyStatus::InsufficientEvidence
+        || ctx.evidence_chain.is_empty()
+    {
         return None;
     }
 
@@ -256,16 +259,23 @@ pub fn append_decision_section(ctx: &mut PipelineContext) {
 /// 追加抑制说明——没有证据地基就不给「申请/放弃/转向」建议（设计文档 §3-4）。
 pub fn run_provenance_pipeline(ctx: &mut PipelineContext, allow_decision: bool) {
     annotate_provenance(ctx);
-    if allow_decision {
-        if let Some(decision) = generate_decision(ctx) {
-            ctx.decision = Some(decision);
-        }
-        append_decision_section(ctx);
-    } else {
+    if ctx.query_intent == crate::pipeline::context::QueryIntent::MarketLandscapeSurvey {
+        ctx.decision = None;
+        ctx.ai_analysis.push_str(
+            "\n\n---\n\n## 调研结论与后续切入建议\n\n（当前为开放式行业/产品谱系调研模式，不输出单一专利新颖性评分，也不签发申请/放弃/转向建议。请结合上方主流技术路线对比与差异化机会聚焦具体方案后，再发起专项查新。）\n",
+        );
+    } else if !allow_decision
+        || ctx.novelty_status == crate::pipeline::context::NoveltyStatus::InsufficientEvidence
+    {
         ctx.decision = None;
         ctx.ai_analysis.push_str(
             "\n\n---\n\n## 决策建议\n\n（证据核验未达门槛：实证度过低或证据不足，本次不输出申请/放弃/转向建议。详见上方证据核验报告。）\n",
         );
+    } else {
+        if let Some(decision) = generate_decision(ctx) {
+            ctx.decision = Some(decision);
+        }
+        append_decision_section(ctx);
     }
 }
 
@@ -364,6 +374,7 @@ mod tests {
     #[test]
     fn test_generate_decision_high_novelty_apply() {
         let mut ctx = PipelineContext::new("test-idea", "测试创意", "测试描述");
+        ctx.novelty_status = crate::pipeline::context::NoveltyStatus::Sufficient;
         ctx.novelty_score = 75.0;
         ctx.evidence_chain
             .push(make_test_evidence("ev-1", "CN001", "专利A", 0.9));
@@ -389,6 +400,7 @@ mod tests {
     #[test]
     fn test_generate_decision_low_novelty_abandon() {
         let mut ctx = PipelineContext::new("test-idea", "测试创意", "测试描述");
+        ctx.novelty_status = crate::pipeline::context::NoveltyStatus::Sufficient;
         ctx.novelty_score = 20.0;
         ctx.evidence_chain
             .push(make_test_evidence("ev-1", "CN001", "专利A", 0.9));
@@ -405,6 +417,7 @@ mod tests {
     #[test]
     fn test_generate_decision_with_contradictions_pivot() {
         let mut ctx = PipelineContext::new("test-idea", "测试创意", "测试描述");
+        ctx.novelty_status = crate::pipeline::context::NoveltyStatus::Sufficient;
         ctx.novelty_score = 50.0;
         ctx.contradictions.push(Contradiction {
             source_a: "路线A".to_string(),
@@ -465,6 +478,7 @@ mod tests {
     #[test]
     fn test_run_provenance_pipeline_integration() {
         let mut ctx = PipelineContext::new("test-idea", "测试创意", "测试描述");
+        ctx.novelty_status = crate::pipeline::context::NoveltyStatus::Sufficient;
         ctx.novelty_score = 80.0;
         ctx.ai_analysis = "- 因此该方案参考了 CN123456A 的设计\n- 该技术具有创新性\n".to_string();
         ctx.evidence_chain
@@ -493,5 +507,46 @@ mod tests {
                 reason.evidence_id
             );
         }
+    }
+
+    #[test]
+    fn market_landscape_survey_and_insufficient_evidence_never_issue_file_decision() {
+        let mut survey = PipelineContext::new("survey-dec", "行业路线调研", "市面上有哪些类型");
+        survey.query_intent = crate::pipeline::context::QueryIntent::MarketLandscapeSurvey;
+        survey.novelty_status = crate::pipeline::context::NoveltyStatus::Sufficient;
+        survey.novelty_score = 92.0;
+        survey
+            .evidence_chain
+            .push(make_test_evidence("ev-1", "CN990001011A", "文献A", 0.9));
+        survey
+            .evidence_chain
+            .push(make_test_evidence("ev-2", "CN990001012A", "文献B", 0.8));
+        survey
+            .evidence_chain
+            .push(make_test_evidence("ev-3", "CN990001013B", "文献C", 0.7));
+
+        assert!(generate_decision(&survey).is_none());
+        run_provenance_pipeline(&mut survey, true);
+        assert!(survey.decision.is_none());
+        assert!(!survey.ai_analysis.contains("**建议：申请**"));
+        assert!(survey.ai_analysis.contains("开放式行业/产品谱系调研模式"));
+
+        let mut insuff = PipelineContext::new("insuff-dec", "证据不足创意", "描述");
+        insuff.novelty_status = crate::pipeline::context::NoveltyStatus::InsufficientEvidence;
+        insuff.novelty_score = 92.0;
+        insuff
+            .evidence_chain
+            .push(make_test_evidence("ev-1", "CN990001011A", "文献A", 0.9));
+        insuff
+            .evidence_chain
+            .push(make_test_evidence("ev-2", "CN990001012A", "文献B", 0.8));
+        insuff
+            .evidence_chain
+            .push(make_test_evidence("ev-3", "CN990001013B", "文献C", 0.7));
+
+        assert!(generate_decision(&insuff).is_none());
+        run_provenance_pipeline(&mut insuff, true);
+        assert!(insuff.decision.is_none());
+        assert!(!insuff.ai_analysis.contains("**建议：申请**"));
     }
 }

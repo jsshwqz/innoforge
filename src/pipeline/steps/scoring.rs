@@ -11,11 +11,45 @@
 //! 后者才进加减公式。diversity_score 为 None（DiversityGate 被跳过）时覆盖缺口加分恒为 0，
 //! 禁止用 0.0 哨兵值同时表达「实测多样性 0」和「没测」。
 
-use crate::pipeline::context::{Evidence, NoveltyStatus, PipelineContext, ScoreBreakdown};
+use crate::pipeline::context::{
+    Evidence, NoveltyStatus, PipelineContext, QueryIntent, ScoreBreakdown,
+};
 use anyhow::Result;
 
 /// 执行 Step 10
 pub async fn execute(ctx: &mut PipelineContext) -> Result<()> {
+    // 开放式行业/产品谱系调研（#329）：不评估单一方案新颖性，严禁写入数值高分或“高新颖性”证据。
+    if ctx.query_intent == QueryIntent::MarketLandscapeSurvey {
+        ctx.novelty_status = NoveltyStatus::InsufficientEvidence;
+        ctx.novelty_score = 0.0;
+        ctx.score_breakdown = ScoreBreakdown::default();
+        ctx.research_state.verified_claims.retain(|c| {
+            !c.starts_with("新颖性评分 ")
+                && !c.starts_with("新颖性无法评估")
+                && !c.starts_with("开放式行业调研模式")
+        });
+        ctx.research_state.verified_claims.push(
+            "开放式行业调研模式：不输出单一专利新颖性评分，聚焦技术路线对比与差异化机会"
+                .to_string(),
+        );
+        ctx.evidence_chain.push(Evidence {
+            id: uuid::Uuid::new_v4().to_string(),
+            idea_id: ctx.idea_id.clone(),
+            claim: "开放式行业/产品谱系调研模式，跳过单一专利新颖性评分".to_string(),
+            source_type: "scoring".to_string(),
+            source_id: "market_landscape_survey".to_string(),
+            source_title: "意图路由".to_string(),
+            source_url: String::new(),
+            claim_number: None,
+            excerpt: "query_intent=market_landscape_survey, novelty_scoring=skipped".to_string(),
+            relation: "neutral".to_string(),
+            confidence: 1.0,
+            produced_by: "ScoreNovelty".to_string(),
+            created_at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        });
+        return Ok(());
+    }
+
     let scores = &ctx.similarity_scores;
 
     // 根因 1（#70）：空检索必须走「证据不足」路径，不进加减公式。
@@ -25,9 +59,11 @@ pub async fn execute(ctx: &mut PipelineContext) -> Result<()> {
         ctx.novelty_status = NoveltyStatus::InsufficientEvidence;
         ctx.novelty_score = 0.0;
         ctx.score_breakdown = ScoreBreakdown::default();
-        ctx.research_state
-            .verified_claims
-            .retain(|c| !c.starts_with("新颖性评分 ") && !c.starts_with("新颖性无法评估"));
+        ctx.research_state.verified_claims.retain(|c| {
+            !c.starts_with("新颖性评分 ")
+                && !c.starts_with("新颖性无法评估")
+                && !c.starts_with("开放式行业调研模式")
+        });
         ctx.research_state
             .verified_claims
             .push("新颖性无法评估：未获得任何对比文献（证据不足）".to_string());
@@ -282,5 +318,36 @@ mod tests {
             "got {}",
             ctx.novelty_score
         );
+    }
+
+    #[tokio::test]
+    async fn market_landscape_survey_never_emits_novelty_score_or_high_novelty() {
+        let mut ctx = PipelineContext::new(
+            "survey-1",
+            "固态电池电解质路线调研",
+            "目前市面上固态电池电解质有哪些，优缺点是什么",
+        );
+        ctx.query_intent = QueryIntent::MarketLandscapeSurvey;
+        // 即使已有低相似度检索命中，行业调研模式也绝不能生成 92.0 或 “高新颖性”
+        ctx.similarity_scores = vec![SimilarityEntry {
+            source_id: "p1".into(),
+            source_title: "硫化物固态电解质".into(),
+            source_type: "patent".into(),
+            tfidf_score: 0.1,
+            jaccard_score: 0.1,
+            combined_score: 0.1,
+        }];
+        execute(&mut ctx).await.expect("scoring ok");
+        assert_eq!(ctx.novelty_status, NoveltyStatus::InsufficientEvidence);
+        assert_eq!(ctx.novelty_score, 0.0);
+        assert!(ctx
+            .evidence_chain
+            .iter()
+            .all(|e| !e.claim.contains("高新颖性") && !e.claim.contains("92.0")));
+        assert!(ctx
+            .research_state
+            .verified_claims
+            .iter()
+            .all(|c| !c.starts_with("新颖性评分 ")));
     }
 }

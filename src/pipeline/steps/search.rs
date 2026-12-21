@@ -96,18 +96,20 @@ fn build_online_chain(
 
 /// 将 PatentSummary 映射回 PipelinePatentHit
 fn summary_to_hit(summary: &crate::types::search::PatentSummary, idx: usize) -> PipelinePatentHit {
+    let id = if !summary.patent_number.trim().is_empty() {
+        format!("online_{}_{}", idx, summary.patent_number.trim())
+    } else {
+        format!("online_{}", idx)
+    };
     PipelinePatentHit {
-        id: format!("online_{}", idx),
+        id,
         title: summary.title.clone(),
         snippet: if summary.abstract_text.is_empty() {
             summary.applicant.clone()
         } else {
             summary.abstract_text.clone()
         },
-        link: format!(
-            "https://patents.google.com/patent/{}",
-            summary.patent_number
-        ),
+        link: patent_google_link(&summary.patent_number),
         source: summary
             .score_source
             .clone()
@@ -146,9 +148,10 @@ pub async fn search_web(ctx: &mut PipelineContext, serpapi_key: &str, db: &Datab
     }
 
     let client = Client::builder()
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(SEARCH_UPSTREAM_TIMEOUT_SECS))
         .build()
-        .expect("搜索步骤上游客户端构建失败——禁止静默退回无超时客户端，见 issue #55");
+        .map_err(|e| anyhow::anyhow!("搜索步骤上游 HTTP 客户端初始化失败: {e}"))?;
     let mut all_results = Vec::new();
     let mut seen_urls: HashSet<String> = HashSet::new();
 
@@ -247,24 +250,62 @@ fn select_patent_search_queries(ctx: &PipelineContext) -> Vec<String> {
     clean
 }
 
-/// 将新检索命中的专利按标题去重合并到目标集合中，返回实际新增条数。
+/// 构造稳定的专利/文献去重键（#329）：
+/// 1. 优先使用规范化公开号/DOI/PMID；
+/// 2. 无号记录使用完整规范化标题 + 区分信息（严禁按前 20 字截断误杀同前缀不同方案）。
+fn normalize_hit_dedup_key(
+    id_or_pn: &str,
+    url: &str,
+    title: &str,
+    applicant_or_extra: &str,
+) -> String {
+    if let Some(pn) = crate::search::enrichment::extract_patent_number(id_or_pn, url) {
+        return format!("pn:{}", pn.to_ascii_uppercase());
+    }
+    let trimmed_pn = id_or_pn.trim();
+    if trimmed_pn.starts_with("10.")
+        || trimmed_pn.to_ascii_uppercase().starts_with("DOI:")
+        || trimmed_pn.to_ascii_uppercase().starts_with("PMID")
+    {
+        return format!(
+            "id:{}",
+            trimmed_pn.to_ascii_uppercase().replace([' ', '-', '_'], "")
+        );
+    }
+    let norm_title: String = title
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
+        .collect::<String>()
+        .to_lowercase();
+    let norm_extra: String = applicant_or_extra
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
+        .take(40)
+        .collect::<String>()
+        .to_lowercase();
+    if norm_title.is_empty() {
+        return String::new();
+    }
+    if norm_extra.is_empty() {
+        format!("t:{norm_title}")
+    } else {
+        format!("t:{norm_title}|{norm_extra}")
+    }
+}
+
+/// 将新检索命中的专利按规范去重键合并到目标集合中，返回实际新增条数。
 fn merge_unique_patent_hits(
     target: &mut Vec<PipelinePatentHit>,
-    seen_titles: &mut HashSet<String>,
+    seen_keys: &mut HashSet<String>,
     incoming: Vec<PipelinePatentHit>,
 ) -> usize {
     let mut added = 0;
     for hit in incoming {
-        let title_key = hit
-            .title
-            .chars()
-            .take(20)
-            .collect::<String>()
-            .to_lowercase();
-        if title_key.is_empty() || seen_titles.contains(&title_key) {
+        let key = normalize_hit_dedup_key(&hit.id, &hit.link, &hit.title, "");
+        if key.is_empty() || seen_keys.contains(&key) {
             continue;
         }
-        seen_titles.insert(title_key);
+        seen_keys.insert(key);
         target.push(hit);
         added += 1;
     }
@@ -324,11 +365,21 @@ fn collect_local_stage1_hits_sync(
                 db.search_smart(lq, Some(&SearchType::Mixed), None, None, None, 1, 20)
             {
                 for p in local_results {
-                    let title_key = p.title.chars().take(20).collect::<String>().to_lowercase();
-                    if seen.contains(&title_key) {
+                    let link = patent_google_link(&p.patent_number);
+                    let dedup_key = normalize_hit_dedup_key(
+                        if p.patent_number.trim().is_empty() {
+                            &p.id
+                        } else {
+                            &p.patent_number
+                        },
+                        &link,
+                        &p.title,
+                        &p.applicant,
+                    );
+                    if dedup_key.is_empty() || seen.contains(&dedup_key) {
                         continue;
                     }
-                    seen.insert(title_key);
+                    seen.insert(dedup_key);
                     if !p.id.trim().is_empty() && seed_ids.len() < 12 && !seed_ids.contains(&p.id) {
                         seed_ids.push(p.id.clone());
                     }
@@ -347,7 +398,7 @@ fn collect_local_stage1_hits_sync(
                         id: format!("patent_local_{}", pn_or_id),
                         title: p.title,
                         snippet: p.abstract_text,
-                        link: patent_google_link(&p.patent_number),
+                        link,
                         source: "local_db".into(),
                     });
                     hits_for_q += 1;
@@ -432,15 +483,16 @@ pub async fn search_patents(
     } else {
         Vec::new()
     };
-    let mut seen_titles: HashSet<String> = all_results
+    let mut seen_keys: HashSet<String> = all_results
         .iter()
-        .map(|r| r.title.chars().take(20).collect::<String>().to_lowercase())
+        .map(|r| normalize_hit_dedup_key(&r.id, &r.link, &r.title, ""))
+        .filter(|k| !k.is_empty())
         .collect();
 
     // 缓存命中：初始轮直接返回；补搜轮增量合并去重，不覆盖已有结果
     if let Some(cached) = try_cache(db, &queries, "patent") {
         if is_refill {
-            merge_unique_patent_hits(&mut all_results, &mut seen_titles, cached);
+            merge_unique_patent_hits(&mut all_results, &mut seen_keys, cached);
             ctx.patent_results = all_results;
         } else {
             ctx.patent_results = cached;
@@ -502,16 +554,21 @@ pub async fn search_patents(
                 {
                     seed_numbers.push(summary.patent_number.clone());
                 }
-                let title_key = summary
-                    .title
-                    .chars()
-                    .take(20)
-                    .collect::<String>()
-                    .to_lowercase();
-                if batch_seen.contains(&title_key) || summary.title.is_empty() {
+                let link = patent_google_link(&summary.patent_number);
+                let dedup_key = normalize_hit_dedup_key(
+                    if summary.patent_number.trim().is_empty() {
+                        &summary.id
+                    } else {
+                        &summary.patent_number
+                    },
+                    &link,
+                    &summary.title,
+                    &summary.applicant,
+                );
+                if dedup_key.is_empty() || batch_seen.contains(&dedup_key) {
                     continue;
                 }
-                batch_seen.insert(title_key);
+                batch_seen.insert(dedup_key);
                 batch_results.push(summary_to_hit(
                     summary,
                     all_results.len() + batch_results.len(),
@@ -564,7 +621,7 @@ pub async fn search_patents(
         save_cache(db, &queries, "patent", &batch_results);
     }
 
-    merge_unique_patent_hits(&mut all_results, &mut seen_titles, batch_results);
+    merge_unique_patent_hits(&mut all_results, &mut seen_keys, batch_results);
     ctx.patent_results = all_results;
     Ok(())
 }
@@ -717,6 +774,89 @@ mod tests {
         assert_eq!(
             patent_google_link("5ce149b3-6476-4e20-b570-554496171569"),
             ""
+        );
+    }
+
+    #[test]
+    fn two_patents_sharing_22_char_prefix_are_both_retained() {
+        let db = Database::init(":memory:").expect("init in-memory db");
+        let shared = "一种用于新能源汽车碳化硅功率模块的双面液冷散热";
+        let p1 = crate::patent::Patent {
+            id: "dup-p1".into(),
+            patent_number: "CN990001011A".into(),
+            title: format!("{shared}微通道结构"),
+            abstract_text: "碳化硅功率模块双面液冷微通道方案甲。".into(),
+            applicant: "示例公司甲".into(),
+            country: "CN".into(),
+            ..Default::default()
+        };
+        let p2 = crate::patent::Patent {
+            id: "dup-p2".into(),
+            patent_number: "CN990001012A".into(),
+            title: format!("{shared}针翅冷板装置"),
+            abstract_text: "碳化硅功率模块双面液冷针翅方案乙。".into(),
+            applicant: "示例公司乙".into(),
+            country: "CN".into(),
+            ..Default::default()
+        };
+        db.insert_patent(&p1).expect("insert p1");
+        db.insert_patent(&p2).expect("insert p2");
+
+        let (hits, _, _) = collect_local_stage1_hits_sync(&db, &["碳化硅功率模块".to_string()]);
+        assert_eq!(
+            hits.len(),
+            2,
+            "前 22 字相同的两篇不同专利必须双双保留: {hits:?}"
+        );
+
+        let mut merged = Vec::new();
+        let mut seen = HashSet::new();
+        let added = merge_unique_patent_hits(&mut merged, &mut seen, hits);
+        assert_eq!(added, 2);
+        assert_eq!(merged.len(), 2);
+
+        // 即使无公开号，完整标题不同也必须双双保留
+        let no_num_a = PipelinePatentHit {
+            id: "local-doc-a".into(),
+            title: format!("{shared}方案A"),
+            snippet: "s".into(),
+            link: String::new(),
+            source: "local_db".into(),
+        };
+        let no_num_b = PipelinePatentHit {
+            id: "local-doc-b".into(),
+            title: format!("{shared}方案B"),
+            snippet: "s".into(),
+            link: String::new(),
+            source: "local_db".into(),
+        };
+        let mut m2 = Vec::new();
+        let mut s2 = HashSet::new();
+        assert_eq!(
+            merge_unique_patent_hits(&mut m2, &mut s2, vec![no_num_a, no_num_b]),
+            2
+        );
+    }
+
+    #[test]
+    fn summary_to_hit_leaves_link_empty_when_patent_number_missing() {
+        let empty = crate::types::search::PatentSummary {
+            id: "raw-1".into(),
+            patent_number: String::new(),
+            title: "无公开号学术线索".into(),
+            abstract_text: "摘要".into(),
+            applicant: "某期刊".into(),
+            inventor: String::new(),
+            filing_date: "2026-01-01".into(),
+            country: "CN".into(),
+            relevance_score: None,
+            score_source: None,
+            matched_fields: None,
+        };
+        let hit = summary_to_hit(&empty, 0);
+        assert_eq!(
+            hit.link, "",
+            "空专利号不得拼出 patents.google.com/patent/ 坏链"
         );
     }
 }

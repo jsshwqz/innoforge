@@ -182,52 +182,123 @@ pub async fn deep_analysis_simple(ctx: &mut PipelineContext, ai: &AiClient) -> R
     match ai.chat_expert(&prompt, None).await {
         Ok(analysis) => ctx.ai_analysis = analysis,
         Err(e) => {
-            ctx.ai_analysis = format!(
-                "AI 分析暂不可用（{}）。\n\n\
-                 基于代码计算的结果：新颖性评分 {:.0}/100，\
-                 找到 {} 个相关现有技术，{} 个矛盾信号。\n\
-                 请参考上方的量化数据进行判断。",
-                e,
-                ctx.novelty_score,
-                ctx.top_matches.len(),
-                ctx.contradictions.len(),
-            );
+            if ctx.query_intent == crate::pipeline::context::QueryIntent::MarketLandscapeSurvey {
+                ctx.ai_analysis = format!(
+                    "AI 分析暂不可用（{}）。\n\n\
+                     当前为开放式行业/产品谱系调研模式，不输出单一专利新颖性评分；\
+                     已检索到 {} 条相关文献线索与 {} 个矛盾/权衡信号。\n\
+                     请参考上方检索清单或稍后重试。",
+                    e,
+                    ctx.top_matches.len(),
+                    ctx.contradictions.len(),
+                );
+            } else if ctx.novelty_status
+                == crate::pipeline::context::NoveltyStatus::InsufficientEvidence
+            {
+                ctx.ai_analysis = format!(
+                    "AI 分析暂不可用（{}）。\n\n\
+                     当前对比文献证据不足，暂不给出新颖性评分；\
+                     找到 {} 条相关线索，{} 个矛盾信号。",
+                    e,
+                    ctx.top_matches.len(),
+                    ctx.contradictions.len(),
+                );
+            } else {
+                ctx.ai_analysis = format!(
+                    "AI 分析暂不可用（{}）。\n\n\
+                     基于代码计算的结果：新颖性评分 {:.0}/100，\
+                     找到 {} 个相关现有技术，{} 个矛盾信号。\n\
+                     请参考上方的量化数据进行判断。",
+                    e,
+                    ctx.novelty_score,
+                    ctx.top_matches.len(),
+                    ctx.contradictions.len(),
+                );
+            }
         }
     }
 
     Ok(())
 }
 
-/// 执行 Step 12: AI 生成行动方案
-pub async fn action_plan(ctx: &mut PipelineContext, ai: &AiClient) -> Result<()> {
+/// 生成 Step 12 行动方案 Prompt（按查询意图与证据状态分流，避免行业调研输出申请建议）
+pub(crate) fn build_action_plan_prompt(ctx: &PipelineContext) -> String {
     let analysis_excerpt = crate::ai::patent::structured_patent_excerpt(&ctx.ai_analysis, 3500);
     let excluded_block =
         crate::orchestrator::constraints::format_excluded_paths_prompt_block(&ctx.research_state);
-    let prompt = format!(
-        "基于以下全文档深度分析结果，生成可拿回实验室与专利撰写台直接执行的行动方案：\n\n\
+
+    if ctx.query_intent == crate::pipeline::context::QueryIntent::MarketLandscapeSurvey {
+        return format!(
+            "基于以下开放式行业/产品谱系调研分析结果，生成务实、客观的后续调研与研发切入行动方案\
+             （注意：严禁虚构单一专利新颖性评分，严禁直接给出“建议申请专利”结论）：\n\n\
+             **调研主题：** {}\n\
+             **技术领域：** {}\n\
+             **识别到的技术权衡/矛盾线索：** {}\n{}\n\
+             **调研分析核心摘录：**\n{}\n\n\
+             请按以下 4 节输出：\n\n\
+             ### 1. 主流技术路线跟踪与代表玩家对比\n\
+             - 归纳需重点对标的技术流派、核心优缺点与适用边界。\n\n\
+             ### 2. 共性瓶颈与差异化切入机会\n\
+             - 提炼行业尚未彻底解决的 2~3 个工程痛点及可选切入方向（标明待验证假设）。\n\n\
+             ### 3. 调研深化与验证步骤\n\
+             - 短期（1~4 周）：补齐哪些关键文献、标准或竞品实测数据；\n\
+             - 中期（1~3 个月）：聚焦出具体候选技术方案后再启动专利查新与原型验证。\n\n\
+             ### 4. 关键标准、对标机构与核心文献线索\n\
+             - 列出建议重点跟踪的行业标准、公开数据集或权威期刊方向。",
+            ctx.title,
+            ctx.technical_domain,
+            ctx.contradictions.len(),
+            excluded_block,
+            analysis_excerpt,
+        );
+    }
+
+    let novelty_line =
+        if ctx.novelty_status == crate::pipeline::context::NoveltyStatus::InsufficientEvidence {
+            "证据不足（未获取足够对比文献，暂不给出新颖性评分或申请结论）".to_string()
+        } else {
+            format!("{:.0}/100", ctx.novelty_score)
+        };
+    let section1_title =
+        if ctx.novelty_status == crate::pipeline::context::NoveltyStatus::InsufficientEvidence {
+            "### 1. 证据补强与查新校验清单（禁止在证据不足时盲目撰稿）\n\
+         - 列出必须补齐的关键词、IPC 分类号与外部专利/学术数据库检索方向；\n\
+         - 明确查新补齐前暂不签发“建议申请”结论。"
+        } else {
+            "### 1. 专利撰写与保护宽度防踩坑清单（抓真重点）\n\
+         - 独立权利要求必须卡死的核心物理特征 vs 必须踢出的非必要原型细节；\n\
+         - 建议同步铺设的 2~3 个面向未来 3~5 年演进的替代实施例。"
+        };
+
+    format!(
+        "基于以下全文档深度分析结果，生成可拿回实验室与研发台直接执行的行动方案：\n\n\
          **创意：** {}\n\
-         **新颖性评分：** {:.0}/100\n\
+         **新颖性评分：** {}\n\
          **技术领域：** {}\n\
          **矛盾信号数量：** {}\n{}\n\
          **深度分析核心摘录：**\n{}\n\n\
          请按以下 4 节输出（务实求真、不画大饼）：\n\n\
-         ### 1. 专利撰写与保护宽度防踩坑清单（抓真重点）\n\
-         - 独立权利要求必须卡死的核心物理特征 vs 必须踢出的非必要原型细节；\n\
-         - 建议同步铺设的 2~3 个面向未来 3~5 年演进的替代实施例。\n\n\
+         {}\n\n\
          ### 2. 台架/实验室优先验证清单（沉住气求真）\n\
          - 列出 3 项最先必须跑通的定量验证实验（写清测试指标、合格红线与失败止损条件）。\n\n\
          ### 3. 阶段性推进路线\n\
-         - 短期（1~3 个月）：原型验证与核心专利交底卡位；\n\
-         - 中期（3~12 个月）：工程可靠性验证与外围组合布局。\n\n\
+         - 短期（1~3 个月）：原型验证与检索/交底证据补齐；\n\
+         - 中期（3~12 个月）：工程可靠性验证与后续布局决策。\n\n\
          ### 4. 潜在对标机构与关键标准/文献线索\n\
          - 建议重点跟踪的对标团队、行业测试标准或核心期刊方向。",
         ctx.title,
-        ctx.novelty_score,
+        novelty_line,
         ctx.technical_domain,
         ctx.contradictions.len(),
         excluded_block,
         analysis_excerpt,
-    );
+        section1_title,
+    )
+}
+
+/// 执行 Step 12: AI 生成行动方案
+pub async fn action_plan(ctx: &mut PipelineContext, ai: &AiClient) -> Result<()> {
+    let prompt = build_action_plan_prompt(ctx);
 
     match ai.chat_expert(&prompt, None).await {
         Ok(plan) => ctx.action_plan = plan,
@@ -919,5 +990,26 @@ mod tests {
             super::parse_ai_feature_cards_json("idea-1", "{\"title\":\"not array\"}", "t")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn build_action_plan_prompt_suppresses_filing_pitch_for_survey_and_insufficient_evidence() {
+        let mut survey_ctx = PipelineContext::new(
+            "survey-ap",
+            "固态电池电解质路线调研",
+            "市面上有哪些类型及优缺点",
+        );
+        survey_ctx.query_intent = crate::pipeline::context::QueryIntent::MarketLandscapeSurvey;
+        let survey_prompt = super::build_action_plan_prompt(&survey_ctx);
+        assert!(survey_prompt.contains("主流技术路线跟踪"));
+        assert!(survey_prompt.contains("严禁直接给出“建议申请专利”结论"));
+        assert!(!survey_prompt.contains("独立权利要求必须卡死"));
+
+        let mut insuff_ctx = PipelineContext::new("insuff-ap", "未知冷门构想", "描述");
+        insuff_ctx.novelty_status = crate::pipeline::context::NoveltyStatus::InsufficientEvidence;
+        let insuff_prompt = super::build_action_plan_prompt(&insuff_ctx);
+        assert!(insuff_prompt.contains("证据不足"));
+        assert!(!insuff_prompt.contains("0/100"));
+        assert!(!insuff_prompt.contains("独立权利要求必须卡死"));
     }
 }
