@@ -52,14 +52,14 @@
 | 20 | POST | `/api/chat/:session_key/save` | `session_key` | 任意 JSON（§20） | — | JSON（§20） | `routes::api_chat_save_message` | `src/routes/chat.rs:53` |
 | 21 | POST | `/api/chat/:session_key/delete` | `session_key` | — | — | JSON（§21） | `routes::api_chat_delete_messages` | `src/routes/chat.rs:90` |
 | 22 | POST | `/api/search` | — | `SearchRequest` | — | JSON SearchResult | `routes::api_search` | `src/routes/search.rs:423` |
-| 23 | POST | `/api/search/stats` | — | `SearchRequest` | — | JSON（§23） | `routes::api_search_stats` | `src/routes/search.rs:2995` |
-| 24 | POST | `/api/search/export` | — | `SearchRequest` | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_csv` | `src/routes/search.rs:3068` |
-| 25 | POST | `/api/search/export/xlsx` | — | `SearchRequest` | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_xlsx` | `src/routes/search.rs:3133` |
+| 23 | POST | `/api/search/stats` | — | `SearchRequest` | — | JSON（§23） | `routes::api_search_stats` | `src/routes/search.rs:3271` |
+| 24 | POST | `/api/search/export` | — | `SearchRequest` | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_csv` | `src/routes/search.rs:3344` |
+| 25 | POST | `/api/search/export/xlsx` | — | `SearchRequest` | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_xlsx` | `src/routes/search.rs:3409` |
 | 26 | POST | `/api/search/online` | — | `SearchRequest` | — | JSON（§26） | `routes::api_search_online` | `src/routes/search.rs:732` |
 | 27 | POST | `/api/search/source` | — | 任意 JSON（§27） | — | JSON（§27） | `routes::api_search_single_source` | `src/routes/search.rs:2138` |
-| 28 | POST | `/api/search/omni` | — | 任意 JSON（§28） | — | JSON（§28） | `routes::api_search_omni` | `src/routes/search.rs:2582` |
+| 28 | POST | `/api/search/omni` | — | 任意 JSON（§28） | — | JSON（§28） | `routes::api_search_omni` | `src/routes/search.rs:2652` |
 | 29 | POST | `/api/search/vector` | — | 任意 JSON（§29） | — | JSON（§29） | `routes::api_search_vector` | `src/routes/search.rs:1655` |
-| 30 | POST | `/api/search/expand-citations` | — | 任意 JSON（§30） | — | JSON（§30） | `routes::api_search_expand_citations` | `src/routes/search.rs:3720` |
+| 30 | POST | `/api/search/expand-citations` | — | 任意 JSON（§30） | — | JSON（§30） | `routes::api_search_expand_citations` | `src/routes/search.rs:3996` |
 | 31 | POST | `/api/search/analyze` | — | 任意 JSON（§31） | — | JSON（§31） | `routes::api_ai_analyze_results` | `src/routes/ai.rs:939` |
 | 32 | POST | `/api/patent/fetch` | — | `FetchPatentRequest` | — | JSON（§32） | `routes::api_fetch_patent` | `src/routes/patent.rs:18` |
 | 33 | GET | `/api/patent/enrich/:id` | `id` | — | — | JSON（§33） | `routes::api_enrich_patent` | `src/routes/patent.rs:42` |
@@ -761,7 +761,7 @@
 
 ### §23 POST `/api/search/stats`
 
-- 源码：`src/routes/search.rs:2995`
+- 源码：`src/routes/search.rs:3271`
 - 请求体：`SearchRequest`（字段见上文类型表）
 - 响应顶层键：`applicants`、`countries`、`total`、`years`
 
@@ -779,9 +779,9 @@
 
 ### §28 POST `/api/search/omni`
 
-- 源码：`src/routes/search.rs:2582`
-- 读取的请求键：`country`、`language`、`page`、`page_size`、`query`、`region`、`scope`
-- 响应顶层键：`ai_expanded_terms`、`attempts`、`craap_scores`、`error`、`ipc_anchors`、`page`、`page_size`、`patents`、`scope`、`source`、`source_breakdown`、`total`
+- 源码：`src/routes/search.rs:2652`
+- 读取的请求键：`assignee`、`country`、`date_from`、`date_to`、`exact_assignee`、`ipc`、`language`、`page`、`page_size`、`query`、`region`、`scope`
+- 响应顶层键：`ai_expanded_terms`、`ai_expanded_zh_terms`、`attempts`、`craap_scores`、`error`、`expansion_strategy`、`ipc_anchors`、`page`、`page_size`、`patents`、`scope`、`source`、`source_breakdown`、`total`、`uncovered_cjk_terms`
 
 ### §29 POST `/api/search/vector`
 
@@ -792,7 +792,7 @@
 
 ### §30 POST `/api/search/expand-citations`
 
-- 源码：`src/routes/search.rs:3720`
+- 源码：`src/routes/search.rs:3996`
 - 读取的请求键：`limit`、`query`、`seed_ids`、`seed_numbers`
 - 响应顶层键：`breakdown`、`elapsed_ms`、`error`、`patents`、`seed_count`、`top_ipcs`、`total`
 

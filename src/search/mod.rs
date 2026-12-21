@@ -36,6 +36,7 @@
 //!   与迁移前逐字一致，由 `providers::serpapi` 与 `query` 的参照实现单测锁死。
 
 pub mod agent;
+pub mod bilingual_glossary;
 pub mod breaker;
 pub mod chain;
 pub mod craap;

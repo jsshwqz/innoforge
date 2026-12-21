@@ -57,7 +57,6 @@ use crate::search::model::{
     SourceKind,
 };
 use crate::search::provider::SearchProvider;
-use crate::search::relevance::rank_and_gate_hits;
 use crate::types::search::PatentSummary;
 use std::future::Future;
 use std::pin::Pin;
@@ -262,8 +261,16 @@ impl OpenAlexProvider {
     ) -> Vec<PatentSummary> {
         let cn_query = matches!(query.language, Some(Lang::Chinese));
         let keyword = query.keyword.trim();
-        let mut patents =
-            rank_and_gate_hits(db, SOURCE_LABEL, keyword, cn_query, &rows, work_to_patent);
+        let mut patents = crate::search::relevance::rank_and_gate_hits_with_options(
+            db,
+            SOURCE_LABEL,
+            keyword,
+            cn_query,
+            None,
+            true,
+            &rows,
+            work_to_patent,
+        );
         if query.limit > 0 && patents.len() > query.limit {
             patents.truncate(query.limit);
         }
