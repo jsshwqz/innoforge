@@ -14,6 +14,11 @@
 
 ## 状态变更日志 (Status Change Log)
 
+### 2026-12-21 — **`v0.9.100` 五路人工实测 P0/P1 缺陷收口（不升版本号、不发包修复 PR）**
+
+- **状态 / Status**: 编码与回归测试收口，不升版本号、不打 tag、不发 Release（待并入下一个完整能力包再发正式版）。
+- **核心修复**：`ExtractedRef` 具名结构体根治 `oa-fetch-refs` 元组写反与无关论文误命中；`fto_scanner` 移除 `missing.len().max(1)` 虚构缺失并修复 2+ 等同特征假绿；`adversarial` AI 失败中止（`converged=false, confidence=0.0`）与前端红框；`part_topology` 支持空格分隔图例与 `40（图中未示出）` 标号拦截；`build_paper_latex_bundle_with_plot` 让 `main.tex` 真实嵌入上传 CSV/TSV 实验表；`ctx_looks_electromechanical` 消除化工配方项目泄漏机电 BOM/IO；`api_get_model_router` 异步 400ms Ollama 探活防假绿；`api_oa_timeline` 兼容 UUID 与公开号双查；`scoring.rs` 拦截全零相似度误给 100 分；修复侧栏 `v0.9.100` 重叠、`/oa-response` `deadline-section` 不恢复与 `清空本案输入` 漏清 `#current-claims`、`/idea` `+ 新建` 串页/Tab 8 更名/控制原型置后/文件按钮暗色美化/`completed` 状态识别、`/search` 对比矩阵与批量摘要报错显示、确认弹窗白底按钮、移动端 `390px` 路由表与命令换行及多处原生 `alert()` 替换 `showToast`。
+
 ### 2026-12-21 — **v0.9.100 检索 2.0（一）+ 诚实可信与真实交付闭环（正式功能升级发版）**
 
 - **状态 / Status**: 完成编码、反假守卫与端到端实测，待合并 PR 与发布 `v0.9.100` Release（`v0.9.99` 与检索 2.0（一）均按指示未单独发包，随本功能大包统一发版）。

@@ -995,10 +995,33 @@ pub async fn api_save_ai(
 
 /// GET /api/settings/model-router — 查询四角色表驱动模型路由表实时状态（v0.9.69）
 pub async fn api_get_model_router(State(s): State<AppState>) -> Json<serde_json::Value> {
-    let routes = {
+    let (mut routes, ollama_url) = {
         let cfg = s.config.read().unwrap_or_else(|e| e.into_inner());
-        cfg.model_routing_snapshot()
+        let url = if super::is_ollama_url(&cfg.ai_base_url) {
+            Some(cfg.ai_base_url.trim_end_matches('/').to_string())
+        } else {
+            None
+        };
+        (cfg.model_routing_snapshot(), url)
     };
+    if let Some(base) = ollama_url {
+        let probe_url = base.strip_suffix("/v1").unwrap_or(&base).to_string() + "/api/tags";
+        let reachable = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_millis(300))
+            .timeout(std::time::Duration::from_millis(400))
+            .build()
+            .ok()
+            .map(|c| c.get(probe_url).send());
+        let ollama_ok = match reachable {
+            Some(fut) => fut.await.map(|r| r.status().is_success()).unwrap_or(false),
+            None => false,
+        };
+        if !ollama_ok {
+            for r in &mut routes {
+                r.ready = false;
+            }
+        }
+    }
     Json(json!({
         "status": "ok",
         "roles": routes,

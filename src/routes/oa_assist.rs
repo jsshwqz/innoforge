@@ -12,9 +12,9 @@ pub async fn api_ai_oa_fetch_refs(
         return Json(json!({ "status": "error", "message": "OA 文本为空 / OA text is empty" }));
     }
 
-    // 1. 提取公开号（复用已有函数）
-    let pub_numbers = crate::ai::patent::extract_publication_numbers(oa_text);
-    if pub_numbers.is_empty() {
+    // 1. 提取公开号（复用已有函数，具名结构体防止字段顺序写反）
+    let pub_refs = crate::ai::patent::extract_publication_numbers(oa_text);
+    if pub_refs.is_empty() {
         return Json(
             json!({ "status": "ok", "refs": [], "message": "未检测到对比文件公开号 / No reference publication numbers detected" }),
         );
@@ -22,10 +22,13 @@ pub async fn api_ai_oa_fetch_refs(
 
     // 2. 批量在阻塞线程池查本地库（避免异步路由阻塞），返回完整 claims + description
     let db = s.db.clone();
-    let pub_numbers_cloned = pub_numbers.clone();
+    let pub_refs_cloned = pub_refs.clone();
     let local_results = tokio::task::spawn_blocking(move || {
-        let mut out = Vec::with_capacity(pub_numbers_cloned.len());
-        for (context, pub_num) in pub_numbers_cloned {
+        let mut out = Vec::with_capacity(pub_refs_cloned.len());
+        for extracted in pub_refs_cloned {
+            let pub_num = extracted.pub_number;
+            let context = extracted.context_label;
+            let target_norm = normalize_pn_for_exact_match(&pub_num);
             let direct = db
                 .find_patent_by_number(&pub_num)
                 .ok()
@@ -46,13 +49,17 @@ pub async fn api_ai_oa_fetch_refs(
                 false,
             ) {
                 Ok((patents, total, _)) if total > 0 && !patents.is_empty() => {
-                    let full_patent = db.get_patent(&patents[0].id).ok().flatten().or_else(|| {
-                        db.find_patent_by_number(&patents[0].patent_number)
-                            .ok()
-                            .flatten()
-                    });
-                    if let Some(p) = full_patent {
-                        out.push((context, pub_num, Some((p, "search"))));
+                    let cand = &patents[0];
+                    let cand_norm = normalize_pn_for_exact_match(&cand.patent_number);
+                    if !target_norm.is_empty() && cand_norm == target_norm {
+                        let full_patent = db.get_patent(&cand.id).ok().flatten().or_else(|| {
+                            db.find_patent_by_number(&cand.patent_number).ok().flatten()
+                        });
+                        if let Some(p) = full_patent {
+                            out.push((context, pub_num, Some((p, "search"))));
+                        } else {
+                            out.push((context, pub_num, None));
+                        }
                     } else {
                         out.push((context, pub_num, None));
                     }
@@ -102,9 +109,16 @@ pub async fn api_ai_oa_fetch_refs(
     Json(json!({
         "status": "ok",
         "refs": refs,
-        "total": pub_numbers.len(),
+        "total": pub_refs.len(),
         "found_count": found_count
     }))
+}
+
+fn normalize_pn_for_exact_match(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(|c| c.to_uppercase())
+        .collect()
 }
 
 /// P2-T1: 多角色 AI 会诊面板
@@ -772,27 +786,49 @@ async fn try_online_search(
 
     // 超时保护：单次在线搜索最多 10 秒
     match tokio::time::timeout(std::time::Duration::from_secs(10), chain.run(query)).await {
-        Ok(outcome) if !outcome.results.is_empty() => {
-            let m = &outcome.results[0];
-            let title = m.summary.title.clone();
-            let abstract_text = m.summary.abstract_text.clone();
-            let full_text = if title.is_empty() && abstract_text.is_empty() {
-                String::new()
+        Ok(outcome)
+            if outcome.results.iter().any(|m| {
+                let target_norm = normalize_pn_for_exact_match(pub_num);
+                !target_norm.is_empty()
+                    && normalize_pn_for_exact_match(&m.summary.patent_number) == target_norm
+            }) =>
+        {
+            let target_norm = normalize_pn_for_exact_match(pub_num);
+            if let Some(m) = outcome
+                .results
+                .iter()
+                .find(|m| normalize_pn_for_exact_match(&m.summary.patent_number) == target_norm)
+            {
+                let title = m.summary.title.clone();
+                let abstract_text = m.summary.abstract_text.clone();
+                let full_text = if title.is_empty() && abstract_text.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}\n\n{}", title, abstract_text)
+                };
+                json!({
+                    "pub_number": pub_num,
+                    "context": context,
+                    "title": title,
+                    "abstract": abstract_text,
+                    "full_text": full_text,
+                    "found": true,
+                    "source": "online"
+                })
             } else {
-                format!("{}\n\n{}", title, abstract_text)
-            };
-            json!({
-                "pub_number": pub_num,
-                "context": context,
-                "title": title,
-                "abstract": abstract_text,
-                "full_text": full_text,
-                "found": true,
-                "source": "online"
-            })
+                json!({
+                    "pub_number": pub_num,
+                    "context": context,
+                    "title": "",
+                    "abstract": "",
+                    "full_text": "",
+                    "found": false,
+                    "source": ""
+                })
+            }
         }
         _ => {
-            // 在线搜索也未找到或超时
+            // 在线搜索也未找到、号不匹配或超时
             json!({
                 "pub_number": pub_num,
                 "context": context,
@@ -1211,5 +1247,56 @@ mod oa_matrix_route_tests {
         ));
         assert!(!looks_like_patent_number("CN123"));
         assert!(!looks_like_patent_number("CN99990010U\n第二行正文"));
+    }
+
+    #[tokio::test]
+    async fn api_ai_oa_fetch_refs_uses_pub_number_and_rejects_mismatched_records() {
+        let state = crate::common::init_app_state(":memory:").expect("init app state");
+        // 写入一条与目标公开号完全无关的记录，模拟污染的本地库
+        state
+            .db
+            .insert_patent(&crate::patent::Patent {
+                id: "unrelated-paper-1".into(),
+                patent_number: "PMID:43206633".into(),
+                title: "对比文件1：无关二氧化碳吸附剂论文".into(),
+                abstract_text: "对比文件1：无关摘要".into(),
+                ..Default::default()
+            })
+            .expect("insert unrelated");
+        // 再写入目标专利 CN990001011A
+        state
+            .db
+            .insert_patent(&crate::patent::Patent {
+                id: "qa-pat-target".into(),
+                patent_number: "CN990001011A".into(),
+                title: "硫化物固态电解质复合正极材料".into(),
+                claims: "1. 一种复合正极材料。".into(),
+                ..Default::default()
+            })
+            .expect("insert target");
+
+        let resp = api_ai_oa_fetch_refs(
+            State(state),
+            Json(json!({
+                "oa_text": "对比文件1：CN990001011A；对比文件CN990001014A。"
+            })),
+        )
+        .await;
+        let refs = resp.0["refs"].as_array().expect("refs array");
+        assert_eq!(
+            refs.len(),
+            2,
+            "应同时抽取带编号和紧邻无编号两个对比文件: {}",
+            resp.0
+        );
+        assert_eq!(refs[0]["pub_number"], "CN990001011A");
+        assert_eq!(refs[0]["found"], true);
+        assert_eq!(refs[0]["title"], "硫化物固态电解质复合正极材料");
+        assert_ne!(refs[0]["pub_number"], "对比文件1：");
+        assert_eq!(refs[1]["pub_number"], "CN990001014A");
+        assert_ne!(
+            refs[1]["title"], "对比文件1：无关二氧化碳吸附剂论文",
+            "严禁将无关论文误返回为目标对比文件"
+        );
     }
 }

@@ -931,7 +931,11 @@
         if (p.legal_status) {
             var badge = document.getElementById('legal-status-badge');
             if (badge) {
-                badge.textContent = p.legal_status;
+                var rawSt = String(p.legal_status).trim();
+                var lowSt = rawSt.toLowerCase();
+                badge.textContent = lowSt === 'active'
+                    ? '有效授权 (Active)'
+                    : (lowSt === 'expired' ? '期满失效 (Expired)' : rawSt);
             }
             syncManualLegalStatusSelect(p.legal_status);
         }
@@ -1804,6 +1808,8 @@
                 const resultKey = round.result ? round.result : 'pending';
                 const resultText = t('oa.workflow.' + resultKey);
                 const roundTypeMap = {
+                    'first_exam': '一审审查意见',
+                    'second_exam': '二审审查意见',
                     'first_rejection': '一审驳回',
                     'second_rejection': '二审驳回',
                     'reexamination': '复审',

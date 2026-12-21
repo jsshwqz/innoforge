@@ -463,9 +463,11 @@ pub async fn api_ai_office_action_response_stream(
             // 实际上需要检查 refs_info 中已有的公开号
             let mut supplemented = refs_info.clone();
             let mut idx = 1;
-            for (pub_num, label) in &auto_pubs {
+            for extracted in &auto_pubs {
+                let pub_num = &extracted.pub_number;
+                let label = &extracted.context_label;
                 // 如果用户已手贴该公开号，跳过（手贴优先级更高）
-                if refs_info.contains(pub_num) {
+                if refs_info.contains(pub_num.as_str()) {
                     continue;
                 }
                 // 尝试从数据库获取

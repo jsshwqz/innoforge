@@ -815,12 +815,12 @@ const I18N_COMMON = {
     'idea.tabFindings': '🔑 关键发现',
     'idea.tabMemory': '🧠 记忆',
     'idea.tabChat': '💬 讨论',
-    'idea.tabReport': '📄 报告',
+    'idea.tabReport': '📄 报告与交付物',
     'idea.tabVersions': '📜 版本历史',
     'idea.headingEvidence': '🔗 证据链',
     'idea.headingFeatures': '🧩 特征卡片',
     'idea.headingFindings': '🔑 关键发现',
-    'idea.headingReport': '📄 报告',
+    'idea.headingReport': '📄 报告与交付物',
     'idea.reportFull': '完整版',
     'idea.reportTechnical': '技术版',
     'idea.reportPatent': '⚖️ 专利代理师版',
@@ -1703,12 +1703,12 @@ const I18N_COMMON = {
     'idea.tabFindings': '🔑 Findings',
     'idea.tabMemory': '🧠 Memory',
     'idea.tabChat': '💬 Discuss',
-    'idea.tabReport': '📄 Report',
+    'idea.tabReport': '📄 Reports & Deliverables',
     'idea.tabVersions': '📜 Versions',
     'idea.headingEvidence': '🔗 Evidence Chain',
     'idea.headingFeatures': '🧩 Feature Cards',
     'idea.headingFindings': '🔑 Key Findings',
-    'idea.headingReport': '📄 Report',
+    'idea.headingReport': '📄 Reports & Deliverables',
     'idea.reportFull': 'Full Report',
     'idea.reportTechnical': 'Technical',
     'idea.reportPatent': '⚖️ Patent Attorney',
@@ -1976,7 +1976,7 @@ function renderSidebar(extraHtml) {
         var s = document.getElementById('page-sidebar');
         if (s) {
           var v = document.createElement('div');
-          v.style.cssText = 'position:absolute;bottom:8px;left:0;right:0;text-align:center;color:#8b949e;font-size:12px;pointer-events:none;';
+          v.style.cssText = 'margin-top:auto;padding-top:8px;text-align:center;color:#8b949e;font-size:12px;pointer-events:none;flex-shrink:0;';
           v.textContent = 'v' + d.version;
           s.appendChild(v);
         }

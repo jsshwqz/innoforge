@@ -37,12 +37,19 @@ pub(super) const MECHANISM_ANALYSIS: &str = "\n\n\
              | D1 | …… | …… | …… | …… |\n\n\
              并给出结合动机结论：本领域技术人员（有/无）动机组合这些对比文件，理由是……";
 
+/// 从 OA 文本中抽取到的对比文件引用（具名字段防解构写反）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedRef {
+    pub pub_number: String,
+    pub context_label: String,
+}
+
 /// UA1: 从 OA 文本中抽取对比文件公开号。
 ///
 /// 按 §2.1 正则模式匹配 CN/US/EP/JP/KR/WO 公开号，
-/// 仅保留出现在引出语上下文 ±50 字符内的匹配（排除正文偶然出现的公开号）。
-/// 返回 (公开号, 引出语标签) 列表，按出现顺序编号 D1, D2, …
-pub fn extract_publication_numbers(oa_text: &str) -> Vec<(String, String)> {
+/// 仅保留出现在引出语上下文内的匹配（排除正文偶然出现的公开号）。
+/// 返回具名 `ExtractedRef` 列表（禁止退回 `(String, String)` 元组以防调用方解构写反）。
+pub fn extract_publication_numbers(oa_text: &str) -> Vec<ExtractedRef> {
     use std::collections::HashSet;
 
     // 公开号正则（按前缀分流）
@@ -55,16 +62,19 @@ pub fn extract_publication_numbers(oa_text: &str) -> Vec<(String, String)> {
         ("WO", r"WO\d{4}/\d{4,6}[A-Z]\d?"),
     ];
 
-    // 引出语模式
+    // 带编号引出语模式（允许 ±50/80 字符窗口）
     let context_patterns: &[&str] = &[
-        r"对比文件\s*[1-9]\s*[:：]",
-        r"引证文献\s*[1-9]\s*[:：]",
+        r"对比文件\s*[1-9]\s*[:：]?",
+        r"引证文献\s*[1-9]\s*[:：]?",
         r"D\s*[1-9]\s*[:：=]",
-        r"参考文献\s*[1-9]\s*[:：]",
-        r"Reference\s*[1-9]\s*[:：]",
+        r"参考文献\s*[1-9]\s*[:：]?",
+        r"Reference\s*[1-9]\s*[:：]?",
     ];
 
-    let mut results: Vec<(String, String)> = Vec::new();
+    // 无编号引出语模式（必须紧邻公开号之前，防止误抓正文无关公开号）
+    let tight_context_patterns: &[&str] = &[r"对比文件", r"引证文献", r"参考文献", r"Reference"];
+
+    let mut results: Vec<ExtractedRef> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
     // 构建所有公开号的统一正则
@@ -85,11 +95,20 @@ pub fn extract_publication_numbers(oa_text: &str) -> Vec<(String, String)> {
         Ok(re) => re,
         Err(_) => return results,
     };
+    let tight_context_pat = tight_context_patterns.join("|");
+    let tight_context_re = match regex::Regex::new(&tight_context_pat) {
+        Ok(re) => re,
+        Err(_) => return results,
+    };
 
     // 找到所有引出语位置
     let context_positions: Vec<(usize, &str)> = context_re
         .find_iter(oa_text)
         .map(|m| (m.start(), m.as_str()))
+        .collect();
+    let tight_positions: Vec<(usize, usize, &str)> = tight_context_re
+        .find_iter(oa_text)
+        .map(|m| (m.start(), m.end(), m.as_str()))
         .collect();
 
     // 找到所有公开号匹配
@@ -97,18 +116,17 @@ pub fn extract_publication_numbers(oa_text: &str) -> Vec<(String, String)> {
         let pub_num = m.as_str().to_string();
         let pub_start = m.start();
 
-        // 检查是否在某个引出语的 ±50 字符范围内
         let mut near_context = false;
         let mut context_label = String::new();
 
         for &(ctx_start, ctx_str) in &context_positions {
-            // 引出语在公开号前 50 字符内
+            // 引出语在公开号前 80 字符内
             if pub_start > ctx_start && pub_start - ctx_start <= 80 {
                 near_context = true;
                 context_label = ctx_str.to_string();
                 break;
             }
-            // 公开号紧邻引出语之后
+            // 公开号紧邻引出语之前 50 字符内
             if ctx_start > pub_start && ctx_start - pub_start <= 50 {
                 near_context = true;
                 context_label = ctx_str.to_string();
@@ -116,9 +134,28 @@ pub fn extract_publication_numbers(oa_text: &str) -> Vec<(String, String)> {
             }
         }
 
+        if !near_context {
+            for &(_, ctx_end, ctx_str) in &tight_positions {
+                if pub_start >= ctx_end && pub_start - ctx_end <= 12 {
+                    if let Some(between) = oa_text.get(ctx_end..pub_start) {
+                        if between.chars().all(|c| {
+                            c.is_whitespace() || matches!(c, ':' | '：' | '（' | '(' | '—' | '-')
+                        }) {
+                            near_context = true;
+                            context_label = ctx_str.to_string();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         if near_context && !seen.contains(&pub_num) {
             seen.insert(pub_num.clone());
-            results.push((pub_num, context_label));
+            results.push(ExtractedRef {
+                pub_number: pub_num,
+                context_label,
+            });
         }
     }
 
