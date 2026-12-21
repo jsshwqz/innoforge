@@ -6,13 +6,19 @@
 > 本文档追踪项目的所有重大功能开发进度、状态变更和技术债务处理。
 > This document tracks all major feature development progress, status changes, and technical debt handling.
 
-> **当前版本 / Current version**: v0.9.97（分支 `fix/v0.9.97-xss-clipper-workbench`，XSS / 国知局插件 / 检索工作台收口）
+> **当前版本 / Current version**: v0.9.98（分支 `fix/v0.9.98-survey-dedup-release`，开放调研纠偏 / 反假绿 CI / 发版解冻）
 > **单一优先级权威 / Single priority authority**: GitHub issue **#90**（本文件是历史事实与变更记录；**排队与优先级只以 #90 为准**，勿据此文件自行认领顺序）
 > **归档 / Archive**: R24（2026-10-20）以前的轮次计划、任务板、指挥官日志等已移至 `docs/plans/archive/`（44 份，**仅归档、不删除**）；本文件保留现状与近期轮次记录。
 
 ---
 
 ## 状态变更日志 (Status Change Log)
+
+### 2026-12-20 — **v0.9.98 开放调研意图纠偏、CI/评测反假绿与发版解冻（[#329](../issues/329) / [#330](../issues/330)）**
+
+- **状态 / Status**: 编码与回归测试完成，等待全量 CI、合并与推 tag `v0.9.98` 验证 GitHub Release；发布说明见 `CHANGELOG.md` 的 `## [v0.9.98] - 2026-12-20`。
+- **流水线纠偏**：`scoring`/`analysis`/`provenance` 全面阻断 `MarketLandscapeSurvey` 与 `InsufficientEvidence` 输出虚构高分或申请建议；`steps/search.rs` 与 `rank.rs` 废除 20/30 字标题前缀截断去重，修复空号坏链并补 `connect_timeout(10s)`。
+- **CI / 评测 / 发版**：`ci.yml` 与 `release.yml` 统一 `awk` 非空 Release Notes 校验并随包发布 `innoforge-mcp`；`ai-review.yml` 改带鉴权 API + 重试 + 安全解析；`eval_suite.py` 禁 0 命中满分、`no_case_data_in_repo.rs` `OnceLock` 加速并扩扫 `tools/`/`scripts/`/`static/`；修复 `mcp-server.rs` URL 编码与 `build_patent_feed.py`；瘦身 `docs/errors.md` 至 Top-15。
 
 ### 2026-12-20 — **v0.9.97 XSS 纵深收口、国知局插件与检索/工作台实盘修复（[#326](../issues/326) / [#327](../issues/327) / [#328](../issues/328)）**
 

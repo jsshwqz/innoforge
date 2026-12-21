@@ -53,16 +53,39 @@ jobs:
               event_data = json.load(f)
 
           pr_number = event_data["pull_request"]["number"]
-          diff_url = event_data["pull_request"]["diff_url"]
+          repo_full = os.environ.get("GITHUB_REPOSITORY", "")
 
           if not gemini_key:
               # fork PR 不携带 secret：明确跳过并留日志，不静默失败。
               print(f"PR #{pr_number}: GEMINI_API_KEY 未配置或未注入（fork PR 不携带 secret），本次跳过 AI 审查。")
               raise SystemExit(0)
 
-          resp = requests.get(diff_url, headers=headers, timeout=http_timeout)
-          resp.raise_for_status()
-          full_diff = resp.text
+          diff_headers = {
+              "Authorization": f"Bearer {github_token}",
+              "Accept": "application/vnd.github.v3.diff",
+          }
+          diff_api_url = f"https://api.github.com/repos/{repo_full}/pulls/{pr_number}"
+          full_diff = None
+          diff_err = ""
+          for attempt, wait in enumerate((0, 2, 5), start=1):
+              if wait:
+                  time.sleep(wait)
+              try:
+                  resp = requests.get(diff_api_url, headers=diff_headers, timeout=http_timeout)
+                  if resp.status_code == 200:
+                      full_diff = resp.text
+                      break
+                  diff_err = f"HTTP {resp.status_code}"
+                  if resp.status_code not in (429, 500, 502, 503, 504):
+                      break
+              except Exception as e:  # noqa: BLE001 — 上游瞬态故障优雅降级，不染红 CI
+                  diff_err = f"{type(e).__name__}: {e}"
+                  continue
+
+          if full_diff is None:
+              print(f"PR #{pr_number}: 拉取 diff 失败（{diff_err}），优雅降级跳过审查。")
+              raise SystemExit(0)
+
           total_len = len(full_diff)
           diff_text = full_diff[:diff_limit]
 
@@ -138,8 +161,20 @@ jobs:
               if r.status_code not in (429, 503):
                   break
 
+          ai_reply = ""
           if res is not None and res.status_code == 200:
-              ai_reply = res.json()["candidates"][0]["content"]["parts"][0]["text"]
+              try:
+                  data = res.json()
+                  cands = data.get("candidates") or []
+                  parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+                  text = parts[0].get("text") if parts and isinstance(parts[0], dict) else None
+                  if isinstance(text, str) and text.strip():
+                      ai_reply = text
+                  else:
+                      reason = cands[0].get("finishReason", "EMPTY") if cands else "NO_CANDIDATES"
+                      ai_reply = f"审查响应无可用文本（finishReason={reason}，model={used_model}），本次未产出具体意见。"
+              except Exception as e:  # noqa: BLE001 — 解析异常优雅降级
+                  ai_reply = f"审查响应解析异常（{type(e).__name__}: {e}，model={used_model}），本次未产出具体意见。"
           else:
               # 失败自诊断：把该 key 实际可用的模型名列出来，便于下一轮直接改 AI_REVIEW_MODEL。
               diag = ""

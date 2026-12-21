@@ -293,7 +293,7 @@ fn call_patent_detail(args: &Value) -> Result<String, String> {
         return Err("Missing 'id'".to_string());
     }
 
-    if let Ok(enrich) = http_get(&format!("/api/patent/enrich/{}", id)) {
+    if let Ok(enrich) = http_get(&format!("/api/patent/enrich/{}", urlencoding::encode(id))) {
         if let Some(p) = enrich.get("patent").filter(|v| v.is_object()) {
             return Ok(format_patent_detail(p));
         }
@@ -313,7 +313,10 @@ fn call_patent_detail(args: &Value) -> Result<String, String> {
             .or_else(|| patents.first());
         if let Some(summary) = best {
             if let Some(matched_id) = summary["id"].as_str().filter(|m| *m != id && !m.is_empty()) {
-                if let Ok(enrich) = http_get(&format!("/api/patent/enrich/{}", matched_id)) {
+                if let Ok(enrich) = http_get(&format!(
+                    "/api/patent/enrich/{}",
+                    urlencoding::encode(matched_id)
+                )) {
                     if let Some(full) = enrich.get("patent").filter(|v| v.is_object()) {
                         return Ok(format_patent_detail(full));
                     }

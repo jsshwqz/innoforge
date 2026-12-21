@@ -81,6 +81,10 @@ jobs:
         run: cargo test --test no_english_dialog_literals
       - name: No CDN scripts guard
         run: cargo test --test no_cdn_scripts
+      - name: XSS hardening guards
+        run: cargo test --test xss_hardening_guards
+      - name: Eval harness self-test
+        run: python3 tools/eval_suite.py --self-test
 
   # ── Lint (independent) ──
   lint:
@@ -260,11 +264,10 @@ jobs:
 
           echo "✅ No bare #NN references in CHANGELOG.md new lines."
 
-  # ── Release metadata guard (issue 270 — 防止 Cargo.toml 升版但 CHANGELOG 漏写导致发版工作流失败) ──
+  # ── Release metadata guard (issue 270 / 330 — push 与 PR 均校验 Cargo 版本与非空 Release Notes) ──
   release-metadata-guard:
     name: Release Metadata Guard
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -277,9 +280,19 @@ jobs:
             echo "❌ Invalid Cargo.toml version: $VERSION"
             exit 1
           fi
-          if ! grep -Fq "## [v${VERSION}]" CHANGELOG.md; then
+          awk -v tag="v${VERSION}" '
+            index($0, "## [" tag "]") == 1 { found=1; print; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > /tmp/release_notes_check.md
+          if ! [ -s /tmp/release_notes_check.md ]; then
             echo "❌ CHANGELOG.md is missing section heading: ## [v${VERSION}]"
             echo "   Please add '## [v${VERSION}] - YYYY-MM-DD' to CHANGELOG.md before merging."
             exit 1
           fi
-          echo "✅ Cargo.toml version v${VERSION} found in CHANGELOG.md"
+          BODY_LINES=$(tail -n +2 /tmp/release_notes_check.md | grep -c '[^[:space:]]' || true)
+          if [ "$BODY_LINES" -eq 0 ]; then
+            echo "❌ CHANGELOG.md section ## [v${VERSION}] has empty release notes body."
+            exit 1
+          fi
+          echo "✅ Cargo.toml version v${VERSION} found in CHANGELOG.md (${BODY_LINES} non-empty lines)"

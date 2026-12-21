@@ -241,13 +241,24 @@ fn check_text_with_terms(text: &str, shape_eligible: bool, terms: &[String]) -> 
         }
     }
 
-    // 2. 形状检查（src/ 生代码 + docs/ + tests/ + templates/，大小写不敏感）
+    // 2. 形状检查（src/ 生代码 + docs/ + tests/ + templates/ + tools/ + scripts/ + static/，大小写不敏感）
     if shape_eligible {
-        let re_app_num = Regex::new(r"(?:\d{12}\.\d|\d{13})").expect("invalid app num regex");
-        let re_pub_num_9 = Regex::new(r"(?i)CN\d{9}[A-Z]{1,2}").expect("invalid pub num 9 regex");
-        let re_pub_num_8 = Regex::new(r"(?i)CN\d{8}[A-Z]").expect("invalid pub num 8 regex");
-        let re_pub_num_us = Regex::new(r"(?i)US\d{7,9}[A-Z]?").expect("invalid pub num US regex");
-        let re_pub_num_wo = Regex::new(r"(?i)WO\d{4}/\d{6}").expect("invalid pub num WO regex");
+        use std::sync::OnceLock;
+        static RE_APP: OnceLock<Regex> = OnceLock::new();
+        static RE_PUB9: OnceLock<Regex> = OnceLock::new();
+        static RE_PUB8: OnceLock<Regex> = OnceLock::new();
+        static RE_US: OnceLock<Regex> = OnceLock::new();
+        static RE_WO: OnceLock<Regex> = OnceLock::new();
+        let re_app_num = RE_APP
+            .get_or_init(|| Regex::new(r"(?:\d{12}\.\d|\d{13})").expect("invalid app num regex"));
+        let re_pub_num_9 = RE_PUB9
+            .get_or_init(|| Regex::new(r"(?i)CN\d{9}[A-Z]{1,2}").expect("invalid pub num 9 regex"));
+        let re_pub_num_8 = RE_PUB8
+            .get_or_init(|| Regex::new(r"(?i)CN\d{8}[A-Z]").expect("invalid pub num 8 regex"));
+        let re_pub_num_us = RE_US
+            .get_or_init(|| Regex::new(r"(?i)US\d{7,9}[A-Z]?").expect("invalid pub num US regex"));
+        let re_pub_num_wo = RE_WO
+            .get_or_init(|| Regex::new(r"(?i)WO\d{4}/\d{6}").expect("invalid pub num WO regex"));
 
         // 申请号形状：跳过 allowlist 内的合成号与哈希片段
         for m in re_app_num.find_iter(text) {
@@ -385,7 +396,10 @@ fn no_case_data_in_git_tracked_files() {
         let shape_eligible = is_rust
             || file.starts_with("docs/")
             || file.starts_with("tests/")
-            || file.starts_with("templates/");
+            || file.starts_with("templates/")
+            || file.starts_with("tools/")
+            || file.starts_with("scripts/")
+            || file.starts_with("static/");
         let prod = production_part(&content, is_rust);
         let mut content_hits = check_text_with_terms(prod, shape_eligible, &terms);
         if is_rust && prod.len() != content.len() {

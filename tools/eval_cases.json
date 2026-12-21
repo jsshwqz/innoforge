@@ -75,7 +75,7 @@
         "page": 1,
         "page_size": 10
       },
-      "min_hits": 0,
+      "min_hits": 1,
       "max_latency_ms": 1000,
       "expected_terms": ["电池", "battery", "电"],
       "expected_ipc_prefixes": [],

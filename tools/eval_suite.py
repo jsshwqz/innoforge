@@ -10,9 +10,9 @@ InnoForge 轻量质量回归评测脚手架（Eval Harness）
 
 用法示例：
   python3 tools/eval_suite.py --self-test
-  python3 tools/eval_suite.py --base-url http://127.0.0.1:3001 --mode fast
-  python3 tools/eval_suite.py --base-url http://127.0.0.1:3001 --mode fast --save-baseline /mnt/d/TEMP/eval-base.json
-  python3 tools/eval_suite.py --base-url http://127.0.0.1:3001 --mode fast --compare /mnt/d/TEMP/eval-base.json
+  python3 tools/eval_suite.py --base-url http://127.0.0.1:3000 --mode fast
+  python3 tools/eval_suite.py --base-url http://127.0.0.1:3000 --mode fast --save-baseline /mnt/d/TEMP/eval-base.json
+  python3 tools/eval_suite.py --base-url http://127.0.0.1:3000 --mode fast --compare /mnt/d/TEMP/eval-base.json
 """
 
 from __future__ import annotations
@@ -106,16 +106,17 @@ def grade_search_case(
         if not expected_terms or any(term in blob for term in expected_terms):
             relevant_hits += 1
 
-    relevance_rate = (relevant_hits / min(hits, 10)) if hits > 0 else (1.0 if min_hits == 0 else 0.0)
+    relevance_rate = (relevant_hits / min(hits, 10)) if hits > 0 else 0.0
 
     # 子项打分（满分 100）：命中数(35) + 领域相关度(35) + 延迟预算(15) + 附带质量(CRAAP/IPC/无HTML实体)(15)
     score = 0.0
     notes: List[str] = []
 
-    if hits >= min_hits:
+    effective_min_hits = max(1, min_hits)
+    if hits >= effective_min_hits:
         score += 35.0
     else:
-        notes.append(f"命中不足: {hits} < {min_hits}")
+        notes.append(f"命中不足: {hits} < {effective_min_hits}")
 
     score += round(35.0 * relevance_rate, 1)
     if hits > 0 and relevance_rate < 0.5:
@@ -147,7 +148,7 @@ def grade_search_case(
 
     score += max(0.0, quality_pts)
     score = round(min(100.0, score), 1)
-    passed = (hits >= min_hits) and (entity_leaks == 0) and (score >= 70.0)
+    passed = (hits >= effective_min_hits) and (entity_leaks == 0) and (score >= 70.0)
 
     return {
         "id": case["id"],
@@ -387,10 +388,19 @@ def run_self_test() -> int:
     ai_hallucinated = grade_ai_compare_case(
         ai_case,
         200,
-        {"content": "双面与单面方案的热阻差异显著，参考对比文件 CN119999999A 所记载结构..." + "补充说明" * 60},
+        {"content": "双面与单面方案的热阻差异显著，参考对比文件 CN990001011A 所记载结构..." + "补充说明" * 60},
         3000,
     )
-    assert not ai_hallucinated["passed"] and "CN119999999A" in ai_hallucinated["fabricated_patents"]
+    assert not ai_hallucinated["passed"] and "CN990001011A" in ai_hallucinated["fabricated_patents"]
+
+    # 3b. 反假绿：即使配置 min_hits=0，0 命中也绝不允许得满分或 PASS
+    g_zero = grade_search_case(
+        {"id": "zero", "name": "zero smoke", "min_hits": 0, "max_latency_ms": 5000},
+        200,
+        {"patents": []},
+        10,
+    )
+    assert not g_zero["passed"] and g_zero["relevance_rate"] == 0.0, f"0 hits must fail: {g_zero}"
 
     # 4. 基线退步检测
     ok, _ = compare_with_baseline(
@@ -426,7 +436,7 @@ def run_self_test() -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="InnoForge 轻量质量回归评测脚手架（Eval Harness）")
-    ap.add_argument("--base-url", default="http://127.0.0.1:3001", help="InnoForge 服务地址")
+    ap.add_argument("--base-url", default="http://127.0.0.1:3000", help="InnoForge 服务地址")
     ap.add_argument(
         "--token",
         default=os.environ.get("INNOFORGE_ACCESS_TOKEN", ""),
