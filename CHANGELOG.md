@@ -4,6 +4,21 @@
 All notable changes are documented here. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ---
+## [v0.9.101] - 2026-12-21
+
+### 检索 2.0（二）：学术文献独立规范主键、Crossref/arXiv/PubMed 摘要与 OA 全文入库闭环 / Retrieval 2.0 Part 2: Academic Canonical Keys, Crossref/arXiv/PubMed Abstracts & OA Chunking
+
+- **多体裁规范主键与跨格式去重**：`src/types/patent.rs`（并经 `src/patent.rs` 导出）新增 `is_academic_identifier` 与 `canonical_sql_lookup_keys`，`canonical_patent_key` 优先识别 `DOI:`、`PMID:`、`ARXIV:`（剥离 `.pdf` 与版本号 `vN`）、`S2:`、`OPENALEX:`、`LOCAL-PAPER-`；`src/db/patent.rs`（`insert_patent`、`find_patent_by_number`）与 `src/db/rag.rs`（`batch_import_patents_chunked`）复用表达式索引 `idx_patents_norm_pn` 兼容裸 DOI/前缀/URL 变体，连续入库同一 DOI 恒为 `COUNT(*) == 1`。
+- **补齐学术源、真实摘要与原生翻页**：
+  - `src/search/providers/pubmed.rs` 增补 `efetch.fcgi` XML 真实分段摘要解析（含实体解码与失败优雅降级保留 `esummary` 元数据）；
+  - 新增免费无 Key `CrossrefProvider`（`src/search/providers/crossref.rs`，JATS 摘要剥离、卷期页码/出版商/DOI/PDF 直链）与 `ArxivProvider`（`src/search/providers/arxiv.rs`，Atom XML 解析、规范 `ARXIV:` 主键、直链 PDF），同步接入 `SourceKind`、冷却熔断表、`online_chain_providers`、`/api/search/omni`（双轨及 `scope=academic`）、`/api/search/source`、`/idea` Step 2 及 `templates/search.html`；
+  - 为 `OpenAlex`、`SemanticScholar`、`PubMed`、`Crossref`、`arXiv` 全部解锁 `page > 1` 原生分页，并在 `OpenAlex` 与 `SemanticScholar` 提取 OA PDF 链接填入 `pdf_url`。
+- **学术 OA 全文分流与双栖论文分块入库**：
+  - `src/search/enrichment.rs` 新增 `is_academic_record` 与 `academic_enrichment_candidates`——学术文献在 `enrich_patent_free` 中优先分流至 Europe PMC（含 `fullTextXML`）/ OpenAlex / Semantic Scholar / arXiv，严禁请求 Google Patents，同时补全 Google Patents 客户端 `connect_timeout(5s)`；
+  - `src/rag/chunker.rs` 新增纯字符流 `chunk_academic_paper`（识别中英文 `Abstract / Introduction / RelatedWork / Methods / Experiments / Discussion / Conclusion / References` 打 `Paper:*` 标签），`src/rag/mod.rs` 新增 `build_chunks_for_record` 统一双栖切片入口；
+  - `src/routes/upload.rs` `POST /api/upload/ingest-local` 提取作者与年份，并在 `spawn_blocking` 中立即写入 `patent_chunks` + `chunks_fts`（返回 `chunk_count`/`author`/`year`），上传论文立即可检索。
+
+---
 ## [v0.9.100] - 2026-12-21
 
 ### 检索 2.0（一）+ 诚实可信与真实交付闭环（自 `v0.9.98` 以来首个正式功能大包） / Retrieval 2.0 Part 1 + Trustworthy Delivery & Native Track Changes

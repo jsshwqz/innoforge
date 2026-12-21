@@ -6,13 +6,18 @@
 > 本文档追踪项目的所有重大功能开发进度、状态变更和技术债务处理。
 > This document tracks all major feature development progress, status changes, and technical debt handling.
 
-> **当前版本 / Current version**: v0.9.100（分支 `feat/v0.9.100-plan-a-trust-and-delivery`，检索 2.0（一）+ 诚实可信/CSV 实验回填/原生 Word 修订三件套大包）
+> **当前版本 / Current version**: v0.9.101（分支 `feat/v0.9.101-retrieval-2-academic-native`，检索 2.0（二）：学术独立规范主键、Crossref/arXiv/PubMed 摘要与 OA 全文入库闭环）
 > **单一优先级权威 / Single priority authority**: GitHub issue **#90**（本文件是历史事实与变更记录；**排队与优先级只以 #90 为准**，勿据此文件自行认领顺序）
 > **归档 / Archive**: R24（2026-10-20）以前的轮次计划、任务板、指挥官日志等已移至 `docs/plans/archive/`（44 份，**仅归档、不删除**）；本文件保留现状与近期轮次记录。
 
 ---
 
 ## 状态变更日志 (Status Change Log)
+
+### 2026-12-21 — **v0.9.101 检索 2.0（二）：学术文献独立规范主键、Crossref/arXiv/PubMed 摘要与 OA 全文入库闭环（正式功能升级发版）**
+
+- **状态 / Status**: 编码与回归测试完成，待全量检查、隔离环境实测、PR 合并与发布 `v0.9.101` Release；发布说明见 `CHANGELOG.md` 的 `## [v0.9.101] - 2026-12-21`。
+- **核心落地**：`DOI:`/`PMID:`/`ARXIV:`/`S2:`/`OPENALEX:`/`LOCAL-PAPER-` 多体裁规范主键与跨格式 SQL 索引去重；`PubMed` `efetch.fcgi` XML 真实分段摘要 + `CrossrefProvider` + `ArxivProvider` + 5 大学术源原生翻页与 OA PDF 抽取；`enrichment.rs` 学术分流 Europe PMC/OpenAlex/S2/arXiv（零 Google Patents 请求）；`chunk_academic_paper` 中英文章节 `Paper:*` 切分与 `POST /api/upload/ingest-local` 即时写 `patent_chunks`+`chunks_fts` + 作者/年份提取。
 
 ### 2026-12-21 — **`v0.9.100` 五路人工实测 P0/P1 缺陷收口（不升版本号、不发包修复 PR）**
 

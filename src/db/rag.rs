@@ -427,127 +427,141 @@ impl Database {
                          ORDER BY LENGTH(COALESCE(claims, '')) + LENGTH(COALESCE(description, '')) + LENGTH(COALESCE(images, '')) DESC
                          LIMIT 20",
                     )?;
-                let canonical_upper = format!("{canonical}\u{10FFFF}");
-                let mut rows = stmt.query(rusqlite::params![canonical, canonical_upper])?;
-                while let Some(row) = rows.next()? {
-                    let existing_id: String = row.get(0)?;
-                    let existing_number: String = row.get(1)?;
-                    if crate::patent::canonical_patent_key(&existing_number) == canonical {
-                        final_id = existing_id;
-                        if final_patent_number.trim().is_empty() {
-                            final_patent_number = existing_number;
-                        }
-                        let existing_title: String = row.get(2).unwrap_or_default();
-                        let existing_abstract: String = row.get(3).unwrap_or_default();
-                        let existing_desc: String = row.get(4).unwrap_or_default();
-                        let existing_claims: String = row.get(5).unwrap_or_default();
-                        let existing_applicant: String = row.get(6).unwrap_or_default();
-                        let existing_inventor: String = row.get(7).unwrap_or_default();
-                        let existing_filing_date: String = row.get(8).unwrap_or_default();
-                        let existing_pub_date: String = row.get(9).unwrap_or_default();
-                        let existing_grant_date: Option<String> = row.get(10).ok().flatten();
-                        let existing_ipc: String = row.get(11).unwrap_or_default();
-                        let existing_cpc: String = row.get(12).unwrap_or_default();
-                        let existing_priority_date: String = row.get(13).unwrap_or_default();
-                        let existing_country: String = row.get(14).unwrap_or_default();
-                        let existing_kind_code: String = row.get(15).unwrap_or_default();
-                        let existing_family_id: Option<String> = row.get(16).ok().flatten();
-                        let existing_legal_status: String = row.get(17).unwrap_or_default();
-                        let existing_citations: String = row.get(18).unwrap_or_default();
-                        let existing_cited_by: String = row.get(19).unwrap_or_default();
-                        let existing_source: String = row.get(20).unwrap_or_default();
-                        let existing_raw_json: String = row.get(21).unwrap_or_default();
-                        let existing_images: String = row.get(22).unwrap_or_default();
-                        let existing_pdf_url: String = row.get(23).unwrap_or_default();
-
-                        let existing_has_cjk = existing_title
-                            .chars()
-                            .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch));
-                        let new_has_cjk = final_title
-                            .chars()
-                            .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch));
-                        if (existing_has_cjk && !new_has_cjk)
-                            || (final_title.trim().is_empty() && !existing_title.trim().is_empty())
-                        {
-                            final_title = existing_title;
-                        }
-                        if existing_claims.len() > final_claims.len() {
-                            final_claims = existing_claims;
-                        }
-                        if existing_desc.len() > final_description.len() {
-                            final_description = existing_desc;
-                        }
-                        let existing_abs_has_cjk = existing_abstract
-                            .chars()
-                            .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch));
-                        let new_abs_has_cjk = final_abstract
-                            .chars()
-                            .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch));
-                        if (existing_abs_has_cjk
-                            && !new_abs_has_cjk
-                            && !existing_abstract.is_empty())
-                            || (final_abstract.trim().is_empty()
-                                && !existing_abstract.trim().is_empty())
-                            || existing_abstract.len() > final_abstract.len()
-                        {
-                            final_abstract = existing_abstract;
-                        }
-                        final_applicant =
-                            super::patent::pick_richer_str(&existing_applicant, &final_applicant);
-                        final_inventor =
-                            super::patent::pick_richer_str(&existing_inventor, &final_inventor);
-                        final_filing_date = super::patent::pick_richer_str(
-                            &existing_filing_date,
-                            &final_filing_date,
-                        );
-                        final_pub_date =
-                            super::patent::pick_richer_str(&existing_pub_date, &final_pub_date);
-                        if final_grant_date
-                            .as_deref()
-                            .is_none_or(|s| s.trim().is_empty())
-                        {
-                            final_grant_date = existing_grant_date;
-                        }
-                        final_ipc =
-                            super::patent::pick_richer_json_array(&existing_ipc, &final_ipc);
-                        final_cpc =
-                            super::patent::pick_richer_json_array(&existing_cpc, &final_cpc);
-                        final_priority_date = super::patent::pick_richer_str(
-                            &existing_priority_date,
-                            &final_priority_date,
-                        );
-                        final_country =
-                            super::patent::pick_richer_str(&existing_country, &final_country);
-                        final_kind_code =
-                            super::patent::pick_richer_str(&existing_kind_code, &final_kind_code);
-                        if final_family_id.is_none() {
-                            final_family_id = existing_family_id;
-                        }
-                        if final_legal_status.trim().is_empty() {
-                            final_legal_status = existing_legal_status;
-                        }
-                        final_citations = super::patent::pick_richer_json_array(
-                            &existing_citations,
-                            &final_citations,
-                        );
-                        final_cited_by = super::patent::pick_richer_json_array(
-                            &existing_cited_by,
-                            &final_cited_by,
-                        );
-                        // 若库内已有非轻量富化来源，保留原来源，绝不被 lightweight 标签降级
-                        if !existing_source.trim().is_empty()
-                            && (!existing_source.ends_with("_lightweight")
-                                || final_source.trim().is_empty())
-                        {
-                            final_source = existing_source;
-                        }
-                        final_raw_json =
-                            super::patent::pick_richer_str(&existing_raw_json, &final_raw_json);
-                        final_images =
-                            super::patent::pick_richer_json_array(&existing_images, &final_images);
-                        final_pdf_url =
-                            super::patent::pick_richer_str(&existing_pdf_url, &final_pdf_url);
+                let mut matched_existing = false;
+                for lookup in crate::types::patent::canonical_sql_lookup_keys(&canonical) {
+                    if matched_existing {
                         break;
+                    }
+                    let lookup_upper = format!("{lookup}\u{10FFFF}");
+                    let mut rows = stmt.query(rusqlite::params![lookup, lookup_upper])?;
+                    while let Some(row) = rows.next()? {
+                        let existing_id: String = row.get(0)?;
+                        let existing_number: String = row.get(1)?;
+                        if crate::patent::canonical_patent_key(&existing_number) == canonical {
+                            matched_existing = true;
+                            final_id = existing_id;
+                            if final_patent_number.trim().is_empty() {
+                                final_patent_number = existing_number;
+                            }
+                            let existing_title: String = row.get(2).unwrap_or_default();
+                            let existing_abstract: String = row.get(3).unwrap_or_default();
+                            let existing_desc: String = row.get(4).unwrap_or_default();
+                            let existing_claims: String = row.get(5).unwrap_or_default();
+                            let existing_applicant: String = row.get(6).unwrap_or_default();
+                            let existing_inventor: String = row.get(7).unwrap_or_default();
+                            let existing_filing_date: String = row.get(8).unwrap_or_default();
+                            let existing_pub_date: String = row.get(9).unwrap_or_default();
+                            let existing_grant_date: Option<String> = row.get(10).ok().flatten();
+                            let existing_ipc: String = row.get(11).unwrap_or_default();
+                            let existing_cpc: String = row.get(12).unwrap_or_default();
+                            let existing_priority_date: String = row.get(13).unwrap_or_default();
+                            let existing_country: String = row.get(14).unwrap_or_default();
+                            let existing_kind_code: String = row.get(15).unwrap_or_default();
+                            let existing_family_id: Option<String> = row.get(16).ok().flatten();
+                            let existing_legal_status: String = row.get(17).unwrap_or_default();
+                            let existing_citations: String = row.get(18).unwrap_or_default();
+                            let existing_cited_by: String = row.get(19).unwrap_or_default();
+                            let existing_source: String = row.get(20).unwrap_or_default();
+                            let existing_raw_json: String = row.get(21).unwrap_or_default();
+                            let existing_images: String = row.get(22).unwrap_or_default();
+                            let existing_pdf_url: String = row.get(23).unwrap_or_default();
+
+                            let existing_has_cjk = existing_title
+                                .chars()
+                                .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch));
+                            let new_has_cjk = final_title
+                                .chars()
+                                .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch));
+                            if (existing_has_cjk && !new_has_cjk)
+                                || (final_title.trim().is_empty()
+                                    && !existing_title.trim().is_empty())
+                            {
+                                final_title = existing_title;
+                            }
+                            if existing_claims.len() > final_claims.len() {
+                                final_claims = existing_claims;
+                            }
+                            if existing_desc.len() > final_description.len() {
+                                final_description = existing_desc;
+                            }
+                            let existing_abs_has_cjk = existing_abstract
+                                .chars()
+                                .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch));
+                            let new_abs_has_cjk = final_abstract
+                                .chars()
+                                .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch));
+                            if (existing_abs_has_cjk
+                                && !new_abs_has_cjk
+                                && !existing_abstract.is_empty())
+                                || (final_abstract.trim().is_empty()
+                                    && !existing_abstract.trim().is_empty())
+                                || existing_abstract.len() > final_abstract.len()
+                            {
+                                final_abstract = existing_abstract;
+                            }
+                            final_applicant = super::patent::pick_richer_str(
+                                &existing_applicant,
+                                &final_applicant,
+                            );
+                            final_inventor =
+                                super::patent::pick_richer_str(&existing_inventor, &final_inventor);
+                            final_filing_date = super::patent::pick_richer_str(
+                                &existing_filing_date,
+                                &final_filing_date,
+                            );
+                            final_pub_date =
+                                super::patent::pick_richer_str(&existing_pub_date, &final_pub_date);
+                            if final_grant_date
+                                .as_deref()
+                                .is_none_or(|s| s.trim().is_empty())
+                            {
+                                final_grant_date = existing_grant_date;
+                            }
+                            final_ipc =
+                                super::patent::pick_richer_json_array(&existing_ipc, &final_ipc);
+                            final_cpc =
+                                super::patent::pick_richer_json_array(&existing_cpc, &final_cpc);
+                            final_priority_date = super::patent::pick_richer_str(
+                                &existing_priority_date,
+                                &final_priority_date,
+                            );
+                            final_country =
+                                super::patent::pick_richer_str(&existing_country, &final_country);
+                            final_kind_code = super::patent::pick_richer_str(
+                                &existing_kind_code,
+                                &final_kind_code,
+                            );
+                            if final_family_id.is_none() {
+                                final_family_id = existing_family_id;
+                            }
+                            if final_legal_status.trim().is_empty() {
+                                final_legal_status = existing_legal_status;
+                            }
+                            final_citations = super::patent::pick_richer_json_array(
+                                &existing_citations,
+                                &final_citations,
+                            );
+                            final_cited_by = super::patent::pick_richer_json_array(
+                                &existing_cited_by,
+                                &final_cited_by,
+                            );
+                            // 若库内已有非轻量富化来源，保留原来源，绝不被 lightweight 标签降级
+                            if !existing_source.trim().is_empty()
+                                && (!existing_source.ends_with("_lightweight")
+                                    || final_source.trim().is_empty())
+                            {
+                                final_source = existing_source;
+                            }
+                            final_raw_json =
+                                super::patent::pick_richer_str(&existing_raw_json, &final_raw_json);
+                            final_images = super::patent::pick_richer_json_array(
+                                &existing_images,
+                                &final_images,
+                            );
+                            final_pdf_url =
+                                super::patent::pick_richer_str(&existing_pdf_url, &final_pdf_url);
+                            break;
+                        }
                     }
                 }
             }
@@ -612,13 +626,19 @@ impl Database {
             }
 
             if !lightweight {
-                let chunks = crate::rag::build_chunks_from_patent(
-                    &final_id,
-                    &final_title,
-                    &final_abstract,
-                    &final_claims,
-                    &final_description,
-                );
+                let record_for_chunk = crate::patent::Patent {
+                    id: final_id.clone(),
+                    patent_number: final_patent_number.clone(),
+                    title: final_title.clone(),
+                    abstract_text: final_abstract.clone(),
+                    description: final_description.clone(),
+                    claims: final_claims.clone(),
+                    country: final_country.clone(),
+                    kind_code: final_kind_code.clone(),
+                    source: final_source.clone(),
+                    ..Default::default()
+                };
+                let chunks = crate::rag::build_chunks_for_record(&record_for_chunk);
                 chunks_written += Self::write_chunks_in_tx(&tx, &final_id, &chunks, model_name)?;
 
                 // 同步写入 v2 语义向量，确保非轻量批量导入后的专利立即可被「语义向量」模式检索

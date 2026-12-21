@@ -828,27 +828,51 @@ pub async fn api_upload_ingest_local(
     }
 
     let (patent, doc_kind, keywords) = build_local_patent_record(filename, content);
-    match s.db.insert_patent(&patent) {
-        Ok(id) => {
-            crate::db::vector::try_compute_and_save_embedding(
-                &s.db,
-                &id,
-                &format!("{} {}", patent.title, patent.abstract_text),
-            );
-            Json(json!({
-                "status": "ok",
-                "id": id,
-                "patent_number": patent.patent_number,
-                "title": patent.title,
-                "doc_kind": doc_kind,
-                "source": patent.source,
-                "keywords": keywords,
-                "detail_url": format!("/patent/{}", id),
-            }))
-        }
-        Err(e) => Json(json!({
+    let db = s.db.clone();
+    let patent_for_db = patent.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<(String, usize), String> {
+        let id = db
+            .insert_patent(&patent_for_db)
+            .map_err(|e| e.to_string())?;
+        crate::db::vector::try_compute_and_save_embedding(
+            &db,
+            &id,
+            &format!("{} {}", patent_for_db.title, patent_for_db.abstract_text),
+        );
+        let mut to_chunk = patent_for_db;
+        to_chunk.id = id.clone();
+        let chunks = crate::rag::build_chunks_for_record(&to_chunk);
+        let chunk_count = if chunks.is_empty() {
+            0
+        } else {
+            db.save_patent_chunks(&id, &chunks, "char-tfidf-v2")
+                .map_err(|e| e.to_string())?
+        };
+        Ok((id, chunk_count))
+    })
+    .await;
+
+    match res {
+        Ok(Ok((id, chunk_count))) => Json(json!({
+            "status": "ok",
+            "id": id,
+            "patent_number": patent.patent_number,
+            "title": patent.title,
+            "author": patent.inventor,
+            "year": patent.filing_date,
+            "chunk_count": chunk_count,
+            "doc_kind": doc_kind,
+            "source": patent.source,
+            "keywords": keywords,
+            "detail_url": format!("/patent/{}", id),
+        })),
+        Ok(Err(e)) => Json(json!({
             "status": "error",
             "error": format!("收入本地文献库失败: {}", e)
+        })),
+        Err(e) => Json(json!({
+            "status": "error",
+            "error": format!("入库任务异常中断: {}", e)
         })),
     }
 }
@@ -1047,6 +1071,79 @@ pub(crate) fn build_local_patent_record(
     }
     keywords.truncate(6);
 
+    let inventor = sample
+        .lines()
+        .find_map(|l| {
+            let t = l.trim();
+            for prefix in [
+                "作者：",
+                "作者:",
+                "Authors:",
+                "Author:",
+                "AUTHORS:",
+                "发明人：",
+                "发明人:",
+            ] {
+                if let Some(rest) = t.strip_prefix(prefix) {
+                    let v = rest.trim();
+                    if !v.is_empty() {
+                        return Some(v.chars().take(160).collect::<String>());
+                    }
+                }
+            }
+            None
+        })
+        .unwrap_or_default();
+
+    let (filing_date, publication_date) = {
+        let labeled_re = regex::Regex::new(
+            r"\b(19[7-9]\d|20[0-3]\d)(?:[-/.](0?[1-9]|1[0-2])(?:[-/.](0?[1-9]|[12]\d|3[01]))?)?\b",
+        )
+        .ok();
+        let labeled_year = labeled_re.as_ref().and_then(|re| {
+            sample.lines().take(25).find_map(|l| {
+                let t = l.trim();
+                for prefix in [
+                    "发表年份：",
+                    "出版年份：",
+                    "年份：",
+                    "发表日期：",
+                    "Year:",
+                    "YEAR:",
+                    "Published:",
+                    "Date:",
+                ] {
+                    if let Some(rest) = t.strip_prefix(prefix) {
+                        if let Some(m) = re.find(rest.trim()) {
+                            let full = m.as_str().replace(['/', '.'], "-");
+                            let y: String = full.chars().take(4).collect();
+                            return Some((y, full));
+                        }
+                    }
+                }
+                None
+            })
+        });
+        labeled_year
+            .or_else(|| {
+                if doc_kind == "期刊/学术论文" {
+                    let head: String = sample.lines().take(12).collect::<Vec<_>>().join(" ");
+                    regex::Regex::new(r"\b(19[8-9]\d|20[0-3]\d)\b")
+                        .ok()
+                        .and_then(|re| re.find(&head))
+                        .map(|m| (m.as_str().to_string(), m.as_str().to_string()))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| {
+                (
+                    chrono::Utc::now().format("%Y-%m-%d").to_string(),
+                    String::new(),
+                )
+            })
+    };
+
     let patent = crate::patent::Patent {
         id: uuid::Uuid::new_v4().to_string(),
         patent_number,
@@ -1055,15 +1152,19 @@ pub(crate) fn build_local_patent_record(
         description,
         claims,
         applicant,
-        inventor: String::new(),
-        filing_date: chrono::Utc::now().format("%Y-%m-%d").to_string(),
-        publication_date: String::new(),
+        inventor,
+        filing_date,
+        publication_date,
         grant_date: None,
         ipc_codes,
         cpc_codes: String::new(),
         priority_date: String::new(),
         country,
-        kind_code: String::new(),
+        kind_code: if doc_kind == "期刊/学术论文" {
+            "ARTICLE".to_string()
+        } else {
+            String::new()
+        },
         family_id: None,
         legal_status: match doc_kind {
             "期刊/学术论文" => "学术文献（本地上传）".to_string(),
@@ -4303,6 +4404,65 @@ mod umi_ocr_config_tests {
         assert!(
             resolve_vision_client(&state).is_err(),
             "主模型为 DeepSeek 且零视觉备选时应返回明确提示"
+        );
+    }
+
+    #[tokio::test]
+    async fn ingest_local_chunks_academic_paper_and_extracts_author_year() {
+        let state = crate::common::init_app_state(":memory:").expect("init in-memory state");
+        let paper = "\
+Title: Piezoelectric Microvalve Cooling Array for High-Density Inverters
+Authors: Wei Zhang, Lin Chen
+Year: 2024
+DOI: 10.1234/innoforge.synth.002
+
+Abstract
+This study evaluates a piezoelectric microvalve cooling array.
+
+1. Introduction
+Power density growth demands active thermal routing.
+
+2. Materials and Methods
+Silicon microvalves were actuated at 120 Hz using closed-loop thermistors.
+
+3. Conclusion
+Junction thermal resistance decreased by 22 percent across steady-state loads.";
+
+        let Json(resp) = api_upload_ingest_local(
+            State(state.clone()),
+            Json(serde_json::json!({
+                "filename": "microvalve_paper_2024.txt",
+                "content": paper,
+            })),
+        )
+        .await;
+
+        assert_eq!(resp["status"], "ok", "{resp}");
+        assert_eq!(resp["author"], "Wei Zhang, Lin Chen");
+        assert_eq!(resp["year"], "2024");
+        assert!(
+            resp["chunk_count"].as_u64().unwrap_or(0) >= 3,
+            "学术论文入库必须立即写入 patent_chunks + chunks_fts: {resp}"
+        );
+        let id = resp["id"].as_str().expect("id string");
+        let hits = state
+            .db
+            .search_chunks_lexical(id, "closed-loop thermistors", 5)
+            .expect("chunks_fts query");
+        assert!(
+            !hits.is_empty(),
+            "上传论文正文必须立即可在 chunks_fts 中检索命中"
+        );
+        let section_hits = state
+            .db
+            .search_embodiment_chunks_lexical("closed-loop thermistors", 5)
+            .expect("embodiment chunks_fts query");
+        let has_paper_tag = section_hits
+            .iter()
+            .any(|h| h.section_tag.starts_with("Paper:"));
+        assert!(
+            has_paper_tag,
+            "学术论文切片必须打上 Paper:* 标签: {section_hits:?}"
         );
     }
 }

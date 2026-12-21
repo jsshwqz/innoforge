@@ -51,15 +51,15 @@
 | 19 | GET | `/api/chat/:session_key` | `session_key` | — | `ChatPagination` | JSON（§19） | `routes::api_chat_get_messages` | `src/routes/chat.rs:21` |
 | 20 | POST | `/api/chat/:session_key/save` | `session_key` | 任意 JSON（§20） | — | JSON（§20） | `routes::api_chat_save_message` | `src/routes/chat.rs:53` |
 | 21 | POST | `/api/chat/:session_key/delete` | `session_key` | — | — | JSON（§21） | `routes::api_chat_delete_messages` | `src/routes/chat.rs:90` |
-| 22 | POST | `/api/search` | — | `SearchRequest` | — | JSON SearchResult | `routes::api_search` | `src/routes/search.rs:423` |
-| 23 | POST | `/api/search/stats` | — | `SearchRequest` | — | JSON（§23） | `routes::api_search_stats` | `src/routes/search.rs:3271` |
-| 24 | POST | `/api/search/export` | — | `SearchRequest` | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_csv` | `src/routes/search.rs:3344` |
-| 25 | POST | `/api/search/export/xlsx` | — | `SearchRequest` | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_xlsx` | `src/routes/search.rs:3409` |
-| 26 | POST | `/api/search/online` | — | `SearchRequest` | — | JSON（§26） | `routes::api_search_online` | `src/routes/search.rs:732` |
-| 27 | POST | `/api/search/source` | — | 任意 JSON（§27） | — | JSON（§27） | `routes::api_search_single_source` | `src/routes/search.rs:2138` |
-| 28 | POST | `/api/search/omni` | — | 任意 JSON（§28） | — | JSON（§28） | `routes::api_search_omni` | `src/routes/search.rs:2652` |
-| 29 | POST | `/api/search/vector` | — | 任意 JSON（§29） | — | JSON（§29） | `routes::api_search_vector` | `src/routes/search.rs:1655` |
-| 30 | POST | `/api/search/expand-citations` | — | 任意 JSON（§30） | — | JSON（§30） | `routes::api_search_expand_citations` | `src/routes/search.rs:3996` |
+| 22 | POST | `/api/search` | — | `SearchRequest` | — | JSON SearchResult | `routes::api_search` | `src/routes/search.rs:427` |
+| 23 | POST | `/api/search/stats` | — | `SearchRequest` | — | JSON（§23） | `routes::api_search_stats` | `src/routes/search.rs:3326` |
+| 24 | POST | `/api/search/export` | — | `SearchRequest` | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_csv` | `src/routes/search.rs:3399` |
+| 25 | POST | `/api/search/export/xlsx` | — | `SearchRequest` | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_export_xlsx` | `src/routes/search.rs:3464` |
+| 26 | POST | `/api/search/online` | — | `SearchRequest` | — | JSON（§26） | `routes::api_search_online` | `src/routes/search.rs:736` |
+| 27 | POST | `/api/search/source` | — | 任意 JSON（§27） | — | JSON（§27） | `routes::api_search_single_source` | `src/routes/search.rs:2142` |
+| 28 | POST | `/api/search/omni` | — | 任意 JSON（§28） | — | JSON（§28） | `routes::api_search_omni` | `src/routes/search.rs:2658` |
+| 29 | POST | `/api/search/vector` | — | 任意 JSON（§29） | — | JSON（§29） | `routes::api_search_vector` | `src/routes/search.rs:1659` |
+| 30 | POST | `/api/search/expand-citations` | — | 任意 JSON（§30） | — | JSON（§30） | `routes::api_search_expand_citations` | `src/routes/search.rs:4051` |
 | 31 | POST | `/api/search/analyze` | — | 任意 JSON（§31） | — | JSON（§31） | `routes::api_ai_analyze_results` | `src/routes/ai.rs:939` |
 | 32 | POST | `/api/patent/fetch` | — | `FetchPatentRequest` | — | JSON（§32） | `routes::api_fetch_patent` | `src/routes/patent.rs:18` |
 | 33 | GET | `/api/patent/enrich/:id` | `id` | — | — | JSON（§33） | `routes::api_enrich_patent` | `src/routes/patent.rs:42` |
@@ -68,7 +68,7 @@
 | 36 | GET | `/api/patents/backfill-status` | — | — | — | JSON（§36） | `routes::api_patents_backfill_status` | `src/routes/patent.rs:446` |
 | 37 | POST | `/api/patents/backfill-index` | — | — | — | JSON（§37） | `routes::api_patents_backfill_index` | `src/routes/patent.rs:466` |
 | 38 | GET | `/api/patent/pdf/:id` | `id` | — | — | HTTP 响应（动态，状态码/正文见源码） | `routes::api_patent_pdf` | `src/routes/patent.rs:1326` |
-| 39 | POST | `/api/patent/pdf/extract-text` | — | — | — | JSON（§39） | `routes::api_patent_pdf_extract_text` | `src/routes/upload.rs:3181` |
+| 39 | POST | `/api/patent/pdf/extract-text` | — | — | — | JSON（§39） | `routes::api_patent_pdf_extract_text` | `src/routes/upload.rs:3282` |
 | 40 | GET | `/api/patent/image-proxy` | — | — | 任意键值对（§40） | HTTP 响应（动态，状态码/正文见源码） | `routes::api_patent_image_proxy` | `src/routes/patent.rs:1684` |
 | 41 | GET | `/api/patent/lookup/:number` | `number` | — | 任意键值对（§41） | JSON（§41） | `routes::api_patent_lookup` | `src/routes/patent.rs:635` |
 | 42 | POST | `/api/patent/lookup-or-fetch` | — | 任意 JSON（§42） | — | JSON（§42） | `routes::api_patent_lookup_and_fetch` | `src/routes/patent.rs:832` |
@@ -208,8 +208,8 @@
 | 176 | GET | `/api/tags` | — | — | — | JSON（§176） | `routes::api_list_all_tags` | `src/routes/collections.rs:170` |
 | 177 | POST | `/api/upload/compare` | — | — | — | JSON（§177） | `routes::api_upload_compare` | `src/routes/upload.rs:355` |
 | 178 | POST | `/api/upload/ingest-local` | — | 任意 JSON（§178） | — | JSON（§178） | `routes::api_upload_ingest_local` | `src/routes/upload.rs:817` |
-| 179 | POST | `/api/upload/extract` | — | — | — | JSON（§179） | `routes::api_upload_extract` | `src/routes/upload.rs:1120` |
-| 180 | POST | `/api/upload/extract/stream` | — | — | — | SSE 事件流（text/event-stream） | `routes::api_upload_extract_stream` | `src/routes/upload.rs:1341` |
+| 179 | POST | `/api/upload/extract` | — | — | — | JSON（§179） | `routes::api_upload_extract` | `src/routes/upload.rs:1221` |
+| 180 | POST | `/api/upload/extract/stream` | — | — | — | SSE 事件流（text/event-stream） | `routes::api_upload_extract_stream` | `src/routes/upload.rs:1442` |
 | 181 | POST | `/api/upload/pdf-store` | — | — | — | JSON（§181） | `routes::api_upload_pdf_store` | `src/routes/upload.rs:290` |
 | 182 | GET | `/api/patent/:id/numeral-check` | `id` | — | — | JSON（§182） | `routes::api_patent_numeral_check` | `src/routes/patent.rs:495` |
 | 183 | POST | `/api/ai/numeral-consistency-check` | — | 任意 JSON（§183） | — | JSON（§183） | `routes::api_ai_numeral_consistency_check` | `src/routes/patent.rs:544` |
@@ -239,7 +239,7 @@
 
 使用该类型的端点：`/api/ai/chat`、`/api/ai/summarize`、`/api/ai/compare`
 
-### `CadDrawRequest`（请求体；定义于 `src/patent.rs:76`）
+### `CadDrawRequest`（请求体；定义于 `src/patent.rs:77`）
 
 | 字段（JSON 名） | 类型 | 可省略 |
 | --- | --- | --- |
@@ -251,7 +251,7 @@
 
 使用该类型的端点：`/api/cad/draw`
 
-### `CadDrawResponse`（响应；定义于 `src/patent.rs:101`）
+### `CadDrawResponse`（响应；定义于 `src/patent.rs:102`）
 
 | 字段（JSON 名） | 类型 | 可省略 |
 | --- | --- | --- |
@@ -352,7 +352,7 @@
 
 使用该类型的端点：`/api/feature-cards/diff`
 
-### `FetchPatentRequest`（请求体；定义于 `src/types/patent.rs:107`）
+### `FetchPatentRequest`（请求体；定义于 `src/types/patent.rs:283`）
 
 | 字段（JSON 名） | 类型 | 可省略 |
 | --- | --- | --- |
@@ -382,7 +382,7 @@
 
 使用该类型的端点：`/api/idea/submit`
 
-### `ImportRequest`（请求体；定义于 `src/types/patent.rs:113`）
+### `ImportRequest`（请求体；定义于 `src/types/patent.rs:289`）
 
 | 字段（JSON 名） | 类型 | 可省略 |
 | --- | --- | --- |
@@ -544,7 +544,7 @@
 
 上面的类型字段里直接引用的结构体与枚举。再深一层不展开，避免把整棵类型树都倒进来。
 
-### `CadArtifact`（struct；被 `CadDrawResponse` 引用；定义于 `src/patent.rs:60`）
+### `CadArtifact`（struct；被 `CadDrawResponse` 引用；定义于 `src/patent.rs:61`）
 
 | 字段（JSON 名） | 类型 | 可省略 |
 | --- | --- | --- |
@@ -660,7 +660,7 @@
 | `name` | `String` | 否 |
 | `content` | `String` | 否 |
 
-### `CadContextKind`（enum；被 `CadDrawRequest`、`CadHistoryQuery` 引用；定义于 `src/patent.rs:34`）
+### `CadContextKind`（enum；被 `CadDrawRequest`、`CadHistoryQuery` 引用；定义于 `src/patent.rs:35`）
 
 取值：`idea`（Rust: `Idea`）、`patent`（Rust: `Patent`）、`oa`（Rust: `Oa`）
 
@@ -776,38 +776,38 @@
 
 ### §23 POST `/api/search/stats`
 
-- 源码：`src/routes/search.rs:3271`
+- 源码：`src/routes/search.rs:3326`
 - 请求体：`SearchRequest`（字段见上文类型表）
 - 响应顶层键：`applicants`、`countries`、`total`、`years`
 
 ### §26 POST `/api/search/online`
 
-- 源码：`src/routes/search.rs:732`
+- 源码：`src/routes/search.rs:736`
 - 请求体：`SearchRequest`（字段见上文类型表）
 - 响应顶层键：`attempts`、`craap_scores`、`ipc_anchors`、`ipc_filtered_count`、`message`、`page`、`page_size`、`patent_number`、`patents`、`published_date`、`snippet`、`source`、`title`、`total`、`url`、`web_results`
 
 ### §27 POST `/api/search/source`
 
-- 源码：`src/routes/search.rs:2138`
+- 源码：`src/routes/search.rs:2142`
 - 读取的请求键：`country`、`ipc`、`language`、`page`、`page_size`、`query`、`region`、`source`
 - 响应顶层键：`attempts`、`craap_scores`、`error`、`ipc_anchors`、`ipc_filtered_count`、`page`、`page_size`、`patents`、`source`、`total`
 
 ### §28 POST `/api/search/omni`
 
-- 源码：`src/routes/search.rs:2652`
+- 源码：`src/routes/search.rs:2658`
 - 读取的请求键：`assignee`、`country`、`date_from`、`date_to`、`exact_assignee`、`ipc`、`language`、`page`、`page_size`、`query`、`region`、`scope`
 - 响应顶层键：`ai_expanded_terms`、`ai_expanded_zh_terms`、`attempts`、`craap_scores`、`error`、`expansion_strategy`、`ipc_anchors`、`page`、`page_size`、`patents`、`scope`、`source`、`source_breakdown`、`total`、`uncovered_cjk_terms`
 
 ### §29 POST `/api/search/vector`
 
-- 源码：`src/routes/search.rs:1655`
+- 源码：`src/routes/search.rs:1659`
 - 读取的请求键：`country`、`date_from`、`date_to`、`ipc`、`limit`、`page`、`page_size`、`query`、`rrf_k`、`sort_by`
 - 响应顶层键：`abstract_text`、`applicant`、`bm25_count`、`bulk_write_active`、`country`、`craap_scores`、`dedup_removed`、`degraded`、`error`、`filing_date`、`fused_score`、`id`、`index_status`、`inventor`、`ipc_anchors`、`ipc_codes`、`ipc_filtered_count`、`matched_section_tag`、`matched_snippet`、`message`、`method`、`page`、`page_size`、`patent_number`、`patents`、`publication_date`、`relevance_score`、`rrf_k`、`score_source`、`source`、`status`、`title`、`total`、`vector_count`、`vector_score`
 - `status` 取值：busy / degraded
 
 ### §30 POST `/api/search/expand-citations`
 
-- 源码：`src/routes/search.rs:3996`
+- 源码：`src/routes/search.rs:4051`
 - 读取的请求键：`limit`、`query`、`seed_ids`、`seed_numbers`
 - 响应顶层键：`breakdown`、`elapsed_ms`、`error`、`patents`、`seed_count`、`top_ipcs`、`total`
 
@@ -857,7 +857,7 @@
 
 ### §39 POST `/api/patent/pdf/extract-text`
 
-- 源码：`src/routes/upload.rs:3181`
+- 源码：`src/routes/upload.rs:3282`
 - 响应顶层键：`char_count`、`error`、`full_text`、`method`、`page`、`page_count`、`pages`、`status`、`text`、`total_chars`
 - `status` 取值：ok
 
@@ -1694,17 +1694,17 @@
 
 - 源码：`src/routes/upload.rs:817`
 - 读取的请求键：`content`、`filename`
-- 响应顶层键：`detail_url`、`doc_kind`、`error`、`id`、`keywords`、`patent_number`、`source`、`status`、`title`
+- 响应顶层键：`author`、`chunk_count`、`detail_url`、`doc_kind`、`error`、`id`、`keywords`、`patent_number`、`source`、`status`、`title`、`year`
 - `status` 取值：error / ok
 
 ### §179 POST `/api/upload/extract`
 
-- 源码：`src/routes/upload.rs:1120`
+- 源码：`src/routes/upload.rs:1221`
 - 响应顶层键：`char_length`、`file_type`、`length`、`text`、`truncated`
 
 ### §180 POST `/api/upload/extract/stream`
 
-- 源码：`src/routes/upload.rs:1341`
+- 源码：`src/routes/upload.rs:1442`
 - 响应顶层键：`char_length`、`file_type`、`length`、`method`、`text`、`total_pages`、`truncated`
 
 ### §181 POST `/api/upload/pdf-store`

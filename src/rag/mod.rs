@@ -8,6 +8,7 @@ pub mod assembler;
 pub mod chunker;
 pub mod retriever;
 
+pub use self::chunker::chunk_academic_paper;
 use self::chunker::{chunk_structured_patent, chunk_summary, compute_chunk_embedding};
 use crate::ai::AiClient;
 use crate::db::Database;
@@ -16,6 +17,75 @@ use crate::pipeline::context::ReferenceChunk;
 const CHUNK_SIZE: usize = 800;
 const CHUNK_OVERLAP: usize = 100;
 const TOP_K: usize = 3;
+
+/// 双栖记录切片入口（v0.9.101）：学术文献按 `Paper:Abstract / Introduction / Methods /
+/// Experiments / Discussion / Conclusion / References` 切分；专利走结构化 `Claim:N` / `Desc:[NNNN]`。
+pub fn build_chunks_for_record(patent: &crate::patent::Patent) -> Vec<crate::db::rag::PatentChunk> {
+    if !crate::search::enrichment::is_academic_record(patent) {
+        return build_chunks_from_patent(
+            &patent.id,
+            &patent.title,
+            &patent.abstract_text,
+            &patent.claims,
+            &patent.description,
+        );
+    }
+
+    let mut chunks = Vec::new();
+    let mut index = 0i32;
+
+    if !patent.abstract_text.trim().is_empty() {
+        for piece in chunker::chunk_text(&patent.abstract_text, CHUNK_SIZE, CHUNK_OVERLAP) {
+            let embedding = compute_chunk_embedding(&piece);
+            chunks.push(crate::db::rag::PatentChunk {
+                id: format!("{}-{}", patent.id, index),
+                patent_id: patent.id.clone(),
+                chunk_index: index,
+                source_type: "abstract".to_string(),
+                section_tag: "Paper:Abstract".to_string(),
+                content: piece,
+                embedding,
+            });
+            index += 1;
+        }
+    }
+
+    if !patent.description.trim().is_empty() {
+        for (tag, text) in chunk_academic_paper(&patent.description, CHUNK_SIZE, CHUNK_OVERLAP) {
+            let embedding = compute_chunk_embedding(&text);
+            chunks.push(crate::db::rag::PatentChunk {
+                id: format!("{}-{}", patent.id, index),
+                patent_id: patent.id.clone(),
+                chunk_index: index,
+                source_type: "description".to_string(),
+                section_tag: tag,
+                content: text,
+                embedding,
+            });
+            index += 1;
+        }
+    }
+
+    if !patent.claims.trim().is_empty() {
+        for (tag, text) in
+            chunk_structured_patent("claim", &patent.claims, CHUNK_SIZE, CHUNK_OVERLAP)
+        {
+            let embedding = compute_chunk_embedding(&text);
+            chunks.push(crate::db::rag::PatentChunk {
+                id: format!("{}-{}", patent.id, index),
+                patent_id: patent.id.clone(),
+                chunk_index: index,
+                source_type: "claim".to_string(),
+                section_tag: tag,
+                content: text,
+                embedding,
+            });
+            index += 1;
+        }
+    }
+
+    chunks
+}
 
 /// Build chunks from patent text fields.
 ///

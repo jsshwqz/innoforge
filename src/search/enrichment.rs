@@ -222,12 +222,290 @@ fn cn_needs_refetch(p: &Patent) -> bool {
             .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
 }
 
+/// 判定记录是否为学术文献（DOI / PMID / arXiv / OpenAlex / S2 / 本地上传论文），
+/// 供富化分流与双栖切片统一复用，严禁对学术文献请求 Google Patents。
+pub fn is_academic_record(p: &Patent) -> bool {
+    crate::types::patent::is_academic_identifier(&p.patent_number)
+        || matches!(
+            p.source.as_str(),
+            "openalex" | "semantic_scholar" | "pubmed" | "crossref" | "arxiv" | "local_paper"
+        )
+        || p.country.eq_ignore_ascii_case("PAPER")
+        || matches!(
+            p.kind_code.as_str(),
+            "PUBMED" | "ARXIV" | "CROSSREF" | "ARTICLE"
+        )
+}
+
+/// 生成学术文献 OA 元数据与全文候选端点（严禁包含 patents.google.com）。
+pub fn academic_enrichment_candidates(p: &Patent) -> Vec<(&'static str, String)> {
+    let key = crate::types::patent::canonical_patent_key(&p.patent_number);
+    let mut targets = Vec::new();
+    if let Some(doi) = key.strip_prefix("DOI:") {
+        let enc = urlencoding::encode(doi);
+        targets.push((
+            "europe_pmc_doi",
+            format!(
+                "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI:{enc}&format=json&resultType=core"
+            ),
+        ));
+        targets.push((
+            "openalex_doi",
+            format!("https://api.openalex.org/works/https://doi.org/{doi}"),
+        ));
+        targets.push((
+            "semantic_scholar_doi",
+            format!(
+                "https://api.semanticscholar.org/graph/v1/paper/DOI:{enc}?fields=abstract,openAccessPdf,authors,venue,year"
+            ),
+        ));
+    } else if let Some(pmid) = key.strip_prefix("PMID:") {
+        targets.push((
+            "europe_pmc_pmid",
+            format!(
+                "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=EXT_ID:{pmid}%20AND%20SRC:MED&format=json&resultType=core"
+            ),
+        ));
+    } else if let Some(ax) = key.strip_prefix("ARXIV:") {
+        targets.push((
+            "arxiv_api",
+            format!(
+                "https://export.arxiv.org/api/query?id_list={}",
+                urlencoding::encode(ax)
+            ),
+        ));
+    } else if let Some(wid) = key.strip_prefix("OPENALEX:") {
+        targets.push((
+            "openalex_work",
+            format!("https://api.openalex.org/works/{wid}"),
+        ));
+    } else if let Some(s2) = key.strip_prefix("S2:") {
+        targets.push((
+            "semantic_scholar_id",
+            format!(
+                "https://api.semanticscholar.org/graph/v1/paper/{}?fields=abstract,openAccessPdf,authors,venue,year",
+                urlencoding::encode(s2)
+            ),
+        ));
+    }
+    targets
+}
+
+/// 学术文献专属 OA 富化通道（绝不触碰 Google Patents 或其冷却表）。
+async fn enrich_academic_record(db: &Database, patent: &Patent) -> EnrichResult {
+    if patent.description.trim().len() > 80 {
+        if db.count_chunks(&patent.id).unwrap_or(0) == 0 {
+            let chunks = crate::rag::build_chunks_for_record(patent);
+            if !chunks.is_empty() {
+                let _ = db.save_patent_chunks(&patent.id, &chunks, "char-tfidf-v2");
+            }
+        }
+        return EnrichResult::AlreadyEnriched;
+    }
+
+    let candidates = academic_enrichment_candidates(patent);
+    if candidates.is_empty() {
+        if !patent.abstract_text.trim().is_empty() {
+            let chunks = crate::rag::build_chunks_for_record(patent);
+            if !chunks.is_empty() {
+                let _ = db.save_patent_chunks(&patent.id, &chunks, "char-tfidf-v2");
+            }
+            return EnrichResult::AlreadyEnriched;
+        }
+        return EnrichResult::Failed {
+            reason: "学术记录缺少 DOI/PMID/arXiv/OpenAlex/S2 标识，无法拉取 OA 全文（已跳过 Google Patents）".to_string(),
+        };
+    }
+
+    let client = match reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .user_agent("InnoForge/0.9.101 (Academic OA Enrichment)")
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return EnrichResult::Failed {
+                reason: format!("OA HTTP 客户端初始化失败: {e}"),
+            };
+        }
+    };
+
+    let mut updated = patent.clone();
+    let mut enriched_any = false;
+    let mut pmcid_opt: Option<String> = None;
+
+    for (tag, url) in candidates {
+        let Ok(resp) = client.get(&url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(body) = resp.text().await else {
+            continue;
+        };
+
+        if tag.starts_with("europe_pmc_") {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                if let Some(hit) = json["resultList"]["result"]
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                {
+                    if let Some(abs) = hit["abstractText"]
+                        .as_str()
+                        .map(|s| {
+                            crate::search::providers::pubmed::decode_xml_entities(
+                                &crate::search::providers::pubmed::strip_xml_tags(s),
+                            )
+                        })
+                        .filter(|s| s.len() > updated.abstract_text.len())
+                    {
+                        updated.abstract_text = abs;
+                        enriched_any = true;
+                    }
+                    if updated.inventor.trim().is_empty() {
+                        if let Some(au) = hit["authorString"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            updated.inventor = au.to_string();
+                            enriched_any = true;
+                        }
+                    }
+                    if let Some(pmcid) = hit["pmcid"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| s.starts_with("PMC"))
+                    {
+                        pmcid_opt = Some(pmcid.to_string());
+                    }
+                }
+            }
+        } else if tag.starts_with("openalex_") {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                let abs = crate::search::providers::openalex::abstract_from_inverted_index(
+                    &json["abstract_inverted_index"],
+                );
+                if abs.len() > updated.abstract_text.len() {
+                    updated.abstract_text = abs;
+                    enriched_any = true;
+                }
+                if updated.pdf_url.trim().is_empty() {
+                    if let Some(oa_url) = json["best_oa_location"]["pdf_url"]
+                        .as_str()
+                        .or_else(|| json["open_access"]["oa_url"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        updated.pdf_url = oa_url.to_string();
+                        enriched_any = true;
+                    }
+                }
+            }
+        } else if tag.starts_with("semantic_scholar_") {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                if let Some(abs) = json["abstract"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| s.len() > updated.abstract_text.len())
+                {
+                    updated.abstract_text = abs.to_string();
+                    enriched_any = true;
+                }
+                if updated.pdf_url.trim().is_empty() {
+                    if let Some(pdf) = json["openAccessPdf"]["url"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        updated.pdf_url = pdf.to_string();
+                        enriched_any = true;
+                    }
+                }
+            }
+        } else if tag == "arxiv_api" {
+            if let Ok((rows, _)) = crate::search::providers::arxiv::ArxivProvider::parse_feed(&body)
+            {
+                if let Some(first) = rows.first() {
+                    if first.abstract_text.len() > updated.abstract_text.len() {
+                        updated.abstract_text = first.abstract_text.clone();
+                        enriched_any = true;
+                    }
+                    if updated.pdf_url.trim().is_empty() && !first.pdf_url.is_empty() {
+                        updated.pdf_url = first.pdf_url.clone();
+                        enriched_any = true;
+                    }
+                    if updated.inventor.trim().is_empty() && !first.inventor.is_empty() {
+                        updated.inventor = first.inventor.clone();
+                        enriched_any = true;
+                    }
+                }
+            }
+        }
+
+        if let Some(pmcid) = pmcid_opt.take() {
+            let xml_url =
+                format!("https://www.ebi.ac.uk/europepmc/webservices/rest/{pmcid}/fullTextXML");
+            if let Ok(xml_resp) = client.get(&xml_url).send().await {
+                if xml_resp.status().is_success() {
+                    if let Ok(xml_body) = xml_resp.text().await {
+                        let cleaned = crate::search::providers::pubmed::decode_xml_entities(
+                            &crate::search::providers::pubmed::strip_xml_tags(&xml_body),
+                        );
+                        if cleaned.len() > 200 {
+                            updated.description = cleaned.chars().take(80_000).collect();
+                            enriched_any = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if updated.description.len() > 200 {
+            break;
+        }
+    }
+
+    if !enriched_any && updated.abstract_text.trim().is_empty() {
+        return EnrichResult::Failed {
+            reason: "未从 Europe PMC / OpenAlex / Semantic Scholar / arXiv 找到可用 OA 摘要或全文（已跳过 Google Patents）".to_string(),
+        };
+    }
+
+    if enriched_any {
+        if let Ok(saved_id) = db.insert_patent(&updated) {
+            updated.id = saved_id;
+        }
+        crate::db::vector::try_compute_and_save_embedding(
+            db,
+            &updated.id,
+            &format!("{} {}", updated.title, updated.abstract_text),
+        );
+    }
+
+    let chunks = crate::rag::build_chunks_for_record(&updated);
+    if !chunks.is_empty() {
+        let _ = db.save_patent_chunks(&updated.id, &chunks, "char-tfidf-v2");
+    }
+
+    if enriched_any {
+        EnrichResult::Enriched {
+            description_len: updated.description.len(),
+            claims_len: updated.claims.len(),
+        }
+    } else {
+        EnrichResult::AlreadyEnriched
+    }
+}
+
 /// **可复用的免费富化入口**——路由侧和 pipeline 侧共用此函数。
 ///
-/// 流程：查库 → 检查已有全文 → 检查冷却表 → 抓取 Google Patents HTML → 解析 → 保存 → 回写冷却表。
+/// 流程：查库 → 若为学术文献则分流 OA 通道（绝不请求 Google Patents）→ 检查已有全文 → 检查冷却表 → 抓取 Google Patents HTML → 解析 → 保存 → 回写冷却表。
 ///
 /// # 冷却表共用
-/// 使用 `SourceKind::GooglePatentsXhr`（与 XHR 同源同 Host），通过
+/// 专利分支使用 `SourceKind::GooglePatentsXhr`（与 XHR 同源同 Host），通过
 /// [`crate::search::breaker::global_table`] 查询/写入，**禁止旁路**。
 pub async fn enrich_patent_free(db: &Database, patent_id: &str) -> EnrichResult {
     // 1. 查库
@@ -246,17 +524,16 @@ pub async fn enrich_patent_free(db: &Database, patent_id: &str) -> EnrichResult 
         }
     };
 
+    // 1.5 学术文献分流至 OA 元数据/XML/PDF 通道，严禁打 patents.google.com 产生 100% 404
+    if is_academic_record(&patent) {
+        return enrich_academic_record(db, &patent).await;
+    }
+
     // 2. 检查已有全文
     if has_full_text(&patent) && !cn_needs_refetch(&patent) {
         // MB3 兜底：若历史已富化专利缺少 RAG 切片，顺手补建切片，避免 Evidence Kernel 语料为空
         if db.count_chunks(&patent.id).unwrap_or(0) == 0 {
-            let chunks = crate::rag::build_chunks_from_patent(
-                &patent.id,
-                &patent.title,
-                &patent.abstract_text,
-                &patent.claims,
-                &patent.description,
-            );
+            let chunks = crate::rag::build_chunks_for_record(&patent);
             if !chunks.is_empty() {
                 if let Ok(n) = db.save_patent_chunks(&patent.id, &chunks, "char-tfidf-v2") {
                     tracing::info!(
@@ -312,10 +589,18 @@ pub async fn enrich_patent_free(db: &Database, patent_id: &str) -> EnrichResult 
     let url = format!("https://patents.google.com/patent/{pn}/{lang}");
     tracing::info!("[ENRICH-FREE] Fetching {url}");
 
-    let client = reqwest::Client::builder()
+    let client = match reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(20))
         .build()
-        .unwrap_or_default();
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return EnrichResult::Failed {
+                reason: format!("HTTP 客户端初始化失败: {e}"),
+            };
+        }
+    };
 
     let resp = match client
         .get(&url)
@@ -441,13 +726,9 @@ pub async fn enrich_patent_free(db: &Database, patent_id: &str) -> EnrichResult 
 
     // MB3: 切片入库（单一写入口，与 MB0 同一挂点纪律）
     // 把全文切成 chunks 存入 patent_chunks 表，供 RAG 检索使用
-    let chunks = crate::rag::build_chunks_from_patent(
-        &saved_id,
-        &updated.title,
-        &updated.abstract_text,
-        &updated.claims,
-        &updated.description,
-    );
+    let mut updated_for_chunk = updated.clone();
+    updated_for_chunk.id = saved_id.clone();
+    let chunks = crate::rag::build_chunks_for_record(&updated_for_chunk);
     if !chunks.is_empty() {
         match db.save_patent_chunks(&saved_id, &chunks, "char-tfidf-v2") {
             Ok(n) => tracing::info!(
@@ -1032,5 +1313,49 @@ mod tests {
             pdf.as_deref(),
             Some("https://patentimages.storage.googleapis.com/aa/bb/cc/CN123456A.pdf")
         );
+    }
+
+    #[test]
+    fn academic_enrichment_routes_away_from_google_patents() {
+        let doi_paper = Patent {
+            patent_number: "10.1234/innoforge.synth.001".into(),
+            source: "crossref".into(),
+            ..Default::default()
+        };
+        assert!(is_academic_record(&doi_paper));
+        let doi_targets = academic_enrichment_candidates(&doi_paper);
+        assert!(doi_targets
+            .iter()
+            .any(|(t, u)| *t == "europe_pmc_doi" && u.contains("ebi.ac.uk/europepmc")));
+        assert!(doi_targets
+            .iter()
+            .any(|(t, u)| *t == "openalex_doi" && u.contains("api.openalex.org")));
+        assert!(doi_targets
+            .iter()
+            .any(|(t, u)| *t == "semantic_scholar_doi" && u.contains("semanticscholar.org")));
+        assert!(
+            doi_targets
+                .iter()
+                .all(|(_, u)| !u.contains("patents.google.com")),
+            "学术文献富化严禁请求 Google Patents: {doi_targets:?}"
+        );
+
+        let arxiv_paper = Patent {
+            patent_number: "arXiv:2501.99001v2".into(),
+            source: "arxiv".into(),
+            ..Default::default()
+        };
+        let ax_targets = academic_enrichment_candidates(&arxiv_paper);
+        assert_eq!(ax_targets.len(), 1);
+        assert!(ax_targets[0].1.contains("export.arxiv.org/api/query"));
+        assert!(!ax_targets[0].1.contains("patents.google.com"));
+
+        let cn_patent = Patent {
+            patent_number: "CN990001001A".into(),
+            country: "CN".into(),
+            source: "google_patents_xhr".into(),
+            ..Default::default()
+        };
+        assert!(!is_academic_record(&cn_patent));
     }
 }

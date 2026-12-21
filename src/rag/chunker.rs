@@ -279,6 +279,175 @@ pub fn chunk_structured_patent(
     out
 }
 
+/// 学术论文标准章节映射（中英文，用于 `Paper:*` 结构化标签）。
+const ACADEMIC_HEADINGS: [(&str, &str); 27] = [
+    ("materials and methods", "Paper:Methods"),
+    ("results and discussion", "Paper:Experiments"),
+    ("literature review", "Paper:RelatedWork"),
+    ("related work", "Paper:RelatedWork"),
+    ("introduction", "Paper:Introduction"),
+    ("methodology", "Paper:Methods"),
+    ("experimental", "Paper:Experiments"),
+    ("experiments", "Paper:Experiments"),
+    ("bibliography", "Paper:References"),
+    ("conclusions", "Paper:Conclusion"),
+    ("conclusion", "Paper:Conclusion"),
+    ("background", "Paper:Introduction"),
+    ("discussion", "Paper:Discussion"),
+    ("references", "Paper:References"),
+    ("abstract", "Paper:Abstract"),
+    ("methods", "Paper:Methods"),
+    ("method", "Paper:Methods"),
+    ("results", "Paper:Experiments"),
+    ("材料与方法", "Paper:Methods"),
+    ("结果与分析", "Paper:Experiments"),
+    ("结果与讨论", "Paper:Experiments"),
+    ("分析与讨论", "Paper:Discussion"),
+    ("总结与展望", "Paper:Conclusion"),
+    ("结论与展望", "Paper:Conclusion"),
+    ("文献综述", "Paper:RelatedWork"),
+    ("相关工作", "Paper:RelatedWork"),
+    ("参考文献", "Paper:References"),
+];
+
+const ACADEMIC_HEADINGS_SHORT: [(&str, &str); 10] = [
+    ("实验方法", "Paper:Methods"),
+    ("研究方法", "Paper:Methods"),
+    ("实验结果", "Paper:Experiments"),
+    ("摘要", "Paper:Abstract"),
+    ("引言", "Paper:Introduction"),
+    ("绪论", "Paper:Introduction"),
+    ("方法", "Paper:Methods"),
+    ("实验", "Paper:Experiments"),
+    ("讨论", "Paper:Discussion"),
+    ("结论", "Paper:Conclusion"),
+];
+
+fn match_academic_heading_line(line: &str) -> Option<&'static str> {
+    let trimmed = line.trim().trim_start_matches(['#', '*', ' ']);
+    if trimmed.is_empty() || trimmed.chars().count() > 64 {
+        return None;
+    }
+    // 剥离常见节号前缀："1.", "2.1 ", "III. ", "一、"（禁止把 "1. Introduction" 里的首字母 'I' 当罗马数字吞掉）
+    let mut rest = trimmed;
+    let first_chars: Vec<char> = rest.chars().take(12).collect();
+    let mut skip_chars = 0usize;
+    if first_chars.first().is_some_and(char::is_ascii_digit) {
+        let mut idx = 0usize;
+        while idx < first_chars.len()
+            && (first_chars[idx].is_ascii_digit()
+                || matches!(first_chars[idx], '.' | '、' | ')' | '）'))
+        {
+            idx += 1;
+        }
+        while idx < first_chars.len() && first_chars[idx].is_whitespace() {
+            idx += 1;
+        }
+        skip_chars = idx;
+    } else if first_chars
+        .first()
+        .is_some_and(|c| matches!(c, 'I' | 'V' | 'X'))
+    {
+        let mut idx = 0usize;
+        while idx < first_chars.len() && matches!(first_chars[idx], 'I' | 'V' | 'X') {
+            idx += 1;
+        }
+        if idx > 0
+            && first_chars
+                .get(idx)
+                .is_some_and(|c| matches!(c, '.' | '、' | ')' | '）'))
+        {
+            idx += 1;
+            while idx < first_chars.len() && first_chars[idx].is_whitespace() {
+                idx += 1;
+            }
+            skip_chars = idx;
+        }
+    }
+    if skip_chars > 0 {
+        rest = rest
+            .char_indices()
+            .nth(skip_chars)
+            .and_then(|(b, _)| rest.get(b..))
+            .unwrap_or(rest)
+            .trim();
+    }
+    for cn_num in [
+        "一、", "二、", "三、", "四、", "五、", "六、", "七、", "八、",
+    ] {
+        if let Some(after) = rest.strip_prefix(cn_num) {
+            rest = after.trim();
+            break;
+        }
+    }
+
+    let cleaned = rest
+        .trim_end_matches([':', '：', '.', '*', ' '])
+        .trim()
+        .to_ascii_lowercase();
+    for (name, tag) in ACADEMIC_HEADINGS
+        .iter()
+        .chain(ACADEMIC_HEADINGS_SHORT.iter())
+    {
+        if cleaned == *name {
+            return Some(*tag);
+        }
+    }
+    None
+}
+
+/// 学术论文结构化章节分块（v0.9.101）：按 `Abstract / Introduction / RelatedWork /
+/// Methods / Experiments / Discussion / Conclusion / References` 打 `Paper:*` 标签。
+/// 无任何章节标题时回退 [`chunk_text`] 标 `Paper:Window`。全程按 `Vec<char>` 操作，无裸字节切片。
+pub fn chunk_academic_paper(
+    text: &str,
+    chunk_size: usize,
+    overlap: usize,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if text.trim().is_empty() {
+        return out;
+    }
+
+    let mut sections: Vec<(&'static str, String)> = Vec::new();
+    let mut current_tag: &'static str = "Paper:Intro";
+    let mut current_buf = String::new();
+    let mut saw_heading = false;
+
+    for line in text.lines() {
+        if let Some(next_tag) = match_academic_heading_line(line) {
+            if !current_buf.trim().is_empty() {
+                sections.push((current_tag, current_buf.trim().to_string()));
+                current_buf.clear();
+            }
+            current_tag = next_tag;
+            saw_heading = true;
+            current_buf.push_str(line);
+            current_buf.push('\n');
+        } else {
+            current_buf.push_str(line);
+            current_buf.push('\n');
+        }
+    }
+    if !current_buf.trim().is_empty() {
+        sections.push((current_tag, current_buf.trim().to_string()));
+    }
+
+    if !saw_heading {
+        for piece in chunk_text(text, chunk_size, overlap) {
+            out.push(("Paper:Window".to_string(), piece));
+        }
+        return out;
+    }
+
+    for (tag, seg) in sections {
+        for piece in chunk_text(&seg, chunk_size, overlap) {
+            out.push((tag.to_string(), piece));
+        }
+    }
+    out
+}
+
 /// 从 `[NNNN]` 段落片段开头提取完整段号标签（`[0001]正文…` → `Desc:[0001]` 前缀由
 /// 调用方拼接；本函数只取 `[` 到 `]` 的段号体，异常形态截到 32 字符防失控）。
 fn extract_paragraph_tag(seg: &[char]) -> String {
@@ -491,5 +660,55 @@ mod tests {
         let out = chunk_structured_patent("claim", text, 800, 100);
         let tags: Vec<&str> = out.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(vec!["Claim:1", "Claim:2"], tags, "{tags:?}");
+    }
+
+    #[test]
+    fn academic_paper_chunking_recognizes_en_and_zh_sections() {
+        let paper = "\
+Abstract
+This paper proposes a low-resistance microchannel cooling plate.
+1. Introduction
+Thermal management is critical for power electronics.
+2. Related Work
+Prior studies focused on single-phase fin arrays.
+3. Materials and Methods
+We fabricated titanium alloy microchannels via SLM.
+4. Experiments
+Peak junction temperature dropped by 18 C at 2 L/min.
+5. Discussion
+Pressure drop scales nonlinearly with rib spacing.
+6. Conclusion
+The proposed structure improves heat transfer efficiency.
+References
+[1] Synth J, 2024.";
+        let out = chunk_academic_paper(paper, 800, 100);
+        let tags: Vec<&str> = out.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(
+            tags,
+            vec![
+                "Paper:Abstract",
+                "Paper:Introduction",
+                "Paper:RelatedWork",
+                "Paper:Methods",
+                "Paper:Experiments",
+                "Paper:Discussion",
+                "Paper:Conclusion",
+                "Paper:References",
+            ],
+            "{tags:?}"
+        );
+
+        let zh = "摘要\n微流道冷却板研究。\n二、实验方法\n采用选区激光熔化制备钛合金样品。\n结论\n换热效率显著提升。";
+        let zh_tags: Vec<String> = chunk_academic_paper(zh, 800, 100)
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+        assert_eq!(
+            zh_tags,
+            vec!["Paper:Abstract", "Paper:Methods", "Paper:Conclusion"]
+        );
+
+        let plain = "Just a plain unheaded scientific paragraph discussing heat flux.";
+        assert_eq!(chunk_academic_paper(plain, 800, 100)[0].0, "Paper:Window");
     }
 }

@@ -521,7 +521,7 @@ pub async fn search_patents(
     };
 
     // EPO 凭证暂不从 pipeline 获取（pipeline 无 config 读取），仅用 SerpAPI + GooglePatentsXhr；
-    // 学术轨免费无 Key（OpenAlex / SemanticScholar / PubMed），通过 run_dual_track 并发召回不饿死。
+    // 学术轨免费无 Key（OpenAlex / SemanticScholar / PubMed / Crossref / arXiv），通过 run_dual_track 并发召回不饿死。
     let providers = build_online_chain(db, serpapi_opt.clone(), None);
     let academic_providers: Vec<Arc<dyn SearchProvider>> = vec![
         Arc::new(crate::search::providers::openalex::OpenAlexProvider::new(
@@ -531,6 +531,12 @@ pub async fn search_patents(
             crate::search::providers::semantic_scholar::SemanticScholarProvider::new(db.clone()),
         ),
         Arc::new(crate::search::providers::pubmed::PubMedProvider::new(
+            db.clone(),
+        )),
+        Arc::new(crate::search::providers::crossref::CrossrefProvider::new(
+            db.clone(),
+        )),
+        Arc::new(crate::search::providers::arxiv::ArxivProvider::new(
             db.clone(),
         )),
     ];
