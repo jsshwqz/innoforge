@@ -77,90 +77,102 @@ impl super::Database {
                  ORDER BY LENGTH(COALESCE(claims, '')) + LENGTH(COALESCE(images, '')) DESC
                  LIMIT 20",
             )?;
-            let canonical_upper = format!("{canonical}\u{10FFFF}");
-            let mut rows = stmt.query(params![canonical, canonical_upper])?;
-            while let Some(row) = rows.next()? {
-                let existing_id: String = row.get(0)?;
-                let existing_number: String = row.get(1)?;
-                if crate::patent::canonical_patent_key(&existing_number) == canonical {
-                    final_id = existing_id;
-                    let existing_title: String = row.get(2).unwrap_or_default();
-                    let existing_abstract: String = row.get(3).unwrap_or_default();
-                    let existing_desc: String = row.get(4).unwrap_or_default();
-                    let existing_claims_text: String = row.get(5).unwrap_or_default();
-                    let existing_applicant: String = row.get(6).unwrap_or_default();
-                    let existing_inventor: String = row.get(7).unwrap_or_default();
-                    let existing_filing_date: String = row.get(8).unwrap_or_default();
-                    let existing_pub_date: String = row.get(9).unwrap_or_default();
-                    let existing_grant_date: Option<String> = row.get(10).ok().flatten();
-                    let existing_ipc: String = row.get(11).unwrap_or_default();
-                    let existing_cpc: String = row.get(12).unwrap_or_default();
-                    let existing_priority_date: String = row.get(13).unwrap_or_default();
-                    let existing_family_id: Option<String> = row.get(14).ok().flatten();
-                    let existing_legal_status: String = row.get(15).unwrap_or_default();
-                    let existing_citations: String = row.get(16).unwrap_or_default();
-                    let existing_cited_by: String = row.get(17).unwrap_or_default();
-                    let existing_images: String = row.get(18).unwrap_or_default();
-                    let existing_pdf_url: String = row.get(19).unwrap_or_default();
-
-                    // 若已有中文标题，严禁被新抓到的纯英文标题冲刷覆盖（保持中文原文）
-                    let existing_has_cjk = existing_title
-                        .chars()
-                        .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
-                    let new_has_cjk = p
-                        .title
-                        .chars()
-                        .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
-                    if (existing_has_cjk && !new_has_cjk)
-                        || (final_title.trim().is_empty() && !existing_title.trim().is_empty())
-                    {
-                        final_title = existing_title;
-                    }
-                    if existing_claims_text.len() > p.claims.len() {
-                        final_claims = existing_claims_text;
-                    }
-                    if existing_desc.len() > p.description.len() {
-                        final_description = existing_desc;
-                    }
-                    let existing_abs_has_cjk = existing_abstract
-                        .chars()
-                        .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
-                    let new_abs_has_cjk = p
-                        .abstract_text
-                        .chars()
-                        .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
-                    if (existing_abs_has_cjk && !new_abs_has_cjk && !existing_abstract.is_empty())
-                        || (final_abstract.trim().is_empty()
-                            && !existing_abstract.trim().is_empty())
-                    {
-                        final_abstract = existing_abstract;
-                    }
-                    final_applicant = pick_richer_str(&existing_applicant, &final_applicant);
-                    final_inventor = pick_richer_str(&existing_inventor, &final_inventor);
-                    final_filing_date = pick_richer_str(&existing_filing_date, &final_filing_date);
-                    final_pub_date = pick_richer_str(&existing_pub_date, &final_pub_date);
-                    if final_grant_date
-                        .as_deref()
-                        .is_none_or(|s| s.trim().is_empty())
-                    {
-                        final_grant_date = existing_grant_date;
-                    }
-                    final_ipc = pick_richer_json_array(&existing_ipc, &final_ipc);
-                    final_cpc = pick_richer_json_array(&existing_cpc, &final_cpc);
-                    final_priority_date =
-                        pick_richer_str(&existing_priority_date, &final_priority_date);
-                    if final_family_id.is_none() {
-                        final_family_id = existing_family_id;
-                    }
-                    // 仅当新法律状态为空时沿用旧值（保留用户/外部最新合法状态更新能力）
-                    if final_legal_status.trim().is_empty() {
-                        final_legal_status = existing_legal_status;
-                    }
-                    final_citations = pick_richer_json_array(&existing_citations, &final_citations);
-                    final_cited_by = pick_richer_json_array(&existing_cited_by, &final_cited_by);
-                    final_images = pick_richer_json_array(&existing_images, &final_images);
-                    final_pdf_url = pick_richer_str(&existing_pdf_url, &final_pdf_url);
+            let mut matched_existing = false;
+            for lookup in crate::types::patent::canonical_sql_lookup_keys(&canonical) {
+                if matched_existing {
                     break;
+                }
+                let lookup_upper = format!("{lookup}\u{10FFFF}");
+                let mut rows = stmt.query(params![lookup, lookup_upper])?;
+                while let Some(row) = rows.next()? {
+                    let existing_id: String = row.get(0)?;
+                    let existing_number: String = row.get(1)?;
+                    if crate::patent::canonical_patent_key(&existing_number) == canonical {
+                        matched_existing = true;
+                        final_id = existing_id;
+                        let existing_title: String = row.get(2).unwrap_or_default();
+                        let existing_abstract: String = row.get(3).unwrap_or_default();
+                        let existing_desc: String = row.get(4).unwrap_or_default();
+                        let existing_claims_text: String = row.get(5).unwrap_or_default();
+                        let existing_applicant: String = row.get(6).unwrap_or_default();
+                        let existing_inventor: String = row.get(7).unwrap_or_default();
+                        let existing_filing_date: String = row.get(8).unwrap_or_default();
+                        let existing_pub_date: String = row.get(9).unwrap_or_default();
+                        let existing_grant_date: Option<String> = row.get(10).ok().flatten();
+                        let existing_ipc: String = row.get(11).unwrap_or_default();
+                        let existing_cpc: String = row.get(12).unwrap_or_default();
+                        let existing_priority_date: String = row.get(13).unwrap_or_default();
+                        let existing_family_id: Option<String> = row.get(14).ok().flatten();
+                        let existing_legal_status: String = row.get(15).unwrap_or_default();
+                        let existing_citations: String = row.get(16).unwrap_or_default();
+                        let existing_cited_by: String = row.get(17).unwrap_or_default();
+                        let existing_images: String = row.get(18).unwrap_or_default();
+                        let existing_pdf_url: String = row.get(19).unwrap_or_default();
+
+                        // 若已有中文标题，严禁被新抓到的纯英文标题冲刷覆盖（保持中文原文）
+                        let existing_has_cjk = existing_title
+                            .chars()
+                            .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+                        let new_has_cjk = p
+                            .title
+                            .chars()
+                            .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+                        if (existing_has_cjk && !new_has_cjk)
+                            || (final_title.trim().is_empty() && !existing_title.trim().is_empty())
+                        {
+                            final_title = existing_title;
+                        }
+                        if existing_claims_text.len() > p.claims.len() {
+                            final_claims = existing_claims_text;
+                        }
+                        if existing_desc.len() > p.description.len() {
+                            final_description = existing_desc;
+                        }
+                        let existing_abs_has_cjk = existing_abstract
+                            .chars()
+                            .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+                        let new_abs_has_cjk = p
+                            .abstract_text
+                            .chars()
+                            .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+                        if (existing_abs_has_cjk
+                            && !new_abs_has_cjk
+                            && !existing_abstract.is_empty())
+                            || (final_abstract.trim().is_empty()
+                                && !existing_abstract.trim().is_empty())
+                        {
+                            final_abstract = existing_abstract;
+                        }
+                        final_applicant = pick_richer_str(&existing_applicant, &final_applicant);
+                        final_inventor = pick_richer_str(&existing_inventor, &final_inventor);
+                        final_filing_date =
+                            pick_richer_str(&existing_filing_date, &final_filing_date);
+                        final_pub_date = pick_richer_str(&existing_pub_date, &final_pub_date);
+                        if final_grant_date
+                            .as_deref()
+                            .is_none_or(|s| s.trim().is_empty())
+                        {
+                            final_grant_date = existing_grant_date;
+                        }
+                        final_ipc = pick_richer_json_array(&existing_ipc, &final_ipc);
+                        final_cpc = pick_richer_json_array(&existing_cpc, &final_cpc);
+                        final_priority_date =
+                            pick_richer_str(&existing_priority_date, &final_priority_date);
+                        if final_family_id.is_none() {
+                            final_family_id = existing_family_id;
+                        }
+                        // 仅当新法律状态为空时沿用旧值（保留用户/外部最新合法状态更新能力）
+                        if final_legal_status.trim().is_empty() {
+                            final_legal_status = existing_legal_status;
+                        }
+                        final_citations =
+                            pick_richer_json_array(&existing_citations, &final_citations);
+                        final_cited_by =
+                            pick_richer_json_array(&existing_cited_by, &final_cited_by);
+                        final_images = pick_richer_json_array(&existing_images, &final_images);
+                        final_pdf_url = pick_richer_str(&existing_pdf_url, &final_pdf_url);
+                        break;
+                    }
                 }
             }
         }
@@ -426,16 +438,18 @@ impl super::Database {
             return self.get_patent(number);
         }
         self.with_read_conn(|c| {
-            let canonical_upper = format!("{canonical}\u{10FFFF}");
             let mut stmt = c.prepare(
                 "SELECT id,patent_number,title,abstract_text,description,claims,applicant,inventor,filing_date,publication_date,grant_date,ipc_codes,cpc_codes,priority_date,country,kind_code,family_id,legal_status,citations,cited_by,source,raw_json,created_at,images,pdf_url FROM patents WHERE REPLACE(REPLACE(REPLACE(REPLACE(UPPER(patent_number), ' ', ''), '-', ''), '.', ''), '/', '') >= ?1 AND REPLACE(REPLACE(REPLACE(REPLACE(UPPER(patent_number), ' ', ''), '-', ''), '.', ''), '/', '') < ?2 ORDER BY (LENGTH(claims) + LENGTH(description) + LENGTH(images)) DESC LIMIT 20",
             )?;
-            let rows = stmt.query_map(params![canonical, canonical_upper], |r| {
-                Ok(Self::row_to_patent(r))
-            })?;
-            for p in rows.flatten() {
-                if crate::patent::canonical_patent_key(&p.patent_number) == canonical {
-                    return Ok(Some(p));
+            for lookup in crate::types::patent::canonical_sql_lookup_keys(&canonical) {
+                let lookup_upper = format!("{lookup}\u{10FFFF}");
+                let rows = stmt.query_map(params![lookup, lookup_upper], |r| {
+                    Ok(Self::row_to_patent(r))
+                })?;
+                for p in rows.flatten() {
+                    if crate::patent::canonical_patent_key(&p.patent_number) == canonical {
+                        return Ok(Some(p));
+                    }
                 }
             }
             Ok(None)
@@ -2197,5 +2211,49 @@ mod insert_dedup_tests {
         assert_eq!(f_total, 1);
         assert_eq!(filtered[0].patent_number, "CN990971A");
         assert_eq!(db.get_patent_max_rowid().expect("max rowid"), 2);
+    }
+
+    #[test]
+    fn academic_doi_deduplicates_across_formats_and_resolves_by_number() {
+        let db = Database::init(":memory:").expect("init db");
+        let id1 = db
+            .insert_patent(&Patent {
+                id: "doi-row-1".into(),
+                patent_number: "10.1234/innoforge.synth.001".into(),
+                title: "Synthetic Microfluidic Valve Study".into(),
+                abstract_text: "Initial abstract.".into(),
+                source: "crossref".into(),
+                ..Default::default()
+            })
+            .expect("insert bare doi");
+        let id2 = db
+            .insert_patent(&Patent {
+                id: "doi-row-2".into(),
+                patent_number: "https://doi.org/10.1234/innoforge.synth.001".into(),
+                title: "Synthetic Microfluidic Valve Study".into(),
+                abstract_text: "Enriched abstract with full details.".into(),
+                source: "openalex".into(),
+                ..Default::default()
+            })
+            .expect("insert url doi");
+        assert_eq!(id1, id2, "同一 DOI 不同书写形式必须复用同一主键");
+
+        let count: i64 = db
+            .with_read_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM patents", [], |r| r.get(0))?))
+            .expect("count patents");
+        assert_eq!(count, 1, "连续入库同一合成 DOI 必须 COUNT(*) == 1");
+
+        assert!(db
+            .find_patent_by_number("DOI: 10.1234/INNOFORGE.SYNTH.001")
+            .expect("find prefix")
+            .is_some());
+        assert!(db
+            .find_patent_by_number("10.1234/innoforge.synth.001")
+            .expect("find bare")
+            .is_some());
+        assert!(db
+            .find_patent_by_number("https://doi.org/10.1234/innoforge.synth.001")
+            .expect("find url")
+            .is_some());
     }
 }

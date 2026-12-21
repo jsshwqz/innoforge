@@ -169,21 +169,27 @@ impl OpenAlexProvider {
         OpenAlexProvider { db, transport }
     }
 
-    /// 完整请求 URL：`?search={关键词}&per-page=10`。
+    /// 完整请求 URL：`?search={关键词}&per-page=10`（`page > 1` 时追加 `&page={page}` 原生翻页）。
     ///
     /// 关键词**直传**（见模块头「已知边界 4」）；日期/国家/语言等专利特有过滤器
     /// 不下发（OpenAlex 的过滤语法不同——`from_publication_date` 等——语义也对不上
-    /// 专利申请日）；`sort_by`/`page` 同理不下发（本源不支持翻页）。
+    /// 专利申请日）。
     pub(crate) fn request_url(query: &SearchQuery) -> String {
         let keyword = query.keyword.trim();
+        let page_suffix = if query.page > 1 {
+            format!("&page={}", query.page)
+        } else {
+            String::new()
+        };
         if keyword.is_empty() {
-            return format!("{}?per-page={}", API_ENDPOINT, PER_PAGE);
+            return format!("{}?per-page={}{}", API_ENDPOINT, PER_PAGE, page_suffix);
         }
         format!(
-            "{}?search={}&per-page={}",
+            "{}?search={}&per-page={}{}",
             API_ENDPOINT,
             urlencoding::encode(keyword),
-            PER_PAGE
+            PER_PAGE,
+            page_suffix
         )
     }
 
@@ -432,6 +438,16 @@ fn work_to_patent(r: &serde_json::Value) -> Patent {
         }
     }
 
+    // OA 全文/PDF 链接：优先直链 pdf_url，其次 open_access.oa_url
+    let pdf_url = r["best_oa_location"]["pdf_url"]
+        .as_str()
+        .or_else(|| r["primary_location"]["pdf_url"].as_str())
+        .or_else(|| r["open_access"]["oa_url"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string();
+
     Patent {
         id: uuid::Uuid::new_v4().to_string(),
         patent_number: doi,
@@ -457,7 +473,7 @@ fn work_to_patent(r: &serde_json::Value) -> Patent {
         raw_json: r.to_string(),
         created_at: chrono::Utc::now().to_rfc3339(),
         images: "[]".into(),
-        pdf_url: String::new(),
+        pdf_url,
     }
 }
 
@@ -472,32 +488,6 @@ impl SearchProvider for OpenAlexProvider {
     ) -> Pin<Box<dyn Future<Output = SearchOutcome> + Send + 'a>> {
         Box::pin(async move {
             let started = std::time::Instant::now();
-
-            // 免费文献源不支持翻页：page > 1 直接 Skipped（零出网），
-            // 绝不把第 1 页内容伪装成第 N 页返回（与 Google Patents XHR 同一口径；
-            // 跳过原因进 `error` 不进 `hint`，防泄漏成顶层横幅）。
-            if query.page > 1 {
-                println!(
-                    "[ONLINE] {SOURCE_LABEL} page={} skipped (pagination not supported)",
-                    query.page
-                );
-                return SearchOutcome {
-                    results: Vec::new(),
-                    attempts: vec![AttemptReport {
-                        source: SourceKind::OpenAlex,
-                        status: AttemptStatus::Skipped,
-                        latency_ms: 0,
-                        hits: 0,
-                        error: Some(format!(
-                            "OpenAlex 学术文献源不支持翻页，第 {page} 页请求已跳过，避免返回与第 1 页重复的内容。",
-                            page = query.page
-                        )),
-                        hint: None,
-                    }],
-                    upstream_total: None,
-                };
-            }
-
             let url = Self::request_url(&query);
             println!("[ONLINE] {SOURCE_LABEL} url={}", report_excerpt(&url));
 
@@ -798,18 +788,36 @@ mod tests {
         assert!(outcome.results.is_empty());
     }
 
-    /// page > 1 零出网 Skipped，不伪造分页，且不得泄漏成顶层 hint。
+    /// page > 1 原生透传 `&page=N` 并提取 OA pdf_url（v0.9.101 解锁翻页）。
     #[tokio::test]
-    async fn page_beyond_first_is_skipped() {
-        let p = provider(r#"{"meta":{"count":0},"results":[]}"#, 200);
-        let mut q = query("x");
+    async fn page_beyond_first_requests_native_page_and_oa_pdf() {
+        let mut q = query("solid state battery");
         q.page = 2;
+        let url_p2 = OpenAlexProvider::request_url(&q);
+        assert!(url_p2.contains("&page=2"), "{url_p2}");
+        let body = r#"{"meta":{"count":20},"results":[{
+            "display_name":"Solid State Battery OA Review",
+            "doi":"https://doi.org/10.1234/oa.2025.001",
+            "publication_year":2025,
+            "best_oa_location":{"pdf_url":"https://example.org/oa_review.pdf"},
+            "abstract_inverted_index":{"Solid":[0],"state":[1],"battery":[2],"review":[3]}
+        }]}"#;
+        let db = Arc::new(Database::init(":memory:").expect("in-memory db"));
+        let p = OpenAlexProvider::with_transport(
+            db.clone(),
+            Arc::new(FakeTransport {
+                body: body.to_string(),
+                status: 200,
+            }),
+        );
         let outcome = p.search(q).await;
-        assert_eq!(0, outcome.results.len());
-        assert!(matches!(outcome.attempts[0].status, AttemptStatus::Skipped));
-        assert_eq!(None, outcome.hint(), "Skipped 不得提升为顶层 hint");
-        let reason = outcome.attempts[0].error.as_deref().unwrap_or_default();
-        assert!(reason.contains("不支持翻页"), "{reason}");
+        assert!(matches!(outcome.attempts[0].status, AttemptStatus::Success));
+        assert_eq!(1, outcome.results.len());
+        let saved = db
+            .find_patent_by_number("10.1234/oa.2025.001")
+            .expect("lookup")
+            .expect("openalex work saved");
+        assert_eq!("https://example.org/oa_review.pdf", saved.pdf_url);
     }
 
     /// kind 与 trait 默认 lookup_exact（本源无 details 端点）。

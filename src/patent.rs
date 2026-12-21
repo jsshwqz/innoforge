@@ -22,7 +22,8 @@ pub use crate::types::idea::{
     IdeaSubmitRequest, IdeaSummary, ResearchState, TechnicalFeature, TextAttachment,
 };
 pub use crate::types::patent::{
-    canonical_patent_key, FetchPatentRequest, ImportRequest, LegalEvent, LegalStatusResult, Patent,
+    canonical_patent_key, canonical_sql_lookup_keys, is_academic_identifier, FetchPatentRequest,
+    ImportRequest, LegalEvent, LegalStatusResult, Patent,
 };
 pub use crate::types::search::{
     CategoryGroup, PatentSummary, PipelinePatentHit, ReferenceChunk, SearchRequest, SearchResult,

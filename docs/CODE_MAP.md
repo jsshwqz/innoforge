@@ -11,9 +11,9 @@
 | **全局底座** | 全链路 Token 记账与单日/单创意硬熔断 | `src/db/cost.rs` (`check_ai_budget_circuit_breaker`) | `ai_cost_log`、`/api/settings/ai-budget` | `cargo test --lib db::cost` |
 | **检索员** | 多源检索编排、冷却熔断与去重 | `src/search/mod.rs`、`src/search/breaker.rs`、`src/search/bilingual_glossary.rs` | `POST /api/search/online`、`POST /api/search/omni` | `cargo test --lib search` |
 | **检索员** | Agentic 检索改写、精排与推荐理由 | `src/search/agent.rs`、`src/routes/search.rs` | `POST /api/search`、`ai_cost_ledger` | `cargo test --lib search::agent` |
-| **检索员** | 专利/学术数据源 Providers | `src/search/providers/` (`serpapi`/`epo_ops`/`openalex`/`pubmed`等) | `/api/patent/:id/legal-status` | `cargo test --lib search::providers` |
-| **检索员** | 专利分块、`chunks_fts`、向量回填与 RRF 混合检索 | `src/rag/chunker.rs`、`src/db/rag.rs`、`src/db/vector.rs` | `POST /api/search/vector`、`patents_embedding` | `cargo test --lib db::vector` |
-| **检索员+分析师** | 免费全文补全与 HTML 解析 | `src/search/enrichment.rs` (`enrich_patent_free`) | `GET /api/patent/enrich-free/:id` | `cargo test --lib search::enrichment` |
+| **检索员** | 专利/学术数据源 Providers | `src/search/providers/` (`serpapi`/`epo_ops`/`openalex`/`pubmed`/`crossref`/`arxiv`等) | `/api/patent/:id/legal-status` | `cargo test --lib search::providers` |
+| **检索员** | 双栖分块（专利+论文）、`chunks_fts`、向量回填与 RRF | `src/rag/chunker.rs`、`src/rag/mod.rs`、`src/db/{rag,vector}.rs` | `POST /api/search/vector`、`patents_embedding` | `cargo test --lib rag::chunker` |
+| **检索员+分析师** | 专利与学术 OA 全文补全与分流解析 | `src/search/enrichment.rs` (`enrich_patent_free`) | `GET /api/patent/enrich-free/:id` | `cargo test --lib search::enrichment` |
 | **检索员+分析师** | **专利 PDF 真实单张附图提取** | `src/pdf_drawings.rs` (`extract_drawings_from_pdf_bytes`) | `POST /api/patent/:id/extract-pdf-drawings` | `cargo test --lib pdf_drawings` |
 | **检索员+分析师** | **PDF/图片文本提取、T2.5 SSE OCR 与 Umi-OCR 通道** | `src/routes/upload.rs`、`src/ai/extraction.rs` | `POST /api/upload/extract/stream` (`UMI_OCR_BASE_URL`) | `cargo test --lib routes::upload` |
 | **专利代理师** | **V-RAG 附图标号联动与交底书标号一致性核查** | `src/ai/part_topology.rs` (`check_numeral_consistency`) | `GET /api/patent/:id/numeral-check`、`/api/ai/numeral-consistency-check` | `cargo test --lib ai::part_topology` |

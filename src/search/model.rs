@@ -43,6 +43,14 @@ pub enum SourceKind {
     /// 提供生物医学/医疗器械/医工交叉期刊文献标题、作者、期刊、PMID/DOI 与摘要。
     #[serde(rename = "pubmed")]
     PubMed,
+    /// Crossref 权威 DOI 元数据检索源（v0.9.101，免费无 Key REST API），
+    /// 提供期刊论文/会议论文/章节的 DOI、卷期页码、出版商、作者、JATS 摘要与 OA 链接。
+    #[serde(rename = "crossref")]
+    Crossref,
+    /// arXiv 预印本检索源（v0.9.101，免费无 Key Atom API），
+    /// 提供理工科与医工预印本全文摘要、作者、年份、学科分类与 PDF 直链。
+    #[serde(rename = "arxiv")]
+    Arxiv,
     /// 本地 FTS 兜底。**MA4a 起有真实生产消费点**：`routes/search.rs::local_fallback_json`
     /// 把每次本地兜底补记为 attempts 末条的 `local_fts` 行（仅记账，不进在线链、
     /// 不参与 `winning_source`，出参 `source` 仍为 `"local"`）。
@@ -82,12 +90,26 @@ impl SourceKind {
             SourceKind::OpenAlex => "openalex",
             SourceKind::SemanticScholar => "semantic_scholar",
             SourceKind::PubMed => "pubmed",
+            SourceKind::Crossref => "crossref",
+            SourceKind::Arxiv => "arxiv",
             SourceKind::LocalFts => "local_fts",
             SourceKind::FirecrawlWeb => "firecrawl_web",
             SourceKind::BochaWeb => "bocha_web",
             SourceKind::QueryRewrite => "query_rewrite",
             SourceKind::LlmRerank => "llm_rerank",
         }
+    }
+
+    /// 是否属于学术文献源（供检索编排与结果展示统一判别）。
+    pub fn is_academic(self) -> bool {
+        matches!(
+            self,
+            SourceKind::OpenAlex
+                | SourceKind::SemanticScholar
+                | SourceKind::PubMed
+                | SourceKind::Crossref
+                | SourceKind::Arxiv
+        )
     }
 }
 

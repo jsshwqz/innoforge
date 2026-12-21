@@ -164,9 +164,11 @@ mod tests {
                 SourceKind::OpenAlex,
                 SourceKind::SemanticScholar,
                 SourceKind::PubMed,
+                SourceKind::Crossref,
+                SourceKind::Arxiv,
             ],
             with_epo.kinds(),
-            "六源齐配时的链形状 = 优先级顺序（OpenAlex/SemanticScholar/PubMed 恒登记链尾）"
+            "八源齐配时的链形状 = 优先级顺序（五大学术补源恒登记链尾）"
         );
 
         let without_epo = SourceChain::new(online_chain_providers(
@@ -181,9 +183,11 @@ mod tests {
                 SourceKind::OpenAlex,
                 SourceKind::SemanticScholar,
                 SourceKind::PubMed,
+                SourceKind::Crossref,
+                SourceKind::Arxiv,
             ],
             without_epo.kinds(),
-            "未配 EPO 凭证即不登记该源（与 SerpAPI 同语义）；三大学术补源仍在"
+            "未配 EPO 凭证即不登记该源（与 SerpAPI 同语义）；五大学术补源仍在"
         );
 
         // SerpAPI 缺 Key 只摘掉它自己，不影响 EPO/学术源的登记与相对顺序。
@@ -195,11 +199,13 @@ mod tests {
                 SourceKind::OpenAlex,
                 SourceKind::SemanticScholar,
                 SourceKind::PubMed,
+                SourceKind::Crossref,
+                SourceKind::Arxiv,
             ],
             without_serpapi.kinds()
         );
 
-        // 专利源全不可用（两 Key 皆无）时链仍非空：免费的 XHR 直抓 + 三大学术补源恒登记，
+        // 专利源全不可用（两 Key 皆无）时链仍非空：免费的 XHR 直抓 + 五大学术补源恒登记，
         // 学术文献兜底之后才轮到本地库。
         let bare = SourceChain::new(online_chain_providers(&db, None, None));
         assert_eq!(
@@ -208,6 +214,8 @@ mod tests {
                 SourceKind::OpenAlex,
                 SourceKind::SemanticScholar,
                 SourceKind::PubMed,
+                SourceKind::Crossref,
+                SourceKind::Arxiv,
             ],
             bare.kinds()
         );
@@ -253,6 +261,8 @@ mod tests {
                 SourceKind::OpenAlex,
                 SourceKind::SemanticScholar,
                 SourceKind::PubMed,
+                SourceKind::Crossref,
+                SourceKind::Arxiv,
             ],
             order
         );
@@ -265,6 +275,8 @@ mod tests {
                 SourceKind::OpenAlex,
                 SourceKind::SemanticScholar,
                 SourceKind::PubMed,
+                SourceKind::Crossref,
+                SourceKind::Arxiv,
             ],
             active.iter().map(|p| p.kind()).collect::<Vec<_>>(),
             "冷却源必须摘到链外——链只跑手里的 providers，摘掉即零请求"
@@ -274,7 +286,7 @@ mod tests {
             cooled
         );
 
-        // 链只跑了 XHR（成功）、EPO（网络失败）与三大学术补源（成功），
+        // 链只跑了 XHR（成功）、EPO（网络失败）与五大学术补源（成功），
         // attempts 本里没有 SerpAPI 的位置
         let chain_attempts = vec![
             brk_report(SourceKind::GooglePatentsXhr, AttemptStatus::Success),
@@ -282,11 +294,13 @@ mod tests {
             brk_report(SourceKind::OpenAlex, AttemptStatus::Success),
             brk_report(SourceKind::SemanticScholar, AttemptStatus::Success),
             brk_report(SourceKind::PubMed, AttemptStatus::Success),
+            brk_report(SourceKind::Crossref, AttemptStatus::Success),
+            brk_report(SourceKind::Arxiv, AttemptStatus::Success),
         ];
         let merged = weave_cooled_attempts(&order, &cooled, chain_attempts);
 
         assert_eq!(
-            6,
+            8,
             merged.len(),
             "冷却源不能从面板消失（伪装成没配 Key 是误读）"
         );
@@ -309,7 +323,7 @@ mod tests {
             None, merged[0].hint,
             "hint 必须留空，否则会污染出参顶层 hint 键"
         );
-        // 真跑过的五路原样保留、顺序不变
+        // 真跑过的七路原样保留、顺序不变
         assert_eq!(
             vec![
                 (SourceKind::GooglePatentsXhr, AttemptStatus::Success),
@@ -317,6 +331,8 @@ mod tests {
                 (SourceKind::OpenAlex, AttemptStatus::Success),
                 (SourceKind::SemanticScholar, AttemptStatus::Success),
                 (SourceKind::PubMed, AttemptStatus::Success),
+                (SourceKind::Crossref, AttemptStatus::Success),
+                (SourceKind::Arxiv, AttemptStatus::Success),
             ],
             merged[1..]
                 .iter()

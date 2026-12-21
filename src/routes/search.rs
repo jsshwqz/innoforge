@@ -16,6 +16,8 @@ use crate::search::model::{
     SourceKind,
 };
 use crate::search::provider::SearchProvider;
+use crate::search::providers::arxiv::ArxivProvider;
+use crate::search::providers::crossref::CrossrefProvider;
 use crate::search::providers::epo_ops::EpoOpsProvider;
 use crate::search::providers::google_patents_xhr::GooglePatentsXhrProvider;
 use crate::search::providers::openalex::OpenAlexProvider;
@@ -242,10 +244,12 @@ fn online_chain_providers(
         ))),
         None => println!("[ONLINE] No EPO_KEY/EPO_SECRET configured, skipping epo_ops"),
     }
-    // 免 Key 学术文献补充源，恒登记链尾（OpenAlex + v0.9.67 Semantic Scholar + PubMed）。
+    // 免 Key 学术文献补充源，恒登记链尾（OpenAlex + Semantic Scholar + PubMed + Crossref + arXiv）。
     providers.push(Arc::new(OpenAlexProvider::new(db.clone())));
     providers.push(Arc::new(SemanticScholarProvider::new(db.clone())));
     providers.push(Arc::new(PubMedProvider::new(db.clone())));
+    providers.push(Arc::new(CrossrefProvider::new(db.clone())));
+    providers.push(Arc::new(ArxivProvider::new(db.clone())));
     providers
 }
 
@@ -2212,6 +2216,8 @@ pub async fn api_search_single_source(
         "openalex" => Ok(Arc::new(OpenAlexProvider::new(s.db.clone()))),
         "semantic_scholar" => Ok(Arc::new(SemanticScholarProvider::new(s.db.clone()))),
         "pubmed" => Ok(Arc::new(PubMedProvider::new(s.db.clone()))),
+        "crossref" => Ok(Arc::new(CrossrefProvider::new(s.db.clone()))),
+        "arxiv" => Ok(Arc::new(ArxivProvider::new(s.db.clone()))),
         _ => Err(format!("不支持的单源名称: {source_name}")),
     };
 
@@ -2823,10 +2829,14 @@ pub async fn api_search_omni(
         let oa_cool = check_cooled(SourceKind::OpenAlex);
         let s2_cool = check_cooled(SourceKind::SemanticScholar);
         let pm_cool = check_cooled(SourceKind::PubMed);
+        let cr_cool = check_cooled(SourceKind::Crossref);
+        let ax_cool = check_cooled(SourceKind::Arxiv);
 
         let oa_p = OpenAlexProvider::new(s.db.clone());
         let s2_p = SemanticScholarProvider::new(s.db.clone());
         let pm_p = PubMedProvider::new(s.db.clone());
+        let cr_p = CrossrefProvider::new(s.db.clone());
+        let ax_p = ArxivProvider::new(s.db.clone());
 
         let oa_fut = async {
             if let Some(rem) = oa_cool {
@@ -2846,13 +2856,28 @@ pub async fn api_search_omni(
             }
             Ok(tokio::time::timeout(timeout_dur, pm_p.search(academic_query.clone())).await)
         };
+        let cr_fut = async {
+            if let Some(rem) = cr_cool {
+                return Err(rem);
+            }
+            Ok(tokio::time::timeout(timeout_dur, cr_p.search(academic_query.clone())).await)
+        };
+        let ax_fut = async {
+            if let Some(rem) = ax_cool {
+                return Err(rem);
+            }
+            Ok(tokio::time::timeout(timeout_dur, ax_p.search(academic_query.clone())).await)
+        };
 
-        let (oa_res, s2_res, pm_res) = tokio::join!(oa_fut, s2_fut, pm_fut);
+        let (oa_res, s2_res, pm_res, cr_res, ax_res) =
+            tokio::join!(oa_fut, s2_fut, pm_fut, cr_fut, ax_fut);
 
         for (tag, res) in [
             ("openalex", oa_res),
             ("semantic_scholar", s2_res),
             ("pubmed", pm_res),
+            ("crossref", cr_res),
+            ("arxiv", ax_res),
         ] {
             match res {
                 Err(rem) => attempts.push(omni_cooldown_attempt(tag, rem)),
@@ -2992,6 +3017,8 @@ pub async fn api_search_omni(
         let oa_cool = check_cooled(SourceKind::OpenAlex);
         let s2_cool = check_cooled(SourceKind::SemanticScholar);
         let pm_cool = check_cooled(SourceKind::PubMed);
+        let cr_cool = check_cooled(SourceKind::Crossref);
+        let ax_cool = check_cooled(SourceKind::Arxiv);
 
         let pat_fut = async {
             if let Some(rem) = pat_cool {
@@ -3015,6 +3042,8 @@ pub async fn api_search_omni(
         let oa_p = OpenAlexProvider::new(s.db.clone());
         let s2_p = SemanticScholarProvider::new(s.db.clone());
         let pm_p = PubMedProvider::new(s.db.clone());
+        let cr_p = CrossrefProvider::new(s.db.clone());
+        let ax_p = ArxivProvider::new(s.db.clone());
         let oa_fut = async {
             if let Some(rem) = oa_cool {
                 return Err(rem);
@@ -3032,6 +3061,18 @@ pub async fn api_search_omni(
                 return Err(rem);
             }
             Ok(tokio::time::timeout(timeout_dur, pm_p.search(academic_query.clone())).await)
+        };
+        let cr_fut = async {
+            if let Some(rem) = cr_cool {
+                return Err(rem);
+            }
+            Ok(tokio::time::timeout(timeout_dur, cr_p.search(academic_query.clone())).await)
+        };
+        let ax_fut = async {
+            if let Some(rem) = ax_cool {
+                return Err(rem);
+            }
+            Ok(tokio::time::timeout(timeout_dur, ax_p.search(academic_query.clone())).await)
         };
 
         let bocha_query = SearchQuery {
@@ -3072,13 +3113,25 @@ pub async fn api_search_omni(
             }
         };
 
-        let (local_res, pat_res, epo_res, oa_res, s2_res, pm_res, (bocha_list, bocha_timed_out)) = tokio::join!(
+        let (
+            local_res,
+            pat_res,
+            epo_res,
+            oa_res,
+            s2_res,
+            pm_res,
+            cr_res,
+            ax_res,
+            (bocha_list, bocha_timed_out),
+        ) = tokio::join!(
             tokio::time::timeout(std::time::Duration::from_secs(8), local_fut),
             pat_fut,
             epo_fut,
             oa_fut,
             s2_fut,
             pm_fut,
+            cr_fut,
+            ax_fut,
             bocha_fut,
         );
 
@@ -3096,6 +3149,8 @@ pub async fn api_search_omni(
             ("openalex", oa_res),
             ("semantic_scholar", s2_res),
             ("pubmed", pm_res),
+            ("crossref", cr_res),
+            ("arxiv", ax_res),
         ] {
             match res {
                 Err(rem) => attempts.push(omni_cooldown_attempt(tag, rem)),

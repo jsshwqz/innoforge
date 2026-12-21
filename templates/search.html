@@ -1486,12 +1486,14 @@ const DIAG_SOURCE_LABELS = {
     openalex: 'OpenAlex 学术',
     semantic_scholar: 'Semantic Scholar 学术',
     pubmed: 'PubMed 医工学术',
+    crossref: 'Crossref DOI 学术',
+    arxiv: 'arXiv 预印本',
     local_fts: 'Local FTS',
     firecrawl_web: 'Firecrawl Web',
     query_rewrite: 'Query Rewrite（改写）',
     llm_rerank: 'LLM Rerank（重排）'
 };
-const RETRYABLE_SOURCES = ['serpapi', 'google_patents_xhr', 'epo_ops', 'openalex', 'semantic_scholar', 'pubmed'];
+const RETRYABLE_SOURCES = ['serpapi', 'google_patents_xhr', 'epo_ops', 'openalex', 'semantic_scholar', 'pubmed', 'crossref', 'arxiv'];
 
 // v0.9.67：IPC 子空间自动锚定交互条（支持一键勾选/取消锁定 IPC 小类并重搜去噪）
 function renderIpcAnchors(data) {

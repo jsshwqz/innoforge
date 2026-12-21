@@ -123,8 +123,13 @@ impl SemanticScholarProvider {
 
     pub fn request_url(query: &SearchQuery) -> String {
         let q = urlencoding::encode(query.keyword.trim());
-        let fields = "paperId,title,abstract,year,authors,venue,citationCount,influentialCitationCount,externalIds,url";
-        format!("{API_ENDPOINT}?query={q}&limit={PER_PAGE}&fields={fields}")
+        let fields = "paperId,title,abstract,year,authors,venue,citationCount,influentialCitationCount,externalIds,url,openAccessPdf";
+        let offset = query.page.saturating_sub(1) * PER_PAGE;
+        if offset > 0 {
+            format!("{API_ENDPOINT}?query={q}&limit={PER_PAGE}&offset={offset}&fields={fields}")
+        } else {
+            format!("{API_ENDPOINT}?query={q}&limit={PER_PAGE}&fields={fields}")
+        }
     }
 
     pub fn parse_rows(body: &str) -> Result<(Vec<serde_json::Value>, Option<usize>), String> {
@@ -188,7 +193,19 @@ impl SemanticScholarProvider {
             })
             .unwrap_or_default();
 
-        let url = item["url"].as_str().unwrap_or("").trim().to_string();
+        let oa_pdf = item["openAccessPdf"]["url"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let url = oa_pdf
+            .or_else(|| {
+                item["url"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("")
+            .to_string();
         Patent {
             id: uuid::Uuid::new_v4().to_string(),
             patent_number: identifier,
@@ -252,24 +269,6 @@ impl SearchProvider for SemanticScholarProvider {
     ) -> Pin<Box<dyn Future<Output = SearchOutcome> + Send + 'a>> {
         Box::pin(async move {
             let started = std::time::Instant::now();
-            if query.page > 1 {
-                return SearchOutcome {
-                    results: Vec::new(),
-                    attempts: vec![AttemptReport {
-                        source: SourceKind::SemanticScholar,
-                        status: AttemptStatus::Skipped,
-                        latency_ms: 0,
-                        hits: 0,
-                        error: Some(format!(
-                            "Semantic Scholar 学术源不支持翻页，第 {} 页请求已跳过。",
-                            query.page
-                        )),
-                        hint: None,
-                    }],
-                    upstream_total: None,
-                };
-            }
-
             let url = Self::request_url(&query);
             println!("[ONLINE] {SOURCE_LABEL} url={}", report_excerpt(&url));
 
@@ -439,5 +438,37 @@ mod tests {
             AttemptStatus::Failed(FailKind::Quota)
         );
         assert!(out.results.is_empty());
+    }
+
+    #[test]
+    fn request_url_supports_offset_pagination_and_oa_pdf_field() {
+        let mut q = SearchQuery {
+            keyword: "immersion cooling".into(),
+            country: None,
+            language: Some(Lang::English),
+            assignee: None,
+            exact_assignee: false,
+            date_from: None,
+            date_to: None,
+            limit: 10,
+            page: 2,
+            sort_by: None,
+            search_type: Some(SearchType::Keyword),
+        };
+        let url_p2 = SemanticScholarProvider::request_url(&q);
+        assert!(url_p2.contains("&offset=10"), "{url_p2}");
+        assert!(url_p2.contains("openAccessPdf"), "{url_p2}");
+        q.page = 1;
+        let url_p1 = SemanticScholarProvider::request_url(&q);
+        assert!(!url_p1.contains("&offset="), "{url_p1}");
+
+        let item = serde_json::json!({
+            "paperId": "p1",
+            "title": "Test Paper",
+            "url": "https://www.semanticscholar.org/paper/p1",
+            "openAccessPdf": { "url": "https://arxiv.org/pdf/2501.99001.pdf" }
+        });
+        let p = SemanticScholarProvider::paper_to_patent(&item);
+        assert_eq!(p.pdf_url, "https://arxiv.org/pdf/2501.99001.pdf");
     }
 }
