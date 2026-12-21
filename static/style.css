@@ -1496,3 +1496,54 @@ input[type="checkbox"] { accent-color: var(--accent); color-scheme: dark; }
 }
 
 @keyframes oa-spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+/* ---------- 23. 非阻塞 Toast 通知 ---------- */
+.inno-toast-container {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  z-index: 100001;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(440px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.inno-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--r-md, 8px);
+  border: 1px solid var(--border-default, #30363d);
+  background: var(--bg-elevated, #1c2128);
+  color: var(--text-primary, #e6edf3);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-size: var(--fs-sm, 13px);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 45vh;
+  overflow-y: auto;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.inno-toast--error { border-left: 4px solid #f85149; }
+.inno-toast--warn { border-left: 4px solid #d29922; }
+.inno-toast--success { border-left: 4px solid #3fb950; }
+.inno-toast--info { border-left: 4px solid #58a6ff; }
+.inno-toast-msg { flex: 1; min-width: 0; }
+.inno-toast-close {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted, #8b949e);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.inno-toast-close:hover { color: var(--text-primary, #e6edf3); }
+.inno-toast.is-hiding { opacity: 0; transform: translateY(-6px); }
+

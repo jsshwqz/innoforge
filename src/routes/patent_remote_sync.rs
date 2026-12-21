@@ -11,8 +11,9 @@
 use crate::routes::patent_import::{
     classify_sync_filename, free_disk_mb_for_db, free_disk_mb_for_path, is_temp_download_filename,
     normalize_auto_interval_mins, parse_any_patent_bytes, should_skip_sync_dir,
-    sync_stream_jsonl_file, table_dedup_stem_and_rank, table_ext_for_filename,
-    validate_ipc_prefix_filter, PatentTableImportOptions, SyncFileKind, MIN_FREE_DISK_MB,
+    sync_stream_csv_file, sync_stream_jsonl_file, table_dedup_stem_and_rank,
+    table_ext_for_filename, validate_ipc_prefix_filter, PatentTableImportOptions, SyncFileKind,
+    MIN_FREE_DISK_MB,
 };
 use crate::routes::AppState;
 use axum::extract::State;
@@ -1413,7 +1414,10 @@ async fn execute_remote_sync_worker(
             }
         };
 
-        let is_stream_jsonl = matches!(table_ext_for_filename(&filename), Some(("jsonl", _)));
+        let table_kind = table_ext_for_filename(&filename);
+        let is_stream_jsonl = matches!(table_kind, Some(("jsonl", _)));
+        let is_stream_csv = matches!(table_kind, Some(("csv" | "tsv", _)));
+        let is_force_tab = matches!(table_kind, Some(("tsv", _)));
         let tmp_path = tmp_guard.path.clone();
         let db_w = db.clone();
         let opts_w = options.clone();
@@ -1421,7 +1425,7 @@ async fn execute_remote_sync_worker(
         let filename_w = filename.clone();
         let rel_w = entry.rel_path.clone();
 
-        if is_stream_jsonl {
+        if is_stream_jsonl || is_stream_csv {
             let base_imp = total_imported;
             let base_flt = total_filtered;
             let base_chk = total_chunks;
@@ -1429,35 +1433,40 @@ async fn execute_remote_sync_worker(
                 let mut acc_imp = base_imp;
                 let mut acc_flt = base_flt;
                 let mut acc_chk = base_chk;
-                sync_stream_jsonl_file(
-                    &db_w,
-                    &tmp_path,
-                    &opts_w,
-                    &cancel_w,
-                    |imp, flt, chks, smps| {
-                        acc_imp += imp;
-                        acc_flt += flt;
-                        acc_chk += chks;
-                        if update_global_job {
-                            let secs = started_at.elapsed().as_secs().max(1);
-                            let rate = (acc_imp + acc_flt) / secs as usize;
-                            update_remote_sync_snapshot(|snap| {
-                                snap.imported_patents = acc_imp;
-                                snap.filtered_out = acc_flt;
-                                snap.chunks = acc_chk;
-                                snap.rows_per_sec = rate;
-                                snap.elapsed_secs = secs;
-                                for s in smps {
-                                    if snap.sample_numbers.len() < 5
-                                        && !snap.sample_numbers.contains(s)
-                                    {
-                                        snap.sample_numbers.push(s.clone());
-                                    }
+                let mut on_batch = |imp: usize, flt: usize, chks: usize, smps: &[String]| {
+                    acc_imp += imp;
+                    acc_flt += flt;
+                    acc_chk += chks;
+                    if update_global_job {
+                        let secs = started_at.elapsed().as_secs().max(1);
+                        let rate = (acc_imp + acc_flt) / secs as usize;
+                        update_remote_sync_snapshot(|snap| {
+                            snap.imported_patents = acc_imp;
+                            snap.filtered_out = acc_flt;
+                            snap.chunks = acc_chk;
+                            snap.rows_per_sec = rate;
+                            snap.elapsed_secs = secs;
+                            for s in smps {
+                                if snap.sample_numbers.len() < 5 && !snap.sample_numbers.contains(s)
+                                {
+                                    snap.sample_numbers.push(s.clone());
                                 }
-                            });
-                        }
-                    },
-                )
+                            }
+                        });
+                    }
+                };
+                if is_stream_jsonl {
+                    sync_stream_jsonl_file(&db_w, &tmp_path, &opts_w, &cancel_w, &mut on_batch)
+                } else {
+                    sync_stream_csv_file(
+                        &db_w,
+                        &tmp_path,
+                        is_force_tab,
+                        &opts_w,
+                        &cancel_w,
+                        &mut on_batch,
+                    )
+                }
             })
             .await
             .map_err(|e| format!("流式入库线程异常: {e}"))?;
@@ -1670,64 +1679,64 @@ fn load_remote_config_from_db(
     String,
     bool,
 ) {
-    let mode = db
-        .get_setting(SETTING_REMOTE_MODE)
-        .ok()
-        .flatten()
-        .map(|s| normalize_remote_mode(&s).to_string())
+    let settings = db
+        .get_settings_subset(&[
+            SETTING_REMOTE_MODE,
+            SETTING_REMOTE_URL,
+            SETTING_REMOTE_USERNAME,
+            SETTING_REMOTE_PASSWORD,
+            SETTING_REMOTE_TOKEN,
+            SETTING_REMOTE_IPC_PREFIX,
+            SETTING_REMOTE_LIGHTWEIGHT,
+            SETTING_REMOTE_AUTO_MINS,
+            SETTING_REMOTE_LAST_AT,
+            SETTING_REMOTE_LAST_SUMMARY,
+            SETTING_REMOTE_ALLOW_PRIVATE_LAN,
+        ])
+        .unwrap_or_default();
+    let mode = settings
+        .get(SETTING_REMOTE_MODE)
+        .map(|s| normalize_remote_mode(s).to_string())
         .unwrap_or_else(|| "webdav".to_string());
-    let url = db
-        .get_setting(SETTING_REMOTE_URL)
-        .ok()
-        .flatten()
+    let url = settings
+        .get(SETTING_REMOTE_URL)
+        .cloned()
         .unwrap_or_default();
-    let username = db
-        .get_setting(SETTING_REMOTE_USERNAME)
-        .ok()
-        .flatten()
+    let username = settings
+        .get(SETTING_REMOTE_USERNAME)
+        .cloned()
         .unwrap_or_default();
-    let password = db
-        .get_setting(SETTING_REMOTE_PASSWORD)
-        .ok()
-        .flatten()
+    let password = settings
+        .get(SETTING_REMOTE_PASSWORD)
+        .cloned()
         .unwrap_or_default();
-    let token = db
-        .get_setting(SETTING_REMOTE_TOKEN)
-        .ok()
-        .flatten()
+    let token = settings
+        .get(SETTING_REMOTE_TOKEN)
+        .cloned()
         .unwrap_or_default();
-    let ipc_prefix = db
-        .get_setting(SETTING_REMOTE_IPC_PREFIX)
-        .ok()
-        .flatten()
+    let ipc_prefix = settings
+        .get(SETTING_REMOTE_IPC_PREFIX)
+        .cloned()
         .unwrap_or_default();
-    let lightweight = db
-        .get_setting(SETTING_REMOTE_LIGHTWEIGHT)
-        .ok()
-        .flatten()
+    let lightweight = settings
+        .get(SETTING_REMOTE_LIGHTWEIGHT)
         .map(|v| v == "1" || v == "true")
         .unwrap_or(true);
-    let auto_mins = db
-        .get_setting(SETTING_REMOTE_AUTO_MINS)
-        .ok()
-        .flatten()
+    let auto_mins = settings
+        .get(SETTING_REMOTE_AUTO_MINS)
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map(normalize_auto_interval_mins)
         .unwrap_or(0);
-    let last_at = db
-        .get_setting(SETTING_REMOTE_LAST_AT)
-        .ok()
-        .flatten()
+    let last_at = settings
+        .get(SETTING_REMOTE_LAST_AT)
+        .cloned()
         .unwrap_or_default();
-    let last_summary = db
-        .get_setting(SETTING_REMOTE_LAST_SUMMARY)
-        .ok()
-        .flatten()
+    let last_summary = settings
+        .get(SETTING_REMOTE_LAST_SUMMARY)
+        .cloned()
         .unwrap_or_default();
-    let allow_private_lan = db
-        .get_setting(SETTING_REMOTE_ALLOW_PRIVATE_LAN)
-        .ok()
-        .flatten()
+    let allow_private_lan = settings
+        .get(SETTING_REMOTE_ALLOW_PRIVATE_LAN)
         .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
 
     (
@@ -1931,11 +1940,22 @@ pub async fn api_patent_remote_sync(
     Json(req): Json<RemoteSyncRequest>,
 ) -> Json<Value> {
     let mode = normalize_remote_mode(&req.mode).to_string();
-    let stored_allow_private_lan =
-        s.db.get_setting(SETTING_REMOTE_ALLOW_PRIVATE_LAN)
-            .ok()
-            .flatten()
-            .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
+    let db_cfg = s.db.clone();
+    let stored = tokio::task::spawn_blocking(move || {
+        db_cfg
+            .get_settings_subset(&[
+                SETTING_REMOTE_ALLOW_PRIVATE_LAN,
+                SETTING_REMOTE_PASSWORD,
+                SETTING_REMOTE_TOKEN,
+                SETTING_REMOTE_AUTO_MINS,
+            ])
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
+    let stored_allow_private_lan = stored
+        .get(SETTING_REMOTE_ALLOW_PRIVATE_LAN)
+        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
     let effective_allow_private_lan = req.allow_private_lan.unwrap_or(stored_allow_private_lan);
     let url = match validate_remote_url(&req.url, effective_allow_private_lan) {
         Ok(u) => u,
@@ -1945,16 +1965,14 @@ pub async fn api_patent_remote_sync(
         Ok(v) => v,
         Err(msg) => return Json(json!({ "status": "error", "message": msg })),
     };
-    let existing_password =
-        s.db.get_setting(SETTING_REMOTE_PASSWORD)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-    let existing_token =
-        s.db.get_setting(SETTING_REMOTE_TOKEN)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+    let existing_password = stored
+        .get(SETTING_REMOTE_PASSWORD)
+        .cloned()
+        .unwrap_or_default();
+    let existing_token = stored
+        .get(SETTING_REMOTE_TOKEN)
+        .cloned()
+        .unwrap_or_default();
     let effective_password = if req.clear_password {
         String::new()
     } else if let Some(p) = req.password.as_deref().filter(|p| !p.is_empty()) {
@@ -1972,9 +1990,8 @@ pub async fn api_patent_remote_sync(
     let effective_auto_mins = if let Some(raw_mins) = req.auto_interval_mins {
         normalize_auto_interval_mins(raw_mins)
     } else {
-        s.db.get_setting(SETTING_REMOTE_AUTO_MINS)
-            .ok()
-            .flatten()
+        stored
+            .get(SETTING_REMOTE_AUTO_MINS)
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map(normalize_auto_interval_mins)
             .unwrap_or(0)

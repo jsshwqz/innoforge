@@ -141,10 +141,10 @@
             if (data.status === 'ok' && data.url) {
                 showPdfPreview(data.url);
             } else {
-                alert(data.message || 'PDF 存储失败');
+                showToast(data.message || 'PDF 存储失败', 'error');
             }
         } catch(e) {
-            alert('PDF 预览失败: ' + e.message);
+            showToast('PDF 预览失败: ' + e.message, 'error');
         }
     }
 
@@ -354,7 +354,7 @@
     function confirmPaste() {
         var title = document.getElementById('paste-title').value.trim() || '粘贴文本';
         var content = document.getElementById('paste-content').value.trim();
-        if (!content) { alert('请粘贴文本内容'); return; }
+        if (!content) { showToast('请粘贴文本内容', 'warn'); return; }
 
         uploadedData[pasteTarget] = { title: title, content: content };
 
@@ -578,7 +578,7 @@
             a.click();
             URL.revokeObjectURL(a.href);
         } catch (e) {
-            alert('导出 Word 失败: ' + e.message);
+            showToast('导出 Word 失败: ' + e.message, 'error');
         }
     }
 
@@ -586,7 +586,7 @@
     async function doCompare() {
         var my = getMyPatent();
         var refs = getRefs();
-        if (!my || refs.length === 0) { alert('请填写我的专利和至少一个对比文件'); return; }
+        if (!my || refs.length === 0) { showToast('请填写我的专利和至少一个对比文件', 'warn'); return; }
 
         var allItems = [my].concat(refs);
         if (allItems.length === 2) {
@@ -626,8 +626,8 @@
     async function doInventiveness() {
         var my = getMyPatent();
         var refs = getRefs();
-        if (!my) { alert('请填写「我的专利」或上传 PDF'); return; }
-        if (refs.length === 0) { alert('请添加至少一个对比文件'); return; }
+        if (!my) { showToast('请填写「我的专利」或上传 PDF', 'warn'); return; }
+        if (refs.length === 0) { showToast('请添加至少一个对比文件', 'warn'); return; }
 
         setLoading('正在进行创造性三步法分析（可能需要1-2分钟）...');
         try {
@@ -654,7 +654,7 @@
 
     // ── Generate Office Action from Inventiveness Analysis context ──
     async function doGenerateOAFromAnalysis() {
-        if (!lastAnalysisContext) { alert('请先完成创造性分析'); return; }
+        if (!lastAnalysisContext) { showToast('请先完成创造性分析', 'warn'); return; }
         var ctx = lastAnalysisContext;
         setLoading('正在基于创造性分析结果生成意见陈述书（可能需要2-3分钟）...');
         try {
@@ -690,8 +690,8 @@
         var my = getMyPatent();
         var oa = getOA();
         var refs = getRefs();
-        if (!my) { alert('请填写「我的专利」或上传 PDF'); return; }
-        if (!oa) { alert('请上传或粘贴审查意见通知书'); return; }
+        if (!my) { showToast('请填写「我的专利」或上传 PDF', 'warn'); return; }
+        if (!oa) { showToast('请上传或粘贴审查意见通知书', 'warn'); return; }
 
         setLoading('正在生成一审答复方案（深度分析，可能需要2-3分钟）...');
         try {
@@ -1203,7 +1203,7 @@
             a.click();
             URL.revokeObjectURL(a.href);
         } catch (err) {
-            alert('导出 Word 失败: ' + err.message);
+            showToast('导出 Word 失败: ' + err.message, 'error');
         } finally {
             if (docxBtn) {
                 docxBtn.disabled = false;
@@ -1280,10 +1280,10 @@
                 container.appendChild(div);
                 container.scrollTop = container.scrollHeight;
             } else {
-                alert(data.error || '导出失败');
+                showToast(data.error || '导出失败', 'error');
             }
         } catch(e) {
-            alert('请求失败: ' + e.message);
+            showToast('请求失败: ' + e.message, 'error');
         }
         btn.textContent = t('compare.exportConclusions');
         btn.disabled = false;
@@ -1558,7 +1558,7 @@
             }
             saveCompareWorkspaceState();
         } catch (err) {
-            alert('拖拽文件解析失败 (' + file.name + '): ' + err.message);
+            showToast('拖拽文件解析失败 (' + file.name + '): ' + err.message, 'error');
         }
     }
 

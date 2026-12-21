@@ -214,8 +214,14 @@ pub async fn api_idea_submit(
         discussion_summary: String::new(),
     };
 
-    if let Err(e) = s.db.insert_idea(&idea) {
-        return Json(json!({"status": "error", "message": e.to_string()}));
+    let db = s.db.clone();
+    let idea_to_insert = idea;
+    match tokio::task::spawn_blocking(move || db.insert_idea(&idea_to_insert)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Json(json!({"status": "error", "message": e.to_string()})),
+        Err(e) => {
+            return Json(json!({"status": "error", "message": format!("task join error: {e}")}));
+        }
     }
 
     Json(json!({"status": "ok", "id": id}))
@@ -230,22 +236,29 @@ pub async fn api_idea_analyze(
         return Json(json!({"status": "error", "message": "missing idea id"}));
     }
 
-    let idea = match s.db.get_idea(id) {
-        Ok(Some(i)) => i,
-        _ => return Json(json!({"status": "error", "message": "idea not found"})),
-    };
-    if let Err(breaker_msg) = s.db.check_ai_budget_circuit_breaker(Some(id)) {
-        return Json(json!({"status": "error", "message": breaker_msg}));
-    }
-
-    // Mark as analyzing
-    {
+    let db_init = s.db.clone();
+    let id_owned = id.to_string();
+    let init_res = tokio::task::spawn_blocking(move || {
+        let idea = db_init.get_idea(&id_owned).ok().flatten();
+        let Some(idea) = idea else {
+            return Err("idea not found".to_string());
+        };
+        db_init.check_ai_budget_circuit_breaker(Some(&id_owned))?;
         let mut idea_mut = idea.clone();
         idea_mut.status = "analyzing".into();
-        if let Err(e) = s.db.update_idea(&idea_mut) {
+        if let Err(e) = db_init.update_idea(&idea_mut) {
             tracing::error!("Failed to update idea {} status: {}", idea.id, e);
         }
-    }
+        Ok(idea)
+    })
+    .await;
+    let idea = match init_res {
+        Ok(Ok(i)) => i,
+        Ok(Err(msg)) => return Json(json!({"status": "error", "message": msg})),
+        Err(e) => {
+            return Json(json!({"status": "error", "message": format!("task join error: {e}")}));
+        }
+    };
 
     // Run pipeline in quick mode (synchronous await)
     let config = s.config.read().unwrap_or_else(|e| e.into_inner()).clone();
@@ -470,11 +483,13 @@ pub async fn api_idea_evidence(
     State(s): State<AppState>,
     Path(idea_id): Path<String>,
 ) -> Json<serde_json::Value> {
-    match s.db.get_evidence_by_idea(&idea_id) {
-        Ok(evidences) => {
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || db.get_evidence_by_idea(&idea_id)).await {
+        Ok(Ok(evidences)) => {
             Json(json!({"status": "ok", "evidence": evidences, "count": evidences.len()}))
         }
-        Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
+        Ok(Err(e)) => Json(json!({"status": "error", "message": e.to_string()})),
+        Err(e) => Json(json!({"status": "error", "message": format!("task join error: {e}")})),
     }
 }
 
@@ -487,20 +502,28 @@ pub async fn api_idea_kernel_report(
     State(s): State<AppState>,
     Path(idea_id): Path<String>,
 ) -> Json<serde_json::Value> {
-    // idea 存在性先行（与 evidence 路由一致的错误语义）
-    match s.db.get_idea(&idea_id) {
-        Ok(Some(_)) => {}
-        _ => return Json(json!({"status": "error", "message": "创意不存在"})),
-    }
-    let (context_json, current_step) = match s.db.load_pipeline_snapshot(&idea_id) {
-        Ok(Some(snapshot)) => snapshot,
-        Ok(None) => {
+    let db = s.db.clone();
+    let loaded = tokio::task::spawn_blocking(move || {
+        let idea = db.get_idea(&idea_id).ok().flatten();
+        if idea.is_none() {
+            return Ok(None);
+        }
+        db.load_pipeline_snapshot(&idea_id).map(Some)
+    })
+    .await;
+    let (context_json, current_step) = match loaded {
+        Ok(Ok(None)) => return Json(json!({"status": "error", "message": "创意不存在"})),
+        Ok(Ok(Some(Some(snapshot)))) => snapshot,
+        Ok(Ok(Some(None))) => {
             return Json(json!({
                 "status": "no_snapshot",
                 "message": "该创意尚无流水线快照（未跑过分析）"
             }))
         }
-        Err(e) => return Json(json!({"status": "error", "message": e.to_string()})),
+        Ok(Err(e)) => return Json(json!({"status": "error", "message": e.to_string()})),
+        Err(e) => {
+            return Json(json!({"status": "error", "message": format!("task join error: {e}")}));
+        }
     };
     let ctx = match serde_json::from_str::<crate::pipeline::context::PipelineContext>(&context_json)
     {
@@ -614,25 +637,33 @@ pub async fn api_idea_chat(
         req.depth.as_str()
     };
 
-    // Get the idea for context
-    let idea = match s.db.get_idea(&idea_id) {
-        Ok(Some(i)) => i,
-        _ => return Json(json!({"error": "创意不存在"})),
+    let db_chat_init = s.db.clone();
+    let idea_id_init = idea_id.clone();
+    let chat_init = tokio::task::spawn_blocking(move || {
+        let Some(idea) = db_chat_init.get_idea(&idea_id_init).ok().flatten() else {
+            return Err("创意不存在".to_string());
+        };
+        db_chat_init.check_ai_budget_circuit_breaker(Some(&idea_id_init))?;
+        let history = db_chat_init
+            .get_idea_messages(&idea_id_init)
+            .unwrap_or_default();
+        let summary = db_chat_init
+            .get_idea_summary(&idea_id_init)
+            .unwrap_or_default();
+        Ok((idea, history, summary))
+    })
+    .await;
+    let (idea, history, mut summary) = match chat_init {
+        Ok(Ok(tuple)) => tuple,
+        Ok(Err(msg)) => return Json(json!({"error": msg})),
+        Err(e) => return Json(json!({"error": format!("task join error: {e}")})),
     };
-    if let Err(breaker_msg) = s.db.check_ai_budget_circuit_breaker(Some(&idea_id)) {
-        return Json(json!({"error": breaker_msg}));
-    }
-
-    // Get previous messages for context
-    let history = s.db.get_idea_messages(&idea_id).unwrap_or_default();
 
     // === 渐进式分层摘要 ===
     // 策略：每当消息超过阈值时，只压缩新增的旧消息为结构化片段，追加到已有摘要
     // 当摘要累积超过 2000 字时，做二级压缩（多段合并为精华版）
     let auto_summary_threshold = 8; // 超过这个数触发自动总结
     let keep_recent = 6; // 保留最近 N 条消息
-
-    let mut summary = s.db.get_idea_summary(&idea_id).unwrap_or_default();
     if history.len() > auto_summary_threshold {
         // 计算上次已压缩的消息数（从摘要中解析标记，或按 keep_recent 推算）
         let compressed_count = if summary.is_empty() {
@@ -673,8 +704,18 @@ pub async fn api_idea_chat(
                     .unwrap_or_else(|e| e.into_inner())
                     .ai_client();
                 if let Ok(compressed) = ai_tmp.chat(&compress_prompt, None).await {
-                    let _ =
-                        s.db.log_ai_call(&ai_tmp, "idea-history-compress", Some(&idea_id), None);
+                    let db_log = s.db.clone();
+                    let ai_log = ai_tmp.clone();
+                    let idea_log = idea_id.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = db_log.log_ai_call(
+                            &ai_log,
+                            "idea-history-compress",
+                            Some(&idea_log),
+                            None,
+                        );
+                    })
+                    .await;
                     // 追加新段到已有摘要（不覆盖）
                     let new_segment = format!(
                         "\n【第 {}-{} 轮摘要】\n{}",
@@ -690,12 +731,18 @@ pub async fn api_idea_chat(
                             updated_summary
                         );
                         if let Ok(merged) = ai_tmp.chat(&merge_prompt, None).await {
-                            let _ = s.db.log_ai_call(
-                                &ai_tmp,
-                                "idea-summary-merge",
-                                Some(&idea_id),
-                                None,
-                            );
+                            let db_log2 = s.db.clone();
+                            let ai_log2 = ai_tmp.clone();
+                            let idea_log2 = idea_id.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _ = db_log2.log_ai_call(
+                                    &ai_log2,
+                                    "idea-summary-merge",
+                                    Some(&idea_log2),
+                                    None,
+                                );
+                            })
+                            .await;
                             tracing::info!(
                                 "[CHAT] L2 merge: {} chars → {} chars",
                                 updated_summary.chars().count(),
@@ -709,7 +756,13 @@ pub async fn api_idea_chat(
                         updated_summary
                     };
 
-                    let _ = s.db.update_idea_summary(&idea_id, &final_summary);
+                    let db_sum = s.db.clone();
+                    let idea_sum = idea_id.clone();
+                    let sum_val = final_summary.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = db_sum.update_idea_summary(&idea_sum, &sum_val);
+                    })
+                    .await;
                     summary = final_summary;
                     tracing::info!(
                         "[CHAT] Incremental compress: rounds {}-{} ({} messages)",
@@ -773,7 +826,11 @@ pub async fn api_idea_chat(
     }
 
     // 注入创意记忆（pipeline finalize 自动沉淀 + 记忆面板手动维护的跨会话知识）
-    if let Ok(entries) = s.db.get_memory_entries(&idea_id) {
+    let db_mem = s.db.clone();
+    let idea_mem = idea_id.clone();
+    if let Ok(Ok(entries)) =
+        tokio::task::spawn_blocking(move || db_mem.get_memory_entries(&idea_mem)).await
+    {
         if let Some(block) = build_memory_context(&entries) {
             system_context.push_str(&block);
         }
@@ -904,10 +961,18 @@ pub async fn api_idea_chat(
 
     // Persist only the user text and attachment names; avoid duplicating document bodies in chat history.
     let user_msg_id = uuid::Uuid::new_v4().to_string();
-    if let Err(e) =
-        s.db.add_idea_message(&user_msg_id, &idea_id, "user", &stored_user_message)
+    let db_um = s.db.clone();
+    let um_id = user_msg_id.clone();
+    let idea_um = idea_id.clone();
+    let um_text = stored_user_message.clone();
+    match tokio::task::spawn_blocking(move || {
+        db_um.add_idea_message(&um_id, &idea_um, "user", &um_text)
+    })
+    .await
     {
-        return Json(json!({ "error": format!("保存消息失败: {}", e) }));
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Json(json!({ "error": format!("保存消息失败: {}", e) })),
+        Err(e) => return Json(json!({ "error": format!("保存消息任务异常: {}", e) })),
     }
 
     // Call AI with full message history (preserves multi-turn context)
@@ -955,7 +1020,13 @@ pub async fn api_idea_chat(
     };
     // 记录 AI 调用成本（仅记录成功的调用；provider 取真实服务商名，不再误填为调用类型）
     if ai_result.is_ok() {
-        let _ = s.db.log_ai_call(&ai, "idea-chat", Some(&idea_id), None);
+        let db_log = s.db.clone();
+        let ai_log = ai.clone();
+        let idea_log = idea_id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = db_log.log_ai_call(&ai_log, "idea-chat", Some(&idea_log), None);
+        })
+        .await;
     }
     let ai_response = match ai_result {
         Ok(content) => content,
@@ -985,8 +1056,14 @@ pub async fn api_idea_chat(
 
     // Save AI response to DB
     let ai_msg_id = uuid::Uuid::new_v4().to_string();
-    let _ =
-        s.db.add_idea_message(&ai_msg_id, &idea_id, "assistant", &ai_response);
+    let db_am = s.db.clone();
+    let am_id = ai_msg_id.clone();
+    let idea_am = idea_id.clone();
+    let am_text = ai_response.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = db_am.add_idea_message(&am_id, &idea_am, "assistant", &am_text);
+    })
+    .await;
 
     Json(json!({
         "status": "ok",
@@ -1003,9 +1080,11 @@ pub async fn api_idea_token_usage(
     State(s): State<AppState>,
     Path(idea_id): Path<String>,
 ) -> Json<serde_json::Value> {
-    match s.db.get_idea_token_summary(&idea_id) {
-        Ok(summary) => Json(summary),
-        Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || db.get_idea_token_summary(&idea_id)).await {
+        Ok(Ok(summary)) => Json(summary),
+        Ok(Err(e)) => Json(json!({"status": "error", "message": e.to_string()})),
+        Err(e) => Json(json!({"status": "error", "message": format!("task join error: {e}")})),
     }
 }
 
@@ -1014,8 +1093,9 @@ pub async fn api_idea_messages(
     State(s): State<AppState>,
     Path(idea_id): Path<String>,
 ) -> Json<serde_json::Value> {
-    match s.db.get_idea_messages(&idea_id) {
-        Ok(msgs) => {
+    let db = s.db.clone();
+    match tokio::task::spawn_blocking(move || db.get_idea_messages(&idea_id)).await {
+        Ok(Ok(msgs)) => {
             let list: Vec<serde_json::Value> = msgs
                 .into_iter()
                 .map(|(id, role, content, created_at)| {
@@ -1029,7 +1109,8 @@ pub async fn api_idea_messages(
                 .collect();
             Json(json!({ "messages": list }))
         }
-        Err(e) => Json(json!({ "error": format!("{}", e) })),
+        Ok(Err(e)) => Json(json!({ "error": format!("{}", e) })),
+        Err(e) => Json(json!({ "error": format!("task join error: {}", e) })),
     }
 }
 
@@ -1126,13 +1207,23 @@ pub async fn api_idea_pipeline(
         return Json(json!({"status": "error", "message": "缺少创意 ID"}));
     }
 
-    let mut idea = match s.db.get_idea(id) {
-        Ok(Some(i)) => i,
-        _ => return Json(json!({"status": "error", "message": "创意不存在"})),
+    let db_pipe = s.db.clone();
+    let id_pipe = id.to_string();
+    let pipe_init = tokio::task::spawn_blocking(move || {
+        let Some(idea) = db_pipe.get_idea(&id_pipe).ok().flatten() else {
+            return Err("创意不存在".to_string());
+        };
+        db_pipe.check_ai_budget_circuit_breaker(Some(&id_pipe))?;
+        Ok(idea)
+    })
+    .await;
+    let mut idea = match pipe_init {
+        Ok(Ok(i)) => i,
+        Ok(Err(msg)) => return Json(json!({"status": "error", "message": msg})),
+        Err(e) => {
+            return Json(json!({"status": "error", "message": format!("task join error: {e}")}));
+        }
     };
-    if let Err(breaker_msg) = s.db.check_ai_budget_circuit_breaker(Some(id)) {
-        return Json(json!({"status": "error", "message": breaker_msg}));
-    }
 
     // 幂等去重：若该创意已有活跃流水线通道，直接复用并由 SSE 回放已完成的进度事件，避免重复扣费
     {
@@ -1151,7 +1242,12 @@ pub async fn api_idea_pipeline(
 
     // 启动前立刻置为 analyzing，避免前端轮询 /report 时误把旧 pending 状态当成已完成
     idea.status = "analyzing".into();
-    let _ = s.db.update_idea(&idea);
+    let db_status = s.db.clone();
+    let idea_status = idea.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = db_status.update_idea(&idea_status);
+    })
+    .await;
 
     // 创建带回放缓存的进度广播通道 / Create broadcast channel with replay buffer
     let tx = register_pipeline_channel(&s, id);
@@ -1306,16 +1402,31 @@ pub async fn api_idea_resume(
     Path(id): Path<String>,
 ) -> Json<serde_json::Value> {
     // 若该创意尚无快照（例如仅在对话区聊过的 pending 创意），自动无缝转为全新启动 15 步深度推演
-    match s.db.load_pipeline_snapshot(&id) {
-        Ok(Some(_)) => {}
-        Ok(None) => {
+    let db_snap = s.db.clone();
+    let id_snap = id.clone();
+    let snap_check = tokio::task::spawn_blocking(move || {
+        let has_snap = db_snap.load_pipeline_snapshot(&id_snap)?;
+        if has_snap.is_none() {
+            return Ok::<_, anyhow::Error>(None);
+        }
+        if let Err(breaker_msg) = db_snap.check_ai_budget_circuit_breaker(Some(&id_snap)) {
+            return Ok(Some(Err(breaker_msg)));
+        }
+        Ok(Some(Ok(())))
+    })
+    .await;
+    match snap_check {
+        Ok(Ok(Some(Ok(())))) => {}
+        Ok(Ok(None)) => {
             return api_idea_pipeline(State(s), Json(json!({ "id": id }))).await;
         }
-        Err(e) => return Json(json!({"status": "error", "message": e.to_string()})),
-    }
-
-    if let Err(breaker_msg) = s.db.check_ai_budget_circuit_breaker(Some(&id)) {
-        return Json(json!({"status": "error", "message": breaker_msg}));
+        Ok(Ok(Some(Err(breaker_msg)))) => {
+            return Json(json!({"status": "error", "message": breaker_msg}));
+        }
+        Ok(Err(e)) => return Json(json!({"status": "error", "message": e.to_string()})),
+        Err(e) => {
+            return Json(json!({"status": "error", "message": format!("task join error: {e}")}));
+        }
     }
     // 幂等去重：若该创意已有活跃流水线通道，避免重复触发并发续跑导致双倍扣费
     {
@@ -1331,10 +1442,15 @@ pub async fn api_idea_resume(
             }
         }
     }
-    if let Ok(Some(mut idea)) = s.db.get_idea(&id) {
-        idea.status = "analyzing".into();
-        let _ = s.db.update_idea(&idea);
-    }
+    let db_mark = s.db.clone();
+    let id_mark = id.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(Some(mut idea)) = db_mark.get_idea(&id_mark) {
+            idea.status = "analyzing".into();
+            let _ = db_mark.update_idea(&idea);
+        }
+    })
+    .await;
 
     // 续跑同样建立带回放缓存的 SSE 进度广播通道，确保前端 15 步进度条实时更新
     let tx = register_pipeline_channel(&s, &id);

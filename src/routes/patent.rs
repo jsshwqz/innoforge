@@ -22,14 +22,17 @@ pub async fn api_fetch_patent(
     let src = req.source.as_deref().unwrap_or("epo");
     match fetch_patent(&req.patent_number, src).await {
         Ok(p) => {
-            match s.db.insert_patent(&p) {
+            let db = s.db.clone();
+            let p_clone = p.clone();
+            let _ = tokio::task::spawn_blocking(move || match db.insert_patent(&p_clone) {
                 Ok(id) => crate::db::vector::try_compute_and_save_embedding(
-                    &s.db,
+                    &db,
                     &id,
-                    &format!("{} {}", p.title, p.abstract_text),
+                    &format!("{} {}", p_clone.title, p_clone.abstract_text),
                 ),
-                Err(e) => tracing::warn!("Failed to cache patent {}: {}", p.patent_number, e),
-            }
+                Err(e) => tracing::warn!("Failed to cache patent {}: {}", p_clone.patent_number, e),
+            })
+            .await;
             Json(json!({"status":"ok","patent":p}))
         }
         Err(e) => Json(json!({"status":"error","message":e.to_string()})),
@@ -41,8 +44,10 @@ pub async fn api_enrich_patent(
     State(s): State<AppState>,
 ) -> Json<serde_json::Value> {
     println!("[ENRICH] patent id={}", id);
-    let patent = match s.db.get_patent(&id) {
-        Ok(Some(p)) => p,
+    let db = s.db.clone();
+    let id_for_get = id.clone();
+    let patent = match tokio::task::spawn_blocking(move || db.get_patent(&id_for_get)).await {
+        Ok(Ok(Some(p))) => p,
         _ => return Json(json!({"status":"error","message":"Patent not found"})),
     };
     // Only skip if we have claims AND real extracted/fetched images already
@@ -75,7 +80,9 @@ pub async fn api_enrich_patent(
                 }
                 let data_urls: Vec<String> = drawings.into_iter().map(|d| d.data_url).collect();
                 updated.images = serde_json::to_string(&data_urls).unwrap_or_else(|_| "[]".into());
-                let _ = s.db.insert_patent(&updated);
+                let db = s.db.clone();
+                let updated_save = updated.clone();
+                let _ = tokio::task::spawn_blocking(move || db.insert_patent(&updated_save)).await;
                 return Json(json!({"status":"ok","patent":updated}));
             }
         }
@@ -273,18 +280,23 @@ pub async fn api_enrich_patent(
                             }
                         }
                     }
-                    match s.db.insert_patent(&updated) {
-                        Ok(id) => crate::db::vector::try_compute_and_save_embedding(
-                            &s.db,
-                            &id,
-                            &format!("{} {}", updated.title, updated.abstract_text),
-                        ),
-                        Err(e) => tracing::warn!(
-                            "Failed to save enriched patent {}: {}",
-                            updated.patent_number,
-                            e
-                        ),
-                    }
+                    let db = s.db.clone();
+                    let updated_save = updated.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        match db.insert_patent(&updated_save) {
+                            Ok(id) => crate::db::vector::try_compute_and_save_embedding(
+                                &db,
+                                &id,
+                                &format!("{} {}", updated_save.title, updated_save.abstract_text),
+                            ),
+                            Err(e) => tracing::warn!(
+                                "Failed to save enriched patent {}: {}",
+                                updated_save.patent_number,
+                                e
+                            ),
+                        }
+                    })
+                    .await;
                     println!(
                         "[ENRICH] Updated patent {} with claims_len={} desc_len={}",
                         updated.patent_number,
@@ -315,16 +327,23 @@ pub async fn api_enrich_patent_free(
     let result = crate::search::enrichment::enrich_patent_free(&s.db, &id).await;
     match result {
         crate::search::enrichment::EnrichResult::AlreadyEnriched => {
-            // 查库返回已有全文的专利
-            match s.db.get_patent(&id) {
-                Ok(Some(p)) => Json(json!({"status":"ok","message":"Already enriched","patent":p})),
+            let db = s.db.clone();
+            match tokio::task::spawn_blocking(move || db.get_patent(&id)).await {
+                Ok(Ok(Some(p))) => {
+                    Json(json!({"status":"ok","message":"Already enriched","patent":p}))
+                }
                 _ => Json(json!({"status":"ok","message":"Already enriched"})),
             }
         }
-        crate::search::enrichment::EnrichResult::Enriched { .. } => match s.db.get_patent(&id) {
-            Ok(Some(p)) => Json(json!({"status":"ok","patent":p})),
-            _ => Json(json!({"status":"ok","message":"Enriched but patent not found on re-read"})),
-        },
+        crate::search::enrichment::EnrichResult::Enriched { .. } => {
+            let db = s.db.clone();
+            match tokio::task::spawn_blocking(move || db.get_patent(&id)).await {
+                Ok(Ok(Some(p))) => Json(json!({"status":"ok","patent":p})),
+                _ => Json(
+                    json!({"status":"ok","message":"Enriched but patent not found on re-read"}),
+                ),
+            }
+        }
         crate::search::enrichment::EnrichResult::CooldownSkipped { remaining_secs } => {
             Json(json!({
                 "status": "cooldown",
@@ -349,8 +368,9 @@ pub async fn api_extract_patent_pdf_drawings(
     Path(id): Path<String>,
     State(s): State<AppState>,
 ) -> Json<serde_json::Value> {
-    let patent = match s.db.get_patent(&id) {
-        Ok(Some(p)) => p,
+    let db = s.db.clone();
+    let patent = match tokio::task::spawn_blocking(move || db.get_patent(&id)).await {
+        Ok(Ok(Some(p))) => p,
         _ => return Json(json!({"status":"error","message":"Patent not found"})),
     };
 
@@ -378,7 +398,9 @@ pub async fn api_extract_patent_pdf_drawings(
                 updated.pdf_url = norm_pdf;
             }
             updated.images = serde_json::to_string(&data_urls).unwrap_or_else(|_| "[]".into());
-            let _ = s.db.insert_patent(&updated);
+            let db = s.db.clone();
+            let updated_save = updated.clone();
+            let _ = tokio::task::spawn_blocking(move || db.insert_patent(&updated_save)).await;
             Json(json!({
                 "status": "ok",
                 "count": data_urls.len(),
@@ -393,11 +415,48 @@ pub async fn api_extract_patent_pdf_drawings(
     }
 }
 
+static LAST_BACKFILL_STATUS: std::sync::OnceLock<
+    std::sync::Mutex<HashMap<usize, serde_json::Value>>,
+> = std::sync::OnceLock::new();
+
+fn backfill_status_cache() -> &'static std::sync::Mutex<HashMap<usize, serde_json::Value>> {
+    LAST_BACKFILL_STATUS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn bulk_write_busy_backfill_status(db_ptr: usize) -> serde_json::Value {
+    let cached = backfill_status_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&db_ptr)
+        .cloned();
+    let mut payload = cached.unwrap_or_else(|| json!({}));
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("status".to_string(), json!("busy"));
+        obj.insert("bulk_write_active".to_string(), json!(true));
+        obj.insert("stale".to_string(), json!(true));
+        obj.insert(
+            "message".to_string(),
+            json!("后台批量导库进行中，已暂停全表进度扫描以避免阻塞，完成后自动恢复"),
+        );
+    }
+    payload
+}
+
 /// GET /api/patents/backfill-status — 查询存量专利向量 (`char-tfidf-v2`) 与分块 (`patent_chunks`) 覆盖进度
 pub async fn api_patents_backfill_status(State(s): State<AppState>) -> Json<serde_json::Value> {
+    let db_ptr = Arc::as_ptr(&s.db) as usize;
+    if s.db.is_bulk_write_active() {
+        return Json(bulk_write_busy_backfill_status(db_ptr));
+    }
     let db = s.db.clone();
     match tokio::task::spawn_blocking(move || db.get_backfill_index_status()).await {
-        Ok(Ok(val)) => Json(val),
+        Ok(Ok(val)) => {
+            backfill_status_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(db_ptr, val.clone());
+            Json(val)
+        }
         Ok(Err(e)) => Json(json!({"status": "error", "message": e.to_string()})),
         Err(e) => Json(json!({"status": "error", "message": format!("task join error: {e}")})),
     }
@@ -408,6 +467,15 @@ pub async fn api_patents_backfill_index(
     State(s): State<AppState>,
     body: Option<Json<serde_json::Value>>,
 ) -> Json<serde_json::Value> {
+    if s.db.is_bulk_write_active() {
+        return Json(json!({
+            "status": "busy",
+            "bulk_write_active": true,
+            "processed": 0,
+            "done": false,
+            "message": "后台批量导库进行中，已暂缓向量与分块回填，请待导库结束后继续"
+        }));
+    }
     let batch_size = body
         .as_ref()
         .and_then(|b| b.get("batch_size"))
@@ -428,9 +496,13 @@ pub async fn api_patent_numeral_check(
     Path(id): Path<String>,
     State(s): State<AppState>,
 ) -> Json<serde_json::Value> {
-    let patent = match s.db.get_patent(&id) {
-        Ok(Some(p)) => p,
-        _ => return Json(json!({"status": "error", "message": "Patent not found"})),
+    let db = s.db.clone();
+    let patent_opt = match tokio::task::spawn_blocking(move || db.get_patent(&id)).await {
+        Ok(Ok(p)) => p,
+        Ok(Err(_)) | Err(_) => None,
+    };
+    let Some(patent) = patent_opt else {
+        return Json(json!({"status": "error", "message": "Patent not found"}));
     };
     let report = crate::ai::strategy_arbitration::part_topology::check_numeral_consistency(
         &patent.claims,
@@ -568,11 +640,18 @@ pub async fn api_patent_lookup(
     let auto_fetch = params.get("fetch").is_some_and(|v| v == "true");
 
     // Try normalized search first, then exact match as fallback
-    let result =
-        s.db.find_patent_by_number(&patent_number)
+    let db_lookup = s.db.clone();
+    let pn_lookup = patent_number.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        db_lookup
+            .find_patent_by_number(&pn_lookup)
             .ok()
             .flatten()
-            .or_else(|| s.db.get_patent(&patent_number).ok().flatten());
+            .or_else(|| db_lookup.get_patent(&pn_lookup).ok().flatten())
+    })
+    .await
+    .ok()
+    .flatten();
 
     if let Some(p) = result {
         return Json(json!({
@@ -593,16 +672,24 @@ pub async fn api_patent_lookup(
     if auto_fetch {
         match fetch_patent(&patent_number, "epo").await {
             Ok(p) => {
-                let pn = p.patent_number.clone();
-                match s.db.insert_patent(&p) {
-                    Ok(id) => crate::db::vector::try_compute_and_save_embedding(
-                        &s.db,
-                        &id,
-                        &format!("{} {}", p.title, p.abstract_text),
-                    ),
-                    Err(e) => tracing::warn!("Failed to cache patent {}: {}", pn, e),
-                }
-                if let Ok(Some(fp)) = s.db.find_patent_by_number(&patent_number) {
+                let db_save = s.db.clone();
+                let pn_refetch = patent_number.clone();
+                let cached = tokio::task::spawn_blocking(move || {
+                    let pn = p.patent_number.clone();
+                    match db_save.insert_patent(&p) {
+                        Ok(id) => crate::db::vector::try_compute_and_save_embedding(
+                            &db_save,
+                            &id,
+                            &format!("{} {}", p.title, p.abstract_text),
+                        ),
+                        Err(e) => tracing::warn!("Failed to cache patent {}: {}", pn, e),
+                    }
+                    db_save.find_patent_by_number(&pn_refetch).ok().flatten()
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(fp) = cached {
                     return Json(json!({
                         "status": "ok",
                         "patent": {
@@ -645,7 +732,6 @@ pub async fn api_resolve_chinese_titles(
     State(s): State<AppState>,
     Json(req): Json<ResolveTitlesRequest>,
 ) -> Json<serde_json::Value> {
-    let mut resolved_titles: HashMap<String, String> = HashMap::new();
     let api_key_opt = s
         .config
         .read()
@@ -654,32 +740,34 @@ pub async fn api_resolve_chinese_titles(
 
     // 限制单批最多 15 个，防止突发流量
     let items: Vec<ResolveTitleItem> = req.patents.into_iter().take(15).collect();
-    let mut need_fetch: Vec<(String, String)> = Vec::new(); // (id, patent_number)
-
-    for item in items {
-        // 1. 先查本地数据库：如果已经存在中文标题，直接复用
-        if let Ok(Some(p)) = s.db.get_patent(&item.id) {
-            if p.title
-                .chars()
-                .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
-            {
-                resolved_titles.insert(item.id.clone(), p.title);
-                continue;
+    let db_titles = s.db.clone();
+    let (mut resolved_titles, need_fetch) = tokio::task::spawn_blocking(move || {
+        let mut resolved: HashMap<String, String> = HashMap::new();
+        let mut pending: Vec<(String, String)> = Vec::new();
+        for item in items {
+            let existing = db_titles.get_patent(&item.id).ok().flatten();
+            if let Some(ref p) = existing {
+                if p.title
+                    .chars()
+                    .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+                {
+                    resolved.insert(item.id.clone(), p.title.clone());
+                    continue;
+                }
+            }
+            let pn = item
+                .patent_number
+                .or_else(|| existing.map(|p| p.patent_number));
+            if let Some(pn) = pn {
+                if pn.to_uppercase().starts_with("CN") {
+                    pending.push((item.id, pn));
+                }
             }
         }
-        let pn = item.patent_number.or_else(|| {
-            s.db.get_patent(&item.id)
-                .ok()
-                .flatten()
-                .map(|p| p.patent_number)
-        });
-        if let Some(pn) = pn {
-            let is_cn = pn.to_uppercase().starts_with("CN");
-            if is_cn {
-                need_fetch.push((item.id, pn));
-            }
-        }
-    }
+        (resolved, pending)
+    })
+    .await
+    .unwrap_or_default();
 
     // 2. 针对库中缺失中文标题的项，若配置了 SerpAPI Key 则并发拉取详情中的中文标题
     if let Some(ref api_key) = api_key_opt {
@@ -714,11 +802,21 @@ pub async fn api_resolve_chinese_titles(
                 }));
             }
 
+            let mut updates: Vec<(String, String)> = Vec::new();
             for task in tasks {
                 if let Ok(Some((id, chinese_title))) = task.await {
-                    let _ = s.db.update_patent_title(&id, &chinese_title);
-                    resolved_titles.insert(id, chinese_title);
+                    resolved_titles.insert(id.clone(), chinese_title.clone());
+                    updates.push((id, chinese_title));
                 }
+            }
+            if !updates.is_empty() {
+                let db_upd = s.db.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    for (id, title) in updates {
+                        let _ = db_upd.update_patent_title(&id, &title);
+                    }
+                })
+                .await;
             }
         }
     }
@@ -741,11 +839,18 @@ pub async fn api_patent_lookup_and_fetch(
     }
 
     // 1. Try local DB with normalized search
-    let local =
-        s.db.find_patent_by_number(patent_number)
+    let db_local = s.db.clone();
+    let pn_local = patent_number.to_string();
+    let local = tokio::task::spawn_blocking(move || {
+        db_local
+            .find_patent_by_number(&pn_local)
             .ok()
             .flatten()
-            .or_else(|| s.db.get_patent(patent_number).ok().flatten());
+            .or_else(|| db_local.get_patent(&pn_local).ok().flatten())
+    })
+    .await
+    .ok()
+    .flatten();
 
     if let Some(p) = local {
         return Json(json!({
@@ -766,17 +871,26 @@ pub async fn api_patent_lookup_and_fetch(
     // 2. Fetch from EPO online
     match fetch_patent(patent_number, "epo").await {
         Ok(p) => {
-            let pn = p.patent_number.clone();
-            match s.db.insert_patent(&p) {
-                Ok(id) => crate::db::vector::try_compute_and_save_embedding(
-                    &s.db,
-                    &id,
-                    &format!("{} {}", p.title, p.abstract_text),
-                ),
-                Err(e) => tracing::warn!("Failed to cache fetched patent {}: {}", pn, e),
-            }
+            let db_save = s.db.clone();
+            let pn_refetch = patent_number.to_string();
+            let p_for_save = p.clone();
+            let cached = tokio::task::spawn_blocking(move || {
+                let pn = p_for_save.patent_number.clone();
+                match db_save.insert_patent(&p_for_save) {
+                    Ok(id) => crate::db::vector::try_compute_and_save_embedding(
+                        &db_save,
+                        &id,
+                        &format!("{} {}", p_for_save.title, p_for_save.abstract_text),
+                    ),
+                    Err(e) => tracing::warn!("Failed to cache fetched patent {}: {}", pn, e),
+                }
+                db_save.find_patent_by_number(&pn_refetch).ok().flatten()
+            })
+            .await
+            .ok()
+            .flatten();
             // Try enriched lookup after caching
-            if let Ok(Some(fp)) = s.db.find_patent_by_number(patent_number) {
+            if let Some(fp) = cached {
                 return Json(json!({
                     "status": "ok",
                     "source": "online",
@@ -1749,13 +1863,20 @@ pub async fn api_patent_legal_status(
             } else {
                 ""
             };
-        let _ = s.db.update_patent_legal_and_citations(
-            &patent_number,
-            status_to_save,
-            info.family_id.as_deref(),
-            citations_json.as_deref(),
-            cited_by_json.as_deref(),
-        );
+        let db_legal = s.db.clone();
+        let pn_legal = patent_number.clone();
+        let status_owned = status_to_save.to_string();
+        let family_owned = info.family_id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = db_legal.update_patent_legal_and_citations(
+                &pn_legal,
+                &status_owned,
+                family_owned.as_deref(),
+                citations_json.as_deref(),
+                cited_by_json.as_deref(),
+            );
+        })
+        .await;
     }
 
     match fetch_legal_status(&patent_number, &config).await {
@@ -1789,8 +1910,12 @@ pub async fn api_patent_legal_status(
                         format!("{} — {}", result.current_status, events_summary)
                     }
                 };
-                let _ =
-                    s.db.update_patent_legal_status(&patent_number, &status_text);
+                let db_st = s.db.clone();
+                let pn_st = patent_number.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = db_st.update_patent_legal_status(&pn_st, &status_text);
+                })
+                .await;
             }
             Json(json!({"status": "ok", "result": result}))
         }
@@ -1809,13 +1934,23 @@ pub async fn api_update_patent_legal_status(
     Path(patent_id): Path<String>,
     Json(req): Json<UpdateLegalStatusRequest>,
 ) -> Json<serde_json::Value> {
-    let status_trimmed = req.legal_status.trim();
+    let status_trimmed = req.legal_status.trim().to_string();
     if status_trimmed.is_empty() {
         return Json(json!({"status": "error", "message": "legal_status is required"}));
     }
-    let normalized = crate::search::providers::epo_ops::LegalStatus::from_str_lossy(status_trimmed);
-    if let Err(e) = s.db.update_patent_legal_status(&patent_id, status_trimmed) {
-        return Json(json!({"status": "error", "message": e.to_string()}));
+    let normalized =
+        crate::search::providers::epo_ops::LegalStatus::from_str_lossy(&status_trimmed);
+    let db_upd = s.db.clone();
+    let pid_upd = patent_id.clone();
+    let st_upd = status_trimmed.clone();
+    match tokio::task::spawn_blocking(move || db_upd.update_patent_legal_status(&pid_upd, &st_upd))
+        .await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => return Json(json!({"status": "error", "message": e.to_string()})),
+        Err(e) => {
+            return Json(json!({"status": "error", "message": format!("task join error: {e}")}));
+        }
     }
     Json(json!({
         "status": "ok",
@@ -1850,21 +1985,34 @@ pub async fn api_patent_citation_graph(
     State(s): State<AppState>,
     Path(patent_id): Path<String>,
 ) -> Json<serde_json::Value> {
-    let patent = match s.db.get_patent(&patent_id) {
-        Ok(Some(p)) => p,
-        Ok(None) => return Json(json!({"status": "error", "message": "Patent not found"})),
-        Err(e) => return Json(json!({"status": "error", "message": e.to_string()})),
+    let db_cg = s.db.clone();
+    let cg_res = tokio::task::spawn_blocking(move || {
+        let patent = db_cg.get_patent(&patent_id)?;
+        let Some(p) = patent else {
+            return Ok(None);
+        };
+        let family = p
+            .family_id
+            .as_deref()
+            .and_then(|fid| db_cg.list_family_patents(fid, &p.patent_number).ok())
+            .unwrap_or_default();
+        Ok::<_, anyhow::Error>(Some((p, family)))
+    })
+    .await;
+    let (patent, family_rows) = match cg_res {
+        Ok(Ok(Some(pair))) => pair,
+        Ok(Ok(None)) => return Json(json!({"status": "error", "message": "Patent not found"})),
+        Ok(Err(e)) => return Json(json!({"status": "error", "message": e.to_string()})),
+        Err(e) => {
+            return Json(json!({"status": "error", "message": format!("task join error: {e}")}));
+        }
     };
 
     let normalized =
         crate::search::providers::epo_ops::LegalStatus::from_str_lossy(&patent.legal_status);
     let cited_patents = parse_patent_number_list(&patent.citations);
     let citing_patents = parse_patent_number_list(&patent.cited_by);
-    let family_patents: Vec<serde_json::Value> = patent
-        .family_id
-        .as_deref()
-        .and_then(|fid| s.db.list_family_patents(fid, &patent.patent_number).ok())
-        .unwrap_or_default()
+    let family_patents: Vec<serde_json::Value> = family_rows
         .into_iter()
         .map(|fp| {
             let fn_norm =
@@ -2778,5 +2926,37 @@ mod patent_image_proxy_tests {
         assert!(!pns.contains(&"CN90001001B"));
         assert!(!pns.contains(&"CN 90001001 B"));
         assert!(!pns.contains(&"CN90009999A"));
+    }
+
+    #[tokio::test]
+    async fn backfill_endpoints_degrade_fast_when_bulk_write_active() {
+        let state = crate::common::init_app_state(":memory:").expect("init app state");
+        let initial = super::api_patents_backfill_status(axum::extract::State(state.clone())).await;
+        assert_eq!(initial.0["status"], "ok");
+
+        let _bulk_guard = state.db.begin_bulk_write();
+        assert!(state.db.is_bulk_write_active());
+
+        let t0 = std::time::Instant::now();
+        let busy_status =
+            super::api_patents_backfill_status(axum::extract::State(state.clone())).await;
+        assert!(
+            t0.elapsed().as_millis() < 200,
+            "backfill-status 降级须 <200ms"
+        );
+        assert_eq!(busy_status.0["status"], "busy");
+        assert_eq!(busy_status.0["bulk_write_active"], true);
+        assert_eq!(busy_status.0["stale"], true);
+
+        let t1 = std::time::Instant::now();
+        let busy_index =
+            super::api_patents_backfill_index(axum::extract::State(state.clone()), None).await;
+        assert!(
+            t1.elapsed().as_millis() < 200,
+            "backfill-index 降级须 <200ms"
+        );
+        assert_eq!(busy_index.0["status"], "busy");
+        assert_eq!(busy_index.0["bulk_write_active"], true);
+        assert_eq!(busy_index.0["processed"], 0);
     }
 }

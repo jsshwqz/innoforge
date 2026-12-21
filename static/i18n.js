@@ -2259,3 +2259,58 @@ if (typeof window !== 'undefined') {
         });
     };
 })();
+
+// Shared non-blocking toast helper (replaces native alert() across core pages; textContent only for XSS safety)
+(function() {
+    function inferToastType(msg) {
+        const s = String(msg || '');
+        if (/失败|错误|error|fail|超时|异常/i.test(s)) return 'error';
+        if (/请先|请填写|请添加|请输入|请上传|请粘贴|最多|超过|暂无/.test(s)) return 'warn';
+        if (/成功|已保存|已导出|done|saved/i.test(s)) return 'success';
+        return 'info';
+    }
+    function ensureContainer() {
+        let el = document.getElementById('inno-toast-container');
+        if (!el && document.body) {
+            el = document.createElement('div');
+            el.id = 'inno-toast-container';
+            el.className = 'inno-toast-container';
+            document.body.appendChild(el);
+        }
+        return el;
+    }
+    window.showToast = function(message, type, durationMs) {
+        const text = String(message == null ? '' : message);
+        const kind = type || inferToastType(text);
+        const ms = typeof durationMs === 'number' ? durationMs : (text.length > 160 ? 10000 : 4500);
+        const mount = function() {
+            const container = ensureContainer();
+            if (!container) return;
+            const toast = document.createElement('div');
+            toast.className = 'inno-toast inno-toast--' + kind;
+            toast.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+            const body = document.createElement('div');
+            body.className = 'inno-toast-msg';
+            body.textContent = text;
+            const closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.className = 'inno-toast-close';
+            closeBtn.setAttribute('aria-label', 'close');
+            closeBtn.textContent = '×';
+            let removed = false;
+            const dismiss = function() {
+                if (removed) return;
+                removed = true;
+                toast.classList.add('is-hiding');
+                setTimeout(function() { if (toast.parentNode) toast.parentNode.removeChild(toast); }, 200);
+            };
+            closeBtn.addEventListener('click', dismiss);
+            toast.appendChild(body);
+            toast.appendChild(closeBtn);
+            container.appendChild(toast);
+            if (ms > 0) setTimeout(dismiss, ms);
+        };
+        if (document.body) mount();
+        else document.addEventListener('DOMContentLoaded', mount, { once: true });
+    };
+})();

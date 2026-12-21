@@ -841,7 +841,7 @@ function buildRequest(page) {
 async function doSearch(page) {
     const body = buildRequest(page);
     if (!body.query) {
-        alert(t('alert.emptyQuery'));
+        showToast(t('alert.emptyQuery'), 'warn');
         return;
     }
 
@@ -1229,7 +1229,7 @@ async function expandCitationSnowball() {
         ? allDisplayed.filter(function(p) { return p && checkedIds.indexOf(p.id) >= 0; })
         : allDisplayed.slice(0, 8);
     if (!seedItems.length) {
-        alert(t('alert.searchFirst'));
+        showToast(t('alert.searchFirst'), 'warn');
         return;
     }
     const seedIds = seedItems.map(function(p) { return p.id; }).filter(Boolean);
@@ -1563,7 +1563,7 @@ function toggleIpcAnchor(code) {
 async function retrySingleSource(sourceName) {
     var body = buildRequest(1);
     if (!body.query) {
-        alert(t('alert.emptyQuery'));
+        showToast(t('alert.emptyQuery'), 'warn');
         return;
     }
     document.getElementById('results').innerHTML = '<p class="muted">🔄 正在向单源 [' + escapeHtml(DIAG_SOURCE_LABELS[sourceName] || sourceName) + '] 定向补搜...</p>';
@@ -1833,7 +1833,7 @@ function renderBarList(items) {
 
 async function showStats() {
     if (!currentRequest) {
-        alert(t('alert.searchFirst'));
+        showToast(t('alert.searchFirst'), 'warn');
         return;
     }
     document.getElementById('stats-panel').style.display = 'block';
@@ -1924,7 +1924,7 @@ function triggerCsvDownload(blob, fileName) {
 
 async function exportCsv() {
     if (!currentRequest) {
-        alert(t('alert.searchFirst'));
+        showToast(t('alert.searchFirst'), 'warn');
         return;
     }
     const activeMode = document.getElementById('search-mode') ? document.getElementById('search-mode').value : '';
@@ -1969,7 +1969,7 @@ async function exportCsv() {
         });
         if (!res.ok) {
             const errText = await res.text();
-            alert(`${t('alert.exportFail')}: ${errText}`);
+            showToast(`${t('alert.exportFail')}: ${errText}`, 'error');
             return;
         }
         const blob = await res.blob();
@@ -1978,7 +1978,7 @@ async function exportCsv() {
         const fileName = matched ? matched[1] : `patents_${Date.now()}.csv`;
         triggerCsvDownload(blob, fileName);
     } catch (err) {
-        alert(`${t('alert.exportFail')}: ${err.message}`);
+        showToast(`${t('alert.exportFail')}: ${err.message}`, 'error');
     }
 }
 
@@ -2184,7 +2184,7 @@ async function downloadSearchReportDocx(title, markdownText, filenamePrefix, doc
         a.click();
         URL.revokeObjectURL(a.href);
     } catch (err) {
-        alert('导出 Word 失败: ' + err.message);
+        showToast('导出 Word 失败: ' + err.message, 'error');
     } finally {
         if (docxBtn) {
             docxBtn.disabled = false;
@@ -2692,7 +2692,7 @@ async function sendUploadedDocToIdea() {
             return;
         }
     } catch (e) {
-        alert('带入创新推演失败: ' + e.message);
+        showToast('带入创新推演失败: ' + e.message, 'error');
     }
 }
 
@@ -2802,10 +2802,10 @@ function removePdfFile() {
 
 function previewPdfContent() {
     if (!currentPdfContent) {
-        alert('暂无解析内容');
+        showToast('暂无解析内容', 'warn');
         return;
     }
-    alert('文献内容预览:\n\n' + currentPdfContent.slice(0, 500) + (currentPdfContent.length > 500 ? '...' : ''));
+    showToast('文献内容预览:\n\n' + currentPdfContent.slice(0, 500) + (currentPdfContent.length > 500 ? '...' : ''), 'info', 12000);
 }
 
 async function extractPdfContent() {
