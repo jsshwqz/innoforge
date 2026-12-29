@@ -109,3 +109,11 @@
 5. **密钥零入仓**：a7s 及任何外部服务的 API Key 不得写入仓库、AGENTS.md、配置文件或日志；只经环境变量或本地未跟踪文件注入，示例一律用占位符。
 6. **商业控制面预留约束**：后续若接入 a7s-builder 商业控制面或 SQLite 账务触发器，扣费/额度变更必须走 Rust 事务预扣与失败回滚，审计日志只追加不可变，禁止绕过事务直接改余额。
 7. **增量合并**：外部交接文档对本仓 AGENTS.md 只能增量追加，不得整体覆盖本宪章。
+
+## Gemini API 技能（无感使用，2026-12-29 王清芝定）
+
+凡任务涉及调用 Gemini API、接哈吉米、函数调用、结构化输出、嵌入/RAG、
+图像/转写/TTS、Decisions API 或托管 Agent，开工前先读本仓库内
+`.agents/skills/gemini-api-own/SKILL.md` 并照着做，不等用户指定、
+不需联网拉取。原件在 `https://github.com/jsshwqz/gemini-api-skill`，
+技能更新走原件仓库的分支+PR 规则，合并后同步本仓副本，不直推原件 main。
